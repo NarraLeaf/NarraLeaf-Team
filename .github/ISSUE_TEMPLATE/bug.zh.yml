@@ -1,0 +1,54 @@
+name: 报告 Bug
+description: NarraLeaf Team 服务器出现了不该有的行为
+title: "[Bug] "
+labels: ["bug"]
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        安全漏洞请勿在此提交，请使用[安全公告表单](https://github.com/NarraLeaf/NarraLeaf-Team/security/advisories/new)
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: "`nlteam --version` 的输出，或镜像标签"
+      placeholder: 1.1.2
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式
+      options:
+        - 容器镜像
+        - npm 全局安装
+        - 从源码检出运行
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 运行平台
+      placeholder: Debian 13、Windows 11、macOS 15
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际发生了什么
+      description: 请附上执行的命令、它的输出，以及服务器打印的内容
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+    validations:
+      required: true

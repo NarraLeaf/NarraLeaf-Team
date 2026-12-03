@@ -1,0 +1,39 @@
+name: 功能建议
+description: NarraLeaf Team 服务器应该做到、但目前还做不到的事
+title: "[Feature] "
+labels: ["enhancement"]
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        有些看起来像缺失的行为其实是有意的设计。请先阅读
+        [docs/security.md](https://github.com/NarraLeaf/NarraLeaf-Team/blob/main/docs/security.md)
+        和 [docs/architecture.md](https://github.com/NarraLeaf/NarraLeaf-Team/blob/main/docs/architecture.md)：
+        按项目的访问控制、按项目的评论限制和救援命令，都各自有文档说明
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 团队目前做不到什么，现在又是怎么变通的
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的方案
+    validations:
+      required: true
+  - type: dropdown
+    id: plane
+    attributes:
+      label: 属于哪个平面
+      description: 见 docs/architecture.md
+      options:
+        - 内容：项目的数据本身
+        - 协调：关于工作的信息
+        - 管理：账号与设置
+        - 救援：可从存储根目录访问
+        - 不确定
+    validations:
+      required: true

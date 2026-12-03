@@ -1,6 +1,8 @@
 name: Feature request
 description: Something a NarraLeaf Team server should do and does not.
+title: "[Feature] "
 labels: ["enhancement"]
+type: Feature
 body:
   - type: markdown
     attributes:
