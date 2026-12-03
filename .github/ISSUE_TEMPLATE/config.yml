@@ -1,20 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Security vulnerability
+  - name: 报告安全漏洞 / Security vulnerability
     url: https://github.com/NarraLeaf/NarraLeaf-Team/security/advisories/new
-    about: Report privately. Do not open a public issue.
-  - name: NarraLeaf Studio documentation
+    about: 请私密报告，不要公开提交 Issue / Report privately. Do not open a public issue
+  - name: NarraLeaf Studio 使用文档 / NarraLeaf Studio documentation
     url: https://www.narraleaf.com/docs/studio/team
-    about: Deploying a server, connecting Studio, accounts and access.
-  - name: Question about running a server
+    about: 部署服务器、连接 Studio、账号与权限 / Deploying a server, connecting Studio, accounts and access
+  - name: 关于运行服务器的问题 / Question about running a server
     url: https://github.com/NarraLeaf/NarraLeaf-Team/discussions
-    about: Deployment questions, rather than a defect in Team itself.
-  - name: 报告安全漏洞
-    url: https://github.com/NarraLeaf/NarraLeaf-Team/security/advisories/new
-    about: 请私密报告，不要公开提交 Issue
-  - name: NarraLeaf Studio 使用文档
-    url: https://www.narraleaf.com/zh/docs/studio/team
-    about: 部署服务器、连接 Studio、账号与权限
-  - name: 关于运行服务器的问题
-    url: https://github.com/NarraLeaf/NarraLeaf-Team/discussions
-    about: 部署相关的疑问，而不是 Team 本身的缺陷
+    about: 部署相关的疑问，而不是 Team 本身的缺陷 / Deployment questions, rather than a defect in Team itself
