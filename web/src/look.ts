@@ -5,6 +5,8 @@
  */
 import { useEffect, useState } from "react";
 
+import { applyAccent } from "./applyAccent";
+
 
 export type SigninLayout = "center" | "left" | "right";
 
@@ -17,12 +19,6 @@ export interface TeamLook {
   readonly setupNeeded: boolean;
   /** Single sign-on, when an operator has set it up: what its button says. */
   readonly sso?: { readonly oidc?: string };
-}
-
-/** `#40a8c4` as the `64 168 196` the design tokens write colours in. */
-function hexChannels(hex: string): string {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return `${(value >> 16) & 255} ${(value >> 8) & 255} ${value & 255}`;
 }
 
 /**
@@ -73,9 +69,7 @@ export function fetchLook(fresh = false): Promise<TeamLook> {
     pending = fetch("/api/console/v1/look", { credentials: "same-origin" })
       .then((response) => response.json() as Promise<TeamLook>)
       .then((look) => {
-        if (look.accent !== undefined) {
-          document.documentElement.style.setProperty("--nl-primary", hexChannels(look.accent));
-        }
+        applyAccent(look.accent);
         document.title = teamName(look.name);
         applyTeamIcon(look.logoUrl);
         return look;
