@@ -1,12 +1,16 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-transparent.png">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
-  <img alt="narraleaf banner" src="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
+  <img alt="NarraLeaf Project" src="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
 </picture>
 
-# NarraLeaf-Team
+<h1 align="center">NarraLeaf Team</h1>
 
-Current release: `1.1.2`.
+<h4 align="center">A self-hosted project server for teams using NarraLeaf Studio</h4>
+
+<p align="center"><a href="https://www.narraleaf.com/docs/team">Documentation</a></p>
+
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
 NarraLeaf Team is a self-hosted project server for teams working in NarraLeaf
 Studio. One organization runs one server, on its own network or in a container
