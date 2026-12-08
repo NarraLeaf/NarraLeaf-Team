@@ -1,5 +1,72 @@
 # Changelog
 
+## [1.1.2]
+
+### _Changes_
+
+- **A project can be deleted for good.** Removing a project only takes it off
+  the list: its repository stays in the store, history and name with it, so a
+  new project under that name was refused with loreserver's `ALREADY_EXISTS`.
+  "Delete for good" in a project's settings has loreserver delete the
+  repository and every revision in it, removes everything Team kept about the
+  project, and frees the name. It asks for the name to be typed, and is for the
+  same people as removing (`project.delete_by`). The method is
+  `projects.delete`.
+- **A name held by a removed project says so.** Making a project under such a
+  name is refused with the repository's id, and the console's package import
+  offers to bring the old project back or, for an operator, to delete it for
+  good. Removing a project now says that its name stays taken.
+
+### _Fixes_
+
+- **A failed package import no longer leaves its name taken.** The import took
+  the project it made back off the list, which left an empty repository holding
+  the name; it now deletes the project for good.
+
+## [1.1.1]
+
+### _Changes_
+
+- **A team project can be made from a Studio project package.** The console's
+  Projects page has an "Import a project package" button: choose the `.nlspkg`
+  that NarraLeaf Studio's File › Export Project writes, name the project, and
+  the server makes it and puts the package's files in as its first version.
+  This is now the way a local project becomes a team project, since Studio no
+  longer uploads one from the project's window. The package is streamed to disk
+  and copied file by file, up to 8 GB, and is taken only by an empty project;
+  a package that is refused takes the project made for it off the list again.
+  The route is `PUT /api/team/v1/projects/{project}/package`, for the project's
+  owners.
+
+## [1.1.0]
+
+### _Changes_
+
+- **Operators are told when a newer Team is out.** The server asks GitHub for
+  the newest release tag at start and twice a day, and the console's home page
+  shows operators the new version with links to the release and to the upgrade
+  steps. Nothing is installed by itself. `--no-update-check` or
+  `NLTEAM_UPDATE_CHECK=false` turns the asking off for a server that must not
+  reach the internet. A console page left open across an upgrade offers a
+  reload.
+- **The console wears the team's logo as its tab icon** once an operator has
+  uploaded one, and the Studio entries show NarraLeaf's own leaf.
+
+### _Fixes_
+
+- **Assets imported during a live session open in a fresh clone.** The server
+  wrote an asset's bytes under their content digest, while Studio reads them
+  under the asset's id, so a copy cloned afterwards listed those assets as
+  unreadable. They are written where Studio looks, and a model bundle's files
+  can no longer name a path outside their asset.
+
+- **An `http://` address on the sign-in port is redirected, not dropped.** A
+  browser given `192.168.1.100:54080` with no scheme asks for `http://`, and
+  the port, which speaks only TLS, closed the connection without a byte: the
+  browser showed `ERR_EMPTY_RESPONSE` and the log filled with failed
+  handshakes. A plaintext request is now answered with a temporary redirect
+  (307) to the same address over `https://`.
+
 ## [1.0.5]
 
 ### _Changes_

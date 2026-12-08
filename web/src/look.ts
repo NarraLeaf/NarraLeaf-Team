@@ -5,6 +5,8 @@
  */
 import { useEffect, useState } from "react";
 
+import { applyAccent } from "./applyAccent";
+
 
 export type SigninLayout = "center" | "left" | "right";
 
@@ -17,12 +19,6 @@ export interface TeamLook {
   readonly setupNeeded: boolean;
   /** Single sign-on, when an operator has set it up: what its button says. */
   readonly sso?: { readonly oidc?: string };
-}
-
-/** `#40a8c4` as the `64 168 196` the design tokens write colours in. */
-function hexChannels(hex: string): string {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return `${(value >> 16) & 255} ${(value >> 8) & 255} ${value & 255}`;
 }
 
 /**
@@ -41,6 +37,31 @@ export function teamName(name: string | undefined): string {
   return teamNameUnset(name) ? "NarraLeaf Team" : (name ?? "").trim();
 }
 
+/** The tab icon the page ships with: NarraLeaf's leaf. */
+const DEFAULT_ICON = "/console/icon.svg";
+
+/**
+ * Show the team's logo as the page's icon (the browser tab, a bookmark, a
+ * home-screen shortcut), or NarraLeaf's leaf while the team has none.
+ * `index.html` links the leaf so a page that never reads the look still
+ * has one.
+ */
+export function applyTeamIcon(logoUrl: string | undefined): void {
+  for (const rel of ["icon", "apple-touch-icon"]) {
+    let link = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+    if (link === null) {
+      link = document.createElement("link");
+      link.rel = rel;
+      document.head.append(link);
+    }
+    link.href = logoUrl ?? DEFAULT_ICON;
+    // The leaf is SVG; an uploaded logo is a PNG, JPEG or WebP, and a wrong
+    // `type` makes a browser skip the icon rather than sniff it.
+    if (logoUrl === undefined && rel === "icon") link.type = "image/svg+xml";
+    else link.removeAttribute("type");
+  }
+}
+
 let pending: Promise<TeamLook> | undefined;
 
 export function fetchLook(fresh = false): Promise<TeamLook> {
@@ -48,10 +69,9 @@ export function fetchLook(fresh = false): Promise<TeamLook> {
     pending = fetch("/api/console/v1/look", { credentials: "same-origin" })
       .then((response) => response.json() as Promise<TeamLook>)
       .then((look) => {
-        if (look.accent !== undefined) {
-          document.documentElement.style.setProperty("--nl-primary", hexChannels(look.accent));
-        }
+        applyAccent(look.accent);
         document.title = teamName(look.name);
+        applyTeamIcon(look.logoUrl);
         return look;
       });
   }

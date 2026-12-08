@@ -1,6 +1,8 @@
 name: Bug report
 description: Something a NarraLeaf Team server does that it should not.
+title: "[Bug] "
 labels: ["bug"]
+type: Bug
 body:
   - type: markdown
     attributes:
@@ -12,7 +14,7 @@ body:
     attributes:
       label: Version
       description: The output of `nlteam --version`, or the image tag.
-      placeholder: 1.0.5
+      placeholder: 1.1.2
     validations:
       required: true
   - type: dropdown

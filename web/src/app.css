@@ -544,7 +544,6 @@ h2 {
   font-size: 12px;
   font-weight: 600;
   color: rgb(var(--nl-fg-subtle));
-  text-transform: uppercase;
   letter-spacing: 0.04em;
   padding: 2px 8px;
 }

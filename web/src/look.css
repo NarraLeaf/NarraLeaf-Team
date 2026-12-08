@@ -454,6 +454,14 @@ button.big {
   margin-bottom: 20px;
 }
 
+/* Controls beside a page's title, kept together when the head wraps. */
+.page-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
 .page-title {
   font-size: 26px;
   font-weight: 650;
@@ -909,6 +917,16 @@ fieldset.admin-field.layout-choice > :not(.layout-option) {
 .beta-notice .flash a {
   color: rgb(var(--nl-primary-ink));
   text-decoration: underline;
+}
+
+/* Above whatever page is open, as wide as the page under it. */
+.upgraded-notice {
+  max-width: 1180px;
+  margin-bottom: 20px;
+}
+
+.upgraded-notice .flash {
+  align-items: center;
 }
 
 .continue-card {

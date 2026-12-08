@@ -16,7 +16,9 @@ import type {
   TeamAdminUser,
 } from "@narraleaf/team-protocol";
 
+import { applyAccent } from "./applyAccent";
 import { t, type Phrase } from "./i18n";
+import { fetchLook } from "./look";
 import { ActionMenu, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, RelativeTime, SettingsLayout, Skeleton, Subhead, toast, type MenuAction } from "./ui";
 import { Icon, type IconName } from "./Icon";
 import { Face } from "./Collab";
@@ -603,7 +605,7 @@ function Brand({ connection }: { connection: TeamConnection }) {
         signinLayout: layout,
         watermark: { enabled: watermarkOn, text: watermarkText },
       });
-      document.documentElement.style.setProperty("--nl-primary", hexChannels(accent));
+      applyAccent(accent);
       load();
     }, t("saved"));
   };
@@ -613,6 +615,8 @@ function Brand({ connection }: { connection: TeamConnection }) {
       const response = await fetch(path, { method: "PUT", credentials: "same-origin", headers: { "content-type": file.type }, body: file });
       if (!response.ok) throw new Error(((await response.json()) as { error?: string }).error ?? response.statusText);
       load();
+      // The new logo is this tab's icon at once, not after the next reload.
+      void fetchLook(true).catch(() => undefined);
     }, t("saved"));
   };
   const removePicture = async () => {
@@ -702,12 +706,6 @@ function Brand({ connection }: { connection: TeamConnection }) {
       <SettingsTable connection={connection} settings={settings} reload={load} />
     </div>
   );
-}
-
-/** `#40a8c4` as the `64 168 196` the design tokens write colours in. */
-export function hexChannels(hex: string): string {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return `${(value >> 16) & 255} ${(value >> 8) & 255} ${value & 255}`;
 }
 
 /** Server settings by the label the server gives them, in the reader's language. Unknown ones show as they come. */

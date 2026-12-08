@@ -18,7 +18,7 @@ unpacked, so nothing is downloaded on first start.
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.0.5
+    image: ghcr.io/narraleaf/team:1.1.2
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
@@ -83,17 +83,32 @@ check are bound to the loopback inside the container.
 `NLTEAM_HOSTNAME`, `--data-port` is `NLTEAM_DATA_PORT`, and so on. The storage
 root and the binary cache are already set in the image.
 
-**Upgrading.** Change the tag in `compose.yaml`, then
+**Image tags.** A release publishes `X.Y.Z` and moves `latest`. `develop`
+follows the integration branch. A deployment names the version it means: both
+`latest` and `develop` change under a deployment that pulls them, and an image
+that changes under a server nobody restarted is a change nobody chose.
+
+### Upgrading
+
+Change the tag in `compose.yaml`, then
 `docker compose pull && docker compose up -d`. The database migrates on start
 and the certificate authority is kept, so no machine is asked to trust anything
 again. A server coming from 1.0.0 moves its sign-in port from 41402 to 54080:
 change the published port with the tag and give authors the new address, or set
 `NLTEAM_AUTH_TLS_PORT: "41402"` and publish `41402:41402` to stay where it was.
 
-**Image tags.** A release publishes `X.Y.Z` and moves `latest`. `develop`
-follows the integration branch. A deployment names the version it means: both
-`latest` and `develop` change under a deployment that pulls them, and an image
-that changes under a server nobody restarted is a change nobody chose.
+**Knowing there is one.** The server asks GitHub for the newest `vX.Y.Z` tag
+once at start and twice a day after, and the web console's home page tells
+operators, and only operators, when it is newer than the running version, with
+a link to the release and to this section. Nothing is downloaded or installed:
+an upgrade is still the two commands above, run by an operator who chose the
+version. A server that must not reach the internet starts with
+`--no-update-check` or `NLTEAM_UPDATE_CHECK: "false"`; a failed check is only
+noted, and the console says nothing.
+
+Console pages that were open across an upgrade see the new version when their
+connection comes back, and offer a reload, since what is on screen is still the
+previous console.
 
 ### A certificate you already hold
 
@@ -283,7 +298,9 @@ do to each. The version-control server refuses a token that arrives without it.
 ## The web console
 
 `nlteam up` serves a web console at `https://<host>:54080/console/`, on the same
-port and certificate as everything else. People sign in with the same account
+port and certificate as everything else. The port speaks only HTTPS; an `http://`
+address, which is what a browser assumes when no scheme is typed, is redirected to
+the same address over `https://`. People sign in with the same account
 and password they would give Studio; the browser keeps a session cookie for up
 to thirty days (seven unused), and `nlteam user disable` or
 `nlteam user revoke-tokens` ends it as it ends tokens.
@@ -448,7 +465,7 @@ GET /.well-known/nlteam
   "data": { "url": "lore://team.example.com:41337" },
   "capabilities": ["session", "comments", "clients", "live", "overlay", "admin"],
   "authority": { "sha256": "3D:38:9F:E6:..." },
-  "version": "1.0.5"
+  "version": "1.1.2"
 }
 ```
 
@@ -589,7 +606,7 @@ nlteam status --server team.example.com:54080
 ```
 
 ```
-nlteam 1.0.5 under /srv/team
+nlteam 1.1.2 under /srv/team
 as of 2026-08-27T09:12:33.001Z, and an answer is kept for 10 seconds
 
 loreserver 0.8.6, answering
@@ -783,7 +800,7 @@ says who may make a project: everybody, the operators plus the accounts in the
 `admin.users.setCreator`, or the "allow creating projects" button in the web
 console's back office), or the operators alone. `project.delete_by` takes
 `owners` (the default) or `admins`, and says who may take a project off the
-list: any owner of it, or the operators alone. `project.default_access` takes
+list or delete it for good: any owner of it, or the operators alone. `project.default_access` takes
 `editor` (the default), `viewer` or `none`, and says what everybody else is
 given in a project they were not put in by hand: when a project is made (its
 maker always owns it), and in every project when an account is made. With
@@ -983,6 +1000,28 @@ announces it, with whoever created it as its creator.
 repository to be created. Given, Team records the row under that id and asks for
 nothing.
 
+### Making a project from a Studio project package
+
+A local project becomes a team project from the console, not from Studio's
+project window. Its author exports it in Studio (File › Export Project, a
+`.nlspkg`), and on the console's Projects page "Import a project package" makes
+the project and uploads the package to it. The button is shown to accounts the
+server lets create projects.
+
+```
+PUT /api/team/v1/projects/{project}/package    the package's bytes, for an owner of the project
+```
+
+The package is streamed to `<root>/imports/` and removed once it is read, then
+copied file by file into the project's working copy and committed and pushed as
+the repository's first revision. It is taken only by a project whose repository
+has no revision and whose log holds no edit; anything else is refused with 409,
+so a package never writes over a project's history. A package larger than
+8 GB is refused with 413, and one that is damaged, from an older Studio, or
+holds no `.nlproj` at its top is refused with 400 and the reason. What a project
+never carries (`.lore/`, `.nlstudio/`, `dist/`, `node_modules/`) is left out
+whatever the package says.
+
 ### Removing a project from the list
 
 Removing a project takes the row away and nothing else. The repository stays in
@@ -1018,6 +1057,32 @@ address this server advertises for work that has not moved.
 The row that comes back is a new row: today's date, and the account `--as` named
 as its creator. What an author opens is unchanged, because none of it was in the
 row.
+
+**The name stays taken.** loreserver keeps a repository's name for as long as the
+repository exists, so a new project under the old name is refused while the
+removed one's repository is there. `projects.create` says so, naming the
+repository's id, and the console's package import offers the two ways out:
+bring the old project back, or (for an operator) delete it for good.
+
+### Deleting a project for good
+
+Deleting a project removes its repository from loreserver's store, with every
+branch and revision in it, then the row and everything Team kept about the
+project, and frees its name. Nothing brings it back but a backup taken before.
+In the console it is "Delete for good" in a project's settings, beside "Remove
+project", and it asks for the project's name to be typed. The same people may do
+it as may remove the project (`project.delete_by`).
+
+`projects.delete` on a session is what does it. It takes the project's `name`,
+always, as the confirmation, and a `repositoryId` beside it reaches the
+repository of a project that was removed from the list earlier; only an operator
+may delete one of those, since nobody owns it any more. Before deleting such a
+repository Team looks it up by id and checks that it carries the name given, and
+deletes nothing if it does not. There is no `nlteam project delete`.
+
+A package import that the server refuses deletes the project it made for the
+package in the same way, so a failed import leaves no repository holding the
+name.
 
 ## Backups
 

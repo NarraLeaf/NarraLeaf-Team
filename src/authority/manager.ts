@@ -33,6 +33,7 @@ import {
   type StoredEffect,
 } from "./store.js";
 import { recordVersion } from "./versions.js";
+import { RepositoryNotEmptyError } from "../projects/workingCopy.js";
 
 export type { LoadedProject } from "./projectFiles.js";
 
@@ -78,6 +79,16 @@ export interface ProjectAuthoritiesOptions {
   readonly collectBytes?: (projectId: string, transferId: string) => Promise<Buffer | undefined>;
   /** Where arrived bytes wait for the next saved version. Without one they wait in the blob store. */
   readonly keepBytes?: OwedBytesKeeper;
+  /**
+   * Put a project's first version into its repository from files written straight into the working
+   * copy (see `seedWorkingCopy`). Absent on a server that cannot; {@link ProjectAuthorities.seed}
+   * then refuses.
+   */
+  readonly seed?: (
+    projectId: string,
+    write: (place: (relativePath: string) => string) => Promise<readonly string[]>,
+    message: string,
+  ) => Promise<{ readonly revision?: string; readonly changed: readonly string[] }>;
   /** Tell every Studio on the project what happened. */
   readonly publish: (projectId: string, event: DocTopicEvent) => void;
   readonly log?: (line: string) => void;
@@ -155,9 +166,31 @@ export interface DocBase {
 
 const RESTORE_OP = "restore-revision";
 
-/** Where an asset's bytes live in a project: `assets/content/<2>/<2>/<rest of the hex digest>`. */
-export function assetContentPath(digest: string): string {
-  return `assets/content/${digest.slice(0, 2)}/${digest.slice(2, 4)}/${digest.slice(4)}`;
+const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LEGACY_ID = /^[0-9a-f]{64}$/i;
+
+/**
+ * Where an asset's bytes live in a project: `assets/content/<2>/<2>/<rest>` of the asset's id with
+ * its hyphens dropped - the same split Studio's `splitAssetStorageId` makes, because that is where
+ * every Studio reads the file from. A bundle's files sit under that directory by their own path.
+ *
+ * ❗ **The id, never the digest.** A part's `path` is null for "the asset's own file", and an
+ * earlier reading of that as "file it by its content" put every imported asset where no Studio looks,
+ * so a fresh clone showed them all as unreadable.
+ *
+ * Undefined for an id that is neither a UUID nor a legacy 64-hex digest, or a bundle path that is
+ * absolute or climbs out of the asset: both arrive from a client, and a path decides where bytes land.
+ */
+export function assetContentPath(assetId: string, inBundle: string | null = null): string | undefined {
+  if (!UUID_ID.test(assetId) && !LEGACY_ID.test(assetId)) return undefined;
+  const hex = assetId.replaceAll("-", "");
+  const root = `assets/content/${hex.slice(0, 2)}/${hex.slice(2, 4)}/${hex.slice(4)}`;
+  if (inBundle === null) return root;
+  const segments = inBundle.split(/[\\/]/);
+  if (inBundle.length === 0 || inBundle.startsWith("/") || segments.some((part) => part === "" || part === "." || part === "..")) {
+    return undefined;
+  }
+  return `${root}/${segments.join("/")}`;
 }
 
 interface Loaded {
@@ -184,12 +217,10 @@ interface OwedTransfer {
 
 /** Every transfer an operation names, with where its bytes go. */
 function owedBy(document: KernelDocument, op: KernelOp): OwedTransfer[] {
-  const owed: OwedTransfer[] = assetBytesOf(op).map((part) => ({
-    transferId: part.transferId,
-    path: part.path ?? assetContentPath(part.digest),
-    replace: false,
-    kept: false,
-  }));
+  const owed: OwedTransfer[] = assetBytesOf(op).flatMap((part) => {
+    const path = assetContentPath(part.assetId, part.path);
+    return path === undefined ? [] : [{ transferId: part.transferId, path, replace: false, kept: false }];
+  });
   const file = fileBytesOf(document, op);
   if (file !== undefined) {
     owed.push({
@@ -207,6 +238,8 @@ export class ProjectAuthorities {
   readonly #loaded = new Map<string, Loaded>();
   readonly #loading = new Map<string, Promise<Loaded | undefined>>();
   readonly #snapshotting = new Map<string, Promise<unknown>>();
+  /** Projects taking their first version from a package right now. */
+  readonly #seeding = new Set<string>();
   #timer: NodeJS.Timeout | undefined;
 
   constructor(options: ProjectAuthoritiesOptions) {
@@ -501,6 +534,50 @@ export class ProjectAuthorities {
     return { ...(committed.revision === undefined ? {} : { revision: committed.revision }), seq };
   }
 
+  /**
+   * Give a project that holds nothing yet its first version, from files written into its working
+   * copy - a project made from an uploaded package.
+   *
+   * Refused for a project with any state at all: an edit in the log, a saved version, or a loaded
+   * authority that has applied one. The repository is asked as well, by the working copy, because a
+   * Studio may have pushed to it without passing through here. What the authority held for the empty
+   * project is dropped afterwards, so the next use reads the new version rather than writing an empty
+   * project back over it.
+   */
+  async seed(
+    projectId: string,
+    write: (place: (relativePath: string) => string) => Promise<readonly string[]>,
+    message: string,
+    by: string,
+  ): Promise<{ revision?: string; changed: readonly string[] }> {
+    const seed = this.#options.seed;
+    if (seed === undefined) {
+      throw new Error("this server cannot put a first version into a project");
+    }
+    const database = this.#options.database;
+    const loaded = this.#loaded.get(projectId);
+    if (
+      this.#seeding.has(projectId)
+      || lastSeq(database, projectId) > 0
+      || snapshotMark(database, projectId) !== undefined
+      || (loaded !== undefined && loaded.authority.seq > 0)
+    ) {
+      throw new RepositoryNotEmptyError();
+    }
+    this.#seeding.add(projectId);
+    try {
+      const result = await seed(projectId, write, message);
+      this.#loaded.delete(projectId);
+      if (result.revision !== undefined) {
+        // A Studio that had the empty project open starts again from the version that now exists.
+        this.#options.publish(projectId, { kind: "doc-reset", seq: 0, revision: result.revision, by });
+      }
+      return result;
+    } finally {
+      this.#seeding.delete(projectId);
+    }
+  }
+
   async restore(projectId: string, revision: string, who: { accountId: string; by: string }): Promise<{ seq: number; revision: string }> {
     const documents = await this.#options.openAt(projectId, revision);
     if (documents === undefined) {
@@ -528,6 +605,16 @@ export class ProjectAuthorities {
     const head = saved.revision ?? snapshotMark(this.#options.database, projectId)?.revision ?? revision;
     this.#options.publish(projectId, { kind: "doc-reset", seq, revision: head, by: who.by });
     return { seq, revision: head };
+  }
+
+  /**
+   * Let go of a project whose repository was deleted for good.
+   *
+   * Whatever was held for it is dropped unsaved: there is no repository left to
+   * save a version into, and a project kept loaded would go on trying to.
+   */
+  forget(projectId: string): void {
+    this.#loaded.delete(projectId);
   }
 
   async tick(): Promise<void> {
