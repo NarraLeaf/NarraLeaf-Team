@@ -122,6 +122,7 @@ function field(block: Buffer, start: number, length: number): string {
 
 function parseOctal(block: Buffer, start: number, length: number): number {
   const text = field(block, start, length).trim();
+  if (!/^[0-7]*$/.test(text)) throw new Error("invalid tar header number");
   return text === "" ? 0 : Number.parseInt(text, 8);
 }
 
@@ -130,13 +131,17 @@ function parsePax(data: Buffer): Map<string, string> {
   let at = 0;
   while (at < data.length) {
     const space = data.indexOf(0x20, at);
-    if (space === -1) break;
-    const length = Number(data.subarray(at, space).toString("ascii"));
-    if (!Number.isInteger(length) || length <= 0) break;
-    const record = data.subarray(space + 1, at + length - 1).toString("utf-8");
+    if (space === -1) throw new Error("incomplete PAX record");
+    const digits = data.toString("utf8", at, space);
+    const end = at + Number(digits);
+    if (!/^\d+$/.test(digits) || end <= space + 1 || end > data.length || data[end - 1] !== 0x0a) {
+      throw new Error("invalid PAX record length");
+    }
+    const record = data.toString("utf8", space + 1, end - 1);
     const equals = record.indexOf("=");
-    if (equals > 0) out.set(record.slice(0, equals), record.slice(equals + 1));
-    at += length;
+    if (equals <= 0) throw new Error("invalid PAX record");
+    out.set(record.slice(0, equals), record.slice(equals + 1));
+    at = end;
   }
   return out;
 }
@@ -170,29 +175,37 @@ export async function extractTarGz(source: string, directory: string): Promise<E
   let state: State = "header";
   let remaining = 0;
   let pad = 0;
-  let pax = new Map<string, string>();
+  let pax: Map<string, string> | undefined;
   let paxChunks: Buffer[] = [];
   let handle: FileHandle | undefined;
   let files = 0;
   let bytes = 0;
   let skipped = 0;
-  let ended = false;
+  let endBlocks = 0;
 
   const startEntry = async (block: Buffer): Promise<State> => {
+    // The checksum field counts as eight spaces when summing a tar header.
+    const checksum = block.reduce((sum, byte, i) => sum + (i >= 148 && i < 156 ? 32 : byte), 0);
+    if (checksum !== parseOctal(block, 148, 8)) throw new Error("invalid tar header checksum");
     const type = String.fromCharCode(block[156] ?? 0);
     const prefix = field(block, 345, 155);
     let name = field(block, 0, 100);
     if (prefix !== "" && field(block, 257, 6).startsWith("ustar")) name = `${prefix}/${name}`;
     let size = parseOctal(block, 124, 12);
-    if (type !== "x" && type !== "g") {
+    if (pax !== undefined && type !== "x" && type !== "g") {
       name = pax.get("path") ?? name;
       const paxSize = pax.get("size");
-      if (paxSize !== undefined) size = Number(paxSize);
-      pax = new Map();
+      if (paxSize !== undefined) {
+        if (!/^\d+$/.test(paxSize)) throw new Error("invalid PAX size");
+        size = Number(paxSize);
+      }
+      pax = undefined;
     }
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error("invalid tar entry size");
     remaining = size;
     pad = (BLOCK - (size % BLOCK)) % BLOCK;
     if (type === "x") {
+      if (size === 0 || pax !== undefined) throw new Error("invalid PAX header");
       paxChunks = [];
       return "pax";
     }
@@ -215,25 +228,25 @@ export async function extractTarGz(source: string, directory: string): Promise<E
     return "skip";
   };
 
-  const source$ = createReadStream(source).pipe(createGunzip());
-  try {
-    for await (const chunk of source$ as AsyncIterable<Buffer>) {
+  const unpack = async (chunks: AsyncIterable<Buffer>) => {
+    for await (const chunk of chunks) {
       buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
       for (;;) {
-        if (ended) break;
         if (state === "header") {
           if (buffer.length < BLOCK) break;
           const block = buffer.subarray(0, BLOCK);
           buffer = buffer.subarray(BLOCK);
+          // End markers count only after the entire entry and its padding.
           if (block.every((byte) => byte === 0)) {
-            ended = true;
-            break;
+            endBlocks++;
+            continue;
           }
+          if (endBlocks > 0) throw new Error("unexpected data after tar end marker");
           state = await startEntry(block);
-          if (remaining === 0 && state !== "pax") {
+          if (remaining === 0) {
             await handle?.close();
             handle = undefined;
-            state = pad > 0 ? "skip" : "header";
+            state = "header";
           }
           continue;
         }
@@ -245,7 +258,8 @@ export async function extractTarGz(source: string, directory: string): Promise<E
           buffer = buffer.subarray(take);
           remaining -= take;
           if (state === "data" && handle !== undefined) {
-            await handle.write(piece);
+            const { bytesWritten } = await handle.write(piece);
+            if (bytesWritten !== piece.length) throw new Error("incomplete tar entry write");
             bytes += piece.length;
           } else if (state === "pax") {
             paxChunks.push(Buffer.from(piece));
@@ -269,11 +283,16 @@ export async function extractTarGz(source: string, directory: string): Promise<E
         }
         state = "header";
       }
-      if (ended) break;
     }
+    if (state !== "header" || pax !== undefined || endBlocks < 2 || buffer.length !== 0) {
+      throw new Error("incomplete tar archive");
+    }
+  };
+
+  try {
+    await pipeline(createReadStream(source), createGunzip(), unpack);
   } finally {
     await handle?.close();
-    source$.destroy();
   }
   return { files, bytes, skipped };
 }
