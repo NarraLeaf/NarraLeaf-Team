@@ -1187,6 +1187,19 @@ const MIGRATIONS: readonly Migration[] = [
       "ALTER TABLE todos ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
     ],
   },
+  {
+    version: 32,
+    description: "pending file removal for permanently deleted projects",
+    statements: [
+      // The work outlives the project row, even when DeleteResource took it first.
+      `CREATE TABLE project_cleanup (
+         project_id TEXT NOT NULL,
+         directory  TEXT NOT NULL CHECK (directory IN ('builds', 'attachments')),
+         last_error TEXT,
+         PRIMARY KEY (project_id, directory)
+       ) STRICT`,
+    ],
+  },
 ];
 
 /** The schema version this build of Team writes and expects. */

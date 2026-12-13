@@ -49,6 +49,7 @@ import {
 } from "./loreserver/layout.js";
 import { LORESERVER_VERSION, resolveArtifact } from "./loreserver/pin.js";
 import { Supervisor, describeExit } from "./loreserver/supervisor.js";
+import { projectCleanupJob } from "./projects/delete.js";
 import { ProjectReadings } from "./projects/refresh.js";
 import { startAuthorizationService } from "./projects/service.js";
 import { TeamBlobStore } from "./team/blobs.js";
@@ -387,6 +388,7 @@ export async function up(
     housekeeping = new Housekeeping(database);
     // Daily and weekly digests: whoever is due when the hour comes round.
     housekeeping.add(digestJob);
+    housekeeping.add(projectCleanupJob(identity.root, (line) => stderr(`${line}\n`)));
     // Scheduled backups, when `backup.every_hours` asks for them.
     housekeeping.add(backupJob(identity.root, (line) => stdout(`${line}\n`)));
     housekeeping.start();
@@ -534,7 +536,7 @@ export async function up(
       identity: identityRoutes,
       studio,
       blobs: { store: blobStore, presence: socket.presence, service: studio },
-      console: { service: studio, root: consoleRoot(), publish: (topic, payload) => socket.hub.publish(topic, payload) },
+      console: { service: studio, root: consoleRoot(), publish: (topic, payload, audience) => socket.hub.publish(topic, payload, audience) },
     });
     const upgradeTeam = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
       if (team?.handleUpgrade(request, socket, head) === true) {

@@ -148,6 +148,13 @@ function describe(index: unknown, bodyLength: number): ProjectPackage {
     seen.add(key);
     files.push(located);
   }
+  // An entry cannot be both a file and the directory of another file.
+  // Check after collecting the paths so the index order does not matter.
+  let previous: string | undefined;
+  for (const path of Array.from(seen, (file) => `${file}/`).sort()) {
+    if (previous && path.startsWith(previous)) throw new ProjectPackageError(`a file blocks the package path ${path.slice(0, -1)}`);
+    previous = path;
+  }
   // Equality, not "fits": sizes that do not add up to exactly the body are a truncated or altered
   // package, and every entry after the first wrong size would be read from the wrong place.
   if (claimed !== bodyLength) {
