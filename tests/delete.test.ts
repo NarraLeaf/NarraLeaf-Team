@@ -1,9 +1,10 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { BACKUP_DIR, createBackup } from "../src/backup.js";
 import {
   decodeRepositoryDeleteRequest,
   decodeRepositoryGetRequest,
@@ -16,14 +17,16 @@ import { GrpcServer } from "../src/grpc/server.js";
 import { GRPC_NOT_FOUND, GRPC_PERMISSION_DENIED, GrpcStatusError } from "../src/grpc/status.js";
 import { identityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
+import { HOUSEKEEPING_INTERVAL_MS, Housekeeping } from "../src/identity/housekeeping.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { createUser, type UserRecord } from "../src/identity/users.js";
 import { authorityWorkingCopyPath, projectCheckoutPath, readyMarkerPath } from "../src/projects/cache.js";
 import { heldBy } from "../src/projects/create.js";
-import { deleteForever, deletionTarget, type DeletionSource } from "../src/projects/delete.js";
+import { deleteForever, deletionTarget, projectCleanupJob, type DeletionSource } from "../src/projects/delete.js";
 import { createProject, findProjectById, forgetProject, listProjects, newProjectId } from "../src/projects/registry.js";
+import { extractTarGz } from "../src/tar.js";
 import { useTemporaryRoots } from "./temporary.js";
 
 const temporaryRoot = useTemporaryRoots("nlteam-delete-");
@@ -75,7 +78,7 @@ async function setup(repositories: Map<string, string>, options: { callBack?: bo
   const root = await temporaryRoot();
   const layout = identityLayout(root);
   const database: DatabaseSync = await openMigratedDatabase(layout.databasePath);
-  closing.push(() => database.close());
+  closing.push(() => { if (database.isOpen) database.close(); });
   const lore = await fakeLoreserver(repositories, options.callBack === true ? (id) => forgetProject(database, id) : undefined);
   const source: DeletionSource = {
     database,
@@ -95,7 +98,93 @@ async function exists(path: string): Promise<boolean> {
   );
 }
 
+const uploads = ["builds", "attachments"];
+
+async function putUploads(root: string, id: string) {
+  for (const directory of uploads) {
+    const path = join(root, directory, id);
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, "marker"), id);
+  }
+}
+
+async function expectUploads(root: string, id: string) {
+  for (const directory of uploads) {
+    expect(await readFile(join(root, directory, id, "marker"), "utf8")).toBe(id);
+  }
+}
+
 describe("deleting a project for good", () => {
+  it("removes only the permanently deleted project's uploads from disk and the next backup", async () => {
+    const id = newProjectId();
+    const { root, database, source, ada } = await setup(new Map([[id, "harbour"]]), { callBack: true });
+    const project = createProject(database, { id, name: "harbour", createdBy: ada.id });
+    const other = createProject(database, { id: newProjectId(), name: id, createdBy: ada.id });
+    const unlisted = createProject(database, { id: newProjectId(), name: "unlisted", createdBy: ada.id });
+    for (const item of [project, other, unlisted]) await putUploads(root, item.id);
+    forgetProject(database, unlisted.id);
+
+    expect(await deleteForever(source, ada, { kind: "project", project })).toMatchObject({ kind: "deleted", forgotHere: false });
+    expect(listProjects(database).map((item) => item.id)).toEqual([other.id]);
+    expect(database.prepare("SELECT * FROM project_cleanup").all()).toEqual([]);
+    const backup = await createBackup(root, database);
+    const restored = await temporaryRoot();
+    await extractTarGz(join(root, BACKUP_DIR, backup.name), restored);
+    for (const directory of [root, restored]) {
+      for (const name of uploads) await expect(stat(join(directory, name, id))).rejects.toMatchObject({ code: "ENOENT" });
+      await expectUploads(directory, other.id);
+      await expectUploads(directory, unlisted.id);
+    }
+  });
+
+  it("retries the failed directory after restart without a project row or a second repository delete", async () => {
+    const id = newProjectId();
+    const { root, database, source, ada, calls } = await setup(new Map([[id, "harbour"]]));
+    const project = createProject(database, { id, name: "harbour", createdBy: ada.id });
+    const log = vi.fn();
+    await putUploads(root, id);
+    const parent = join(root, "attachments");
+    const saved = join(root, "saved");
+    await rename(parent, saved);
+    await writeFile(parent, "blocked");
+
+    expect(await deleteForever({ ...source, log }, ada, { kind: "project", project })).toMatchObject({ kind: "deleted" });
+    expect(await exists(join(root, "builds", id))).toBe(false);
+    expect(await readFile(join(saved, id, "marker"), "utf8")).toBe(id);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`attachments/${id}`));
+    database.close();
+    const reopened = await openMigratedDatabase(identityLayout(root).databasePath);
+    closing.push(() => reopened.close());
+    expect(listProjects(reopened)).toEqual([]);
+    const pending = reopened.prepare("SELECT * FROM project_cleanup");
+    expect(pending.all()).toEqual([{ project_id: id, directory: "attachments", last_error: expect.stringContaining("not a directory") }]);
+    const jobs = new Housekeeping(reopened);
+    jobs.add(projectCleanupJob(root, log));
+    const tick = vi.spyOn(jobs, "tick");
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
+    try {
+      jobs.start();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(tick).toHaveBeenCalledTimes(1);
+      await tick.mock.results[0]?.value;
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(pending.all()).toHaveLength(1);
+      await unlink(parent);
+      await rename(saved, parent);
+      await vi.advanceTimersByTimeAsync(HOUSEKEEPING_INTERVAL_MS - 30_000);
+      expect(tick).toHaveBeenCalledTimes(2);
+      await tick.mock.results[1]?.value;
+      expect(pending.all()).toEqual([]);
+      await expect(stat(join(parent, id))).rejects.toMatchObject({ code: "ENOENT" });
+      await jobs.tick();
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(calls).toEqual([`delete ${id}`]);
+    } finally {
+      jobs.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("deletes the repository of a listed project, the row, and Team's own copies of it", async () => {
     const id = newProjectId();
     const repositories = new Map([[id, "harbour"]]);
@@ -112,6 +201,7 @@ describe("deleting a project for good", () => {
 
     expect(outcome).toEqual({ kind: "deleted", repositoryId: id, name: "harbour", forgotHere: true, alreadyGone: false });
     expect(calls).toEqual([`delete ${id}`]);
+    expect(database.prepare("SELECT * FROM project_cleanup").all()).toEqual([]);
     expect(repositories.size).toBe(0);
     expect(listProjects(database)).toEqual([]);
     for (const path of [projectCheckoutPath(root, id), readyMarkerPath(root, id), authorityWorkingCopyPath(root, id)]) {
@@ -130,7 +220,7 @@ describe("deleting a project for good", () => {
     expect(listProjects(database)).toEqual([]);
   });
 
-  it("takes only the row of a project whose repository is already gone", async () => {
+  it("finishes deleting a listed project whose repository is already gone", async () => {
     const id = newProjectId();
     const { database, source, ada } = await setup(new Map());
     const project = createProject(database, { id, name: "harbour", createdBy: ada.id });
@@ -144,6 +234,7 @@ describe("deleting a project for good", () => {
     const repositories = new Map([[id, "sakura-school"]]);
     const { database, source, ada, calls } = await setup(repositories, { callBack: true });
 
+    await putUploads(source.root, id);
     const target = deletionTarget(database, { name: "sakura-school", repositoryId: id.toUpperCase() });
     expect(target).toEqual({ kind: "leftover", repositoryId: id, name: "sakura-school" });
     if (target.kind !== "leftover") return;
@@ -151,17 +242,24 @@ describe("deleting a project for good", () => {
 
     expect(outcome).toMatchObject({ kind: "deleted", repositoryId: id, name: "sakura-school", alreadyGone: false });
     expect(calls).toEqual([`get ${id}`, `delete ${id}`]);
+    for (const name of uploads) await expect(stat(join(source.root, name, id))).rejects.toMatchObject({ code: "ENOENT" });
     expect(repositories.size).toBe(0);
     expect(listProjects(database)).toEqual([]);
   });
 
   it("deletes nothing when the leftover's repository carries another name, or there is none", async () => {
     const id = newProjectId();
+    const missing = newProjectId();
     const repositories = new Map([[id, "lighthouse"]]);
     const { database, source, ada, calls } = await setup(repositories);
+    await putUploads(source.root, id);
+    await putUploads(source.root, missing);
 
     expect(await deleteForever(source, ada, { kind: "leftover", repositoryId: id, name: "sakura-school" })).toEqual({ kind: "name-mismatch", actual: "lighthouse" });
-    expect(await deleteForever(source, ada, { kind: "leftover", repositoryId: newProjectId(), name: "sakura-school" })).toEqual({ kind: "no-repository" });
+    expect(await deleteForever(source, ada, { kind: "leftover", repositoryId: missing, name: "sakura-school" })).toEqual({ kind: "no-repository" });
+    await expectUploads(source.root, id);
+    await expectUploads(source.root, missing);
+    expect(database.prepare("SELECT * FROM project_cleanup").all()).toEqual([]);
 
     expect(repositories.get(id)).toBe("lighthouse");
     expect(calls.filter((call) => call.startsWith("delete"))).toEqual([]);
@@ -172,6 +270,7 @@ describe("deleting a project for good", () => {
     const id = newProjectId();
     const { database, source, ada } = await setup(new Map([[id, "harbour"]]));
     const project = createProject(database, { id, name: "harbour", createdBy: ada.id });
+    await putUploads(source.root, id);
     // A loreserver that will not: every call refused.
     const refusing = await GrpcServer.start({
       port: 0,
@@ -186,6 +285,8 @@ describe("deleting a project for good", () => {
     const outcome = await deleteForever({ ...source, dataPort: refusing.port }, ada, { kind: "project", project });
 
     expect(outcome.kind).toBe("repository-refused");
+    await expectUploads(source.root, id);
+    expect(database.prepare("SELECT * FROM project_cleanup").all()).toEqual([]);
     expect(findProjectById(database, id)?.name).toBe("harbour");
   });
 });

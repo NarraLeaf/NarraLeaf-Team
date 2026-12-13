@@ -95,7 +95,7 @@ export interface ConsoleOptions {
    */
   readonly root?: string;
   /** Tell the sessions on a topic something happened: an upload, a guest's note. Absent in a test that does not listen. */
-  readonly publish?: (topic: string, payload: unknown) => void;
+  readonly publish?: (topic: string, payload: unknown, audience?: ReadonlySet<string>) => void;
 }
 
 /**

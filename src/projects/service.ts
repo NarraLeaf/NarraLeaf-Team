@@ -83,6 +83,7 @@ import { mintToken, type ResourceClaim } from "../identity/tokens.js";
 import {
   createProject,
   findProject,
+  IMPORT_PREFIX,
   forgetProject,
   listProjects,
   PROJECT_PERMISSIONS,
@@ -685,6 +686,12 @@ async function createResource(
 ): Promise<Buffer> {
   const request = decodeCreateResourceRequest(call.message);
   const projectId = projectIdFromResourceId(request.resourceId);
+  // The callback proves a repository exists, even if the create RPC later
+  // fails. Permanently disarm the import's conditional cleanup first.
+  if (projectId !== undefined) {
+    context.database.prepare("UPDATE projects SET client_id = NULL WHERE id = ? AND client_id GLOB ?")
+      .run(projectId, `${IMPORT_PREFIX}*`);
+  }
   const project = projectId === undefined ? undefined : findProject(context.database, projectId);
   // Both of these are whatever loreserver was told by whoever asked it for the
   // repository, so both are rendered once here and used from there.

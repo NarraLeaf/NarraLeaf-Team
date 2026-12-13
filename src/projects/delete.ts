@@ -14,7 +14,7 @@
  *    whether they may exactly as it does for any repository call. Once the
  *    repository has gone, loreserver says so over `RebacApi/DeleteResource`
  *    (./service.ts), which takes the row away and tells everybody holding the
- *    list. A repository that is already gone takes only the row.
+ *    list. A missing repository still leaves local files to clean up.
  *
  *  - **A leftover**: the repository of a project taken off the list earlier.
  *    This server has no row for it, so loreserver would be told it is nobody's
@@ -27,10 +27,15 @@
  *
  * Who may do which is the caller's to decide; src/team/methods/projects.ts does.
  */
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 
+import { attachmentsDir, buildsDir } from "../collab/builds.js";
 import { GrpcCallError } from "../grpc/client.js";
 import { GRPC_NOT_FOUND } from "../grpc/status.js";
+import { inTransaction, textColumn } from "../identity/database.js";
+import type { HousekeepingJob } from "../identity/housekeeping.js";
 import { mintToken } from "../identity/tokens.js";
 import type { UserRecord } from "../identity/users.js";
 import { mintingConfig, type TeamService } from "../team/service.js";
@@ -40,6 +45,7 @@ import {
   findProject,
   findProjectById,
   forgetProject,
+  IMPORT_PREFIX,
   isRepositoryId,
   type ProjectRecord,
 } from "./registry.js";
@@ -85,6 +91,9 @@ export function deletionTarget(
   if (!isRepositoryId(id)) {
     return { kind: "invalid-repository-id" };
   }
+  // A private import reservation is neither a listed project nor a leftover.
+  if (database.prepare("SELECT 1 FROM projects WHERE (id = ? OR name = ?) AND client_id GLOB ?")
+    .get(id, request.name, `${IMPORT_PREFIX}*`)) return { kind: "not-found" };
   const listed = findProjectById(database, id);
   if (listed !== undefined) {
     return listed.name === request.name ? { kind: "project", project: listed } : { kind: "name-mismatch", actual: listed.name };
@@ -108,7 +117,7 @@ export type Deletion =
        * Only then is it the caller's to announce: the other path announced it.
        */
       readonly forgotHere: boolean;
-      /** There was no repository left to delete; only the row went. */
+      /** The repository was already missing when deletion was requested. */
       readonly alreadyGone: boolean;
     }
   /** A leftover id that names no repository. Nothing was deleted. */
@@ -121,7 +130,7 @@ export type Deletion =
 /** What deleting needs: what making a project needs, and the root the caches are under. */
 export type DeletionSource = Pick<
   TeamService,
-  "database" | "keys" | "config" | "namedLifetimes" | "dataPort" | "root" | "authorities"
+  "database" | "keys" | "config" | "namedLifetimes" | "dataPort" | "root" | "authorities" | "log"
 >;
 
 function notFound(error: unknown): boolean {
@@ -147,6 +156,46 @@ async function dropCopies(source: DeletionSource, repositoryId: string): Promise
       rm(path, { recursive: true, force: true }).catch(() => undefined),
     ),
   );
+}
+
+/** Only a confirmed permanent deletion queues uploads. An unlisted repository may still own files. */
+async function cleanUploads(database: DatabaseSync, root: string, log: (line: string) => void, projectId?: string): Promise<void> {
+  const select = "SELECT project_id, directory FROM project_cleanup";
+  const pending = projectId === undefined
+    ? database.prepare(select).all()
+    : database.prepare(`${select} WHERE project_id = ?`).all(projectId);
+  for (const row of pending) {
+    const id = textColumn(row, "project_id");
+    const directory = textColumn(row, "directory");
+    try {
+      if (!isRepositoryId(id)) throw new Error("invalid project id");
+      const path = directory === "builds" ? buildsDir(root, id) : attachmentsDir(root, id);
+      // rm unlinks a symlink at the leaf, but would follow one in the parent.
+      const parent = await lstat(dirname(path)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (parent && !parent.isDirectory()) throw new Error("storage parent is not a directory");
+      // Include private import reservations when checking for a reused id.
+      if (database.prepare("SELECT 1 FROM projects WHERE id = ?").get(id)) throw new Error("project id is in use");
+      await rm(path, { recursive: true, force: true });
+      database.prepare("DELETE FROM project_cleanup WHERE project_id = ? AND directory = ?").run(id, directory);
+    } catch (error) {
+      const message = described(error);
+      log(`team: cleanup of ${directory}/${id} failed, will retry: ${message}`);
+      database.prepare("UPDATE project_cleanup SET last_error = ? WHERE project_id = ? AND directory = ?").run(message, id, directory);
+    }
+  }
+}
+
+/** Resume any interrupted or failed removals before scheduled backups. */
+export function projectCleanupJob(root: string, log: (line: string) => void): HousekeepingJob {
+  return async (database) => {
+    try {
+      await cleanUploads(database, root, log);
+    } catch (error) {
+      log(`team: could not process pending project cleanup: ${described(error)}`);
+    }
+  };
 }
 
 /** Delete what {@link deletionTarget} found, for `user`. */
@@ -182,11 +231,20 @@ export async function deleteForever(source: DeletionSource, user: UserRecord, ta
       if (target.kind === "leftover") forgetProject(source.database, repositoryId);
       return { kind: "repository-refused", message: described(error) };
     }
-    // A row with no repository behind it: what is left to delete is the row.
+    // The repository is gone. Finish removing local data.
     alreadyGone = true;
   }
 
-  const forgotHere = forgetProject(source.database, repositoryId);
-  await dropCopies(source, repositoryId);
+  const { database, root, log = console.warn } = source;
+  const forgotHere = inTransaction(database, () => {
+    // DeleteResource may already have removed the row. Another project's name
+    // can equal this id, so the final removal must match the id column alone.
+    const removed = database.prepare("DELETE FROM projects WHERE id = ? AND (client_id IS NULL OR client_id NOT GLOB ?)")
+      .run(repositoryId, `${IMPORT_PREFIX}*`).changes > 0;
+    database.prepare(`INSERT INTO project_cleanup (project_id, directory) VALUES (?, 'builds'), (?, 'attachments')
+                      ON CONFLICT DO NOTHING`).run(repositoryId, repositoryId);
+    return removed;
+  });
+  await Promise.all([dropCopies(source, repositoryId), cleanUploads(database, root, log, repositoryId)]);
   return { kind: "deleted", repositoryId, name, forgotHere, alreadyGone };
 }

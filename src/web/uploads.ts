@@ -4,6 +4,7 @@
  *
  *     PUT    /api/team/v1/projects/{project}/builds?name=&file=&note=&revision=&platform=&latest=   upload a build
  *     GET    /api/team/v1/projects/{project}/builds/{id}                                            download it
+ *     POST   /api/team/v1/projects/import                                                           validate and import a package as a new project
  *     PUT    /api/team/v1/projects/{project}/package                                                a Studio project package, as an empty project's first version
  *     PUT    /api/team/v1/projects/{project}/attachments                                            a picture for a comment
  *     GET    /api/team/v1/projects/{project}/attachments/{id}                                       that picture
@@ -24,7 +25,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile, readFile } from "node:fs/promises";
+import { mkdir, open, rename, rm, stat, writeFile, readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
@@ -52,12 +53,18 @@ import { recordDecision } from "../identity/audit.js";
 import { identifyCaller } from "../identity/bearer.js";
 import type { UserRecord } from "../identity/users.js";
 import { identifyWebSession, webSessionCookie } from "../identity/websessions.js";
-import { maySeeProject, projectRole } from "../projects/members.js";
+import { importPackage } from "../projects/import.js";
+import { judgeCollaboration } from "../team/collaboration.js";
+import { mayCreateProjects } from "../team/methods/projects.js";
+import { gateCall } from "../team/session.js";
+import { maySeeProject, projectAudience, projectRole } from "../projects/members.js";
 import { copyPackageFiles, readProjectPackage, ProjectPackageError, type ProjectPackage } from "../projects/package.js";
 import { RepositoryNotEmptyError } from "../projects/workingCopy.js";
 import { findProject } from "../projects/registry.js";
 import {
   ATTACHMENT_MAX_BYTES,
+  TEAM_METHODS,
+  TOPIC_PROJECTS,
   COMMENT_BODY_LIMIT,
   projectBuildsTopic,
   projectThreadsTopic,
@@ -84,7 +91,7 @@ const GUEST_NAME_LIMIT = 40;
 /** Said when a project is at its storage quota. */
 const FULL = "this project has used all the storage this server gives it; delete old builds or ask an admin for more";
 
-export type Publish = (topic: string, payload: unknown) => void;
+export type Publish = (topic: string, payload: unknown, audience?: ReadonlySet<string>) => void;
 
 function caller(service: TeamService, request: IncomingMessage): { user: UserRecord; cookie: boolean } | undefined {
   const header = request.headers["authorization"];
@@ -112,6 +119,10 @@ export function serveUploads(service: TeamService, publish: Publish | undefined,
     return true;
   }
   if (!path.startsWith(PROJECTS)) return false;
+  if (path === PROJECTS + "import") {
+    answering(service, response, project(service, publish, request, response, "", "import", undefined));
+    return true;
+  }
   const [projectRef, kind, id, ...more] = path.slice(PROJECTS.length).split("/");
   if (projectRef === undefined || (kind !== "builds" && kind !== "attachments" && kind !== "package") || more.length > 0) return false;
   if (kind === "package" && id !== undefined && id !== "") return false;
@@ -125,26 +136,31 @@ async function project(
   request: IncomingMessage,
   response: ServerResponse,
   projectRef: string,
-  kind: "builds" | "attachments" | "package",
+  kind: "builds" | "attachments" | "package" | "import",
   id: string | undefined,
 ): Promise<void> {
   const write = id === undefined;
-  if (write ? request.method !== "PUT" : request.method !== "GET" && request.method !== "HEAD") {
-    response.writeHead(405, { allow: write ? "PUT" : "GET, HEAD" }).end();
+  const method = kind === "import" ? "POST" : "PUT";
+  if (write ? request.method !== method : request.method !== "GET" && request.method !== "HEAD") {
+    response.writeHead(405, { allow: write ? method : "GET, HEAD" }).end();
     request.resume();
     return;
   }
+  const deny = (status: number, error: string) => kind === "import"
+    ? sendJson(response, status, { error, cleanup: "not-created" })
+    : refuse(response, status, error);
   const who = caller(service, request);
   if (who === undefined) {
-    refuse(response, 401, "sign in to do that");
+    deny(401, "sign in to do that");
     request.resume();
     return;
   }
   if (write && who.cookie && !sameOrigin(request)) {
-    refuse(response, 403, "that request came from somewhere else");
+    deny(403, "that request came from somewhere else");
     request.resume();
     return;
   }
+  if (kind === "import") return uploadPackage(service, request, response, undefined, who.user, publish);
   const ref = decode(projectRef);
   const found = ref === undefined ? undefined : findProject(service.database, ref);
   if (found === undefined || !maySeeProject(service.database, found.id, who.user)) {
@@ -166,40 +182,49 @@ async function project(
 
 /* --------------------------------------------------------------- package */
 
-/**
- * Make an empty project out of a Studio project package.
- *
- * This is how a project becomes a team project: its author exports it from Studio and uploads the
- * package here, into a project made for it a moment before (`projects.create`). Studio itself no
- * longer puts a local project on a server from the project's window.
- *
- * The package is streamed to disk first, never held whole, and read from there file by file into
- * the project's working copy, which then becomes its first version. Only an owner may do it, and
- * only while the project holds nothing: a package is a project's beginning, not a way to overwrite
- * one that has history.
- */
+/** Stream and validate before reserving a new project. Only an existing
+ * project's owner can use PUT, which never participates in cleanup. */
 async function uploadPackage(
   service: TeamService,
   request: IncomingMessage,
   response: ServerResponse,
-  projectId: string,
+  projectId: string | undefined,
   user: UserRecord,
+  publish?: Publish,
 ): Promise<void> {
-  if (projectRole(service.database, projectId, user) !== "owner") {
-    refuse(response, 403, "only an owner of this project puts a project package into it");
+  const reject = (status: number, error: string) => projectId === undefined
+    ? sendJson(response, status, { error, cleanup: "not-created" })
+    : refuse(response, status, error);
+  const allowed = () => {
+    const current = caller(service, request)?.user;
+    const method = { name: TEAM_METHODS.projectsCreate, capability: "session" } as const;
+    return current?.id === user.id && mayCreateProjects({ options: service, user: current }) &&
+      judgeCollaboration(service.database, current, method).kind === "allowed" &&
+      gateCall(service.database, current, undefined, method.name, {}) === undefined;
+  };
+  const name = request.headers["x-project-name"];
+  const encoded = request.headers["x-project-description"] ?? "";
+  const description = typeof encoded === "string" ? decode(encoded) : undefined;
+  if (projectId === undefined && !allowed()) {
+    reject(403, "this account cannot create projects");
+    request.resume();
+    return;
+  }
+  if (projectId !== undefined && projectRole(service.database, projectId, user) !== "owner") {
+    reject(403, "only an owner of this project puts a project package into it");
     request.resume();
     return;
   }
   const authorities = service.authorities;
   if (authorities === undefined) {
-    refuse(response, 501, "this server does not take project packages");
+    reject(501, "this server does not take project packages");
     request.resume();
     return;
   }
   const declared = Number(request.headers["content-length"] ?? "0");
   if (declared > PACKAGE_MAX_BYTES) {
     response.setHeader("connection", "close");
-    refuse(response, 413, "that package is larger than this server takes");
+    reject(413, "that package is larger than this server takes");
     request.resume();
     return;
   }
@@ -210,7 +235,7 @@ async function uploadPackage(
   try {
     let size = 0;
     let tooLarge = false;
-    const out = createWriteStream(partial);
+    const out = await open(partial, "wx");
     try {
       for await (const chunk of request) {
         const buffer = chunk as Buffer;
@@ -220,13 +245,13 @@ async function uploadPackage(
           request.resume();
           break;
         }
-        if (!out.write(buffer)) await new Promise<void>((resolve) => out.once("drain", resolve));
+        await out.writeFile(buffer);
       }
     } finally {
-      await new Promise<void>((resolve) => out.end(resolve));
+      await out.close();
     }
     if (tooLarge || size === 0) {
-      refuse(response, tooLarge ? 413 : 400, tooLarge ? "that package is larger than this server takes" : "that package has nothing in it");
+      reject(tooLarge ? 413 : 400, tooLarge ? "that package is larger than this server takes" : "that package has nothing in it");
       return;
     }
 
@@ -235,10 +260,27 @@ async function uploadPackage(
       read = await readProjectPackage(partial);
     } catch (error) {
       if (error instanceof ProjectPackageError) {
-        refuse(response, 400, error.message);
+        reject(400, error.message);
         return;
       }
       throw error;
+    }
+
+    if (projectId === undefined) {
+      if (typeof name !== "string" || description === undefined || description.length > 4096) {
+        reject(400, "supply a project name and a valid description");
+        return;
+      }
+      if (!allowed()) {
+        reject(403, "this account cannot create projects");
+        return;
+      }
+      const { status, ...result } = await importPackage(service, user, name, description, partial, read, allowed);
+      if (result.projectId) {
+        publish?.(TOPIC_PROJECTS, { kind: "project-created", project: result.projectId }, projectAudience(service.database, result.projectId));
+      }
+      sendJson(response, status, { ...result, leftOut: read.leftOut });
+      return;
     }
 
     let seeded: { revision?: string; changed: readonly string[] };
