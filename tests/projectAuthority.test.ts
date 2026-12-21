@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { ProjectAuthority, type ProjectEffect } from "../src/authority/projectAuthority.js";
 import { applyProjectOp, type KernelProjectView } from "../studio-kernel/vendor/kernel.js";
@@ -59,6 +59,65 @@ const update = (id: string, value: string) => ({ op: "update-block", sceneId: SC
 
 type Scene = { rootBlockIds: string[]; blocks: Record<string, { payload: unknown }> };
 const sceneOf = (server: ProjectAuthority): Scene => (server.file(STORY_PATH) as { scenes: Record<string, Scene> }).scenes[SCENE]!;
+
+/** What `Object.prototype` holds before any test here has run. */
+const PROTOTYPE_KEYS = Object.getOwnPropertyNames(Object.prototype);
+
+/** Whatever a test managed to put on `Object.prototype`, taken off again so the next test starts clean. */
+function added(): string[] {
+  return Object.getOwnPropertyNames(Object.prototype).filter((key) => !PROTOTYPE_KEYS.includes(key));
+}
+
+afterEach(() => {
+  for (const key of added()) {
+    delete (Object.prototype as Record<string, unknown>)[key];
+  }
+});
+
+describe("an edit that names the prototype", () => {
+  // As they arrive: parsed from JSON, where `__proto__` is an ordinary key.
+  const poisoned = [
+    '{"op":"rename-scene","sceneId":"__proto__","name":"polluted"}',
+    '{"op":"update-scene","sceneId":"x","fields":{"__proto__":{"polluted":true}}}',
+    '{"op":"update-scene","sceneId":"x","fields":{"constructor":{"prototype":{"polluted":true}}}}',
+    '{"op":"move-blocks","sceneId":"x","moves":[{"blockIds":["a","__proto__"],"target":{"parentId":null}}]}',
+  ].map((text) => JSON.parse(text) as { op: string });
+
+  it("is refused before the kernel is handed it, and leaves Object.prototype as it was", () => {
+    // `rename-scene` on the scene called `__proto__` is what the kernel would
+    // otherwise do to every object in the process: after it, `({}).name` was
+    // whatever the edit said.
+    const server = project();
+    for (const [index, op] of poisoned.entries()) {
+      const answer = server.submit({ clientId: `p${index}`, by: "mallory", document: DOC, op });
+      expect(answer).toMatchObject({ kind: "refusal", reason: "rejected" });
+    }
+    expect(server.submit({ clientId: "d", by: "mallory", document: { doc: "story", storyId: "__proto__" }, op: insert("r1") }))
+      .toMatchObject({ kind: "refusal", reason: "rejected" });
+    expect(added()).toEqual([]);
+    expect(({} as { name?: unknown }).name).toBeUndefined();
+    expect(server.seq).toBe(0);
+  });
+
+  it("is skipped when it is read back out of the log, and the seq still moves past it", () => {
+    // An effect stored before this was checked. Applying it again would do at
+    // every start what it did the first time.
+    const server = project();
+    const applied = server.replay({ seq: 7, clientId: "old", by: "mallory", document: DOC, op: poisoned[0]!, at: NOW });
+    expect(applied).toBe(false);
+    expect(server.seq).toBe(7);
+    expect(added()).toEqual([]);
+    // And the edit after it applies as it would have.
+    expect(server.replay({ seq: 8, clientId: "next", by: "alice", document: DOC, op: insert("r1"), at: NOW })).toBe(true);
+    expect(sceneOf(server).rootBlockIds).toEqual(["r1"]);
+  });
+
+  it("leaves a line of text that merely mentions one alone", () => {
+    const server = project();
+    expect(server.submit({ clientId: "t", by: "alice", document: DOC, op: insert("r1", "the constructor of __proto__") }))
+      .toMatchObject({ kind: "effect" });
+  });
+});
 
 describe("the project authority", () => {
   it("applies intents in order, numbers them, and says which files they wrote", () => {

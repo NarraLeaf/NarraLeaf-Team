@@ -5594,6 +5594,44 @@ describe("a team project's documents, with this server as their authority", () =
     expect(await again.value(TEAM_METHODS.docIntent, insertRow(project, "r3"))).toMatchObject({ kind: "effect", effect: { seq: 2 } });
   });
 
+  it("refuses an edit that names the prototype, before anything is applied, stored or told", async () => {
+    // The kernel looks a record up by the id an edit names, and on a plain
+    // object the id `__proto__` finds `Object.prototype`: this edit used to
+    // rename "that scene", which is to say every object in the process, and
+    // was then stored and sent to every Studio on the project.
+    const { ada, bob, project, team } = await withDocuments();
+    await follow(ada, project);
+    await follow(bob, project);
+    await bob.send("subscribe", { topic: projectDocTopic(project) });
+    const before = Object.getOwnPropertyNames(Object.prototype);
+    const document = { doc: "story", storyId: STORY };
+
+    // Sent as text, the way a client that means it would: an object literal
+    // here would set a prototype rather than carry a key.
+    for (const [index, op] of [
+      '{"op":"rename-scene","sceneId":"__proto__","name":"polluted"}',
+      '{"op":"update-scene","sceneId":"x","fields":{"__proto__":{"polluted":true}}}',
+      '{"op":"update-scene","sceneId":"x","fields":{"constructor":{"polluted":true}}}',
+      '{"op":"update-scene","sceneId":"x","fields":{"prototype":{"polluted":true}}}',
+    ].entries()) {
+      const refused = await ada.call(TEAM_METHODS.docIntent, {
+        project,
+        clientId: `poison-${index}`,
+        document,
+        op: JSON.parse(op) as unknown,
+      });
+      expect(refused.code).toBe("bad-params");
+    }
+
+    expect(Object.getOwnPropertyNames(Object.prototype)).toEqual(before);
+    expect(({} as { name?: unknown }).name).toBeUndefined();
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+    await bob.value(TEAM_METHODS.serverPing, {});
+    expect(bob.events.filter((event) => event.topic === projectDocTopic(project))).toEqual([]);
+    // An honest edit still lands, with the first seq.
+    expect(await ada.value(TEAM_METHODS.docIntent, insertRow(project, "r1"))).toMatchObject({ kind: "effect", effect: { seq: 1 } });
+  });
+
   it("lets a reviewer follow the project and refuses their edits", async () => {
     const { bob, project, team } = await withDocuments();
     setProjectMember(team.database, { projectId: project, userId: requireUser(team.database, "bob").id, role: "reviewer" });

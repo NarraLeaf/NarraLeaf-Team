@@ -9,9 +9,10 @@ import {
   type OwedBytesKeeper,
   type SnapshotBlob,
 } from "../src/authority/manager.js";
+import { appendEffect } from "../src/authority/store.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { identityLayout } from "../src/identity/layout.js";
-import { parseStoryDocument, storyDocumentPath } from "../studio-kernel/vendor/kernel.js";
+import { applyProjectOp, parseStoryDocument, storyDocumentPath, type KernelProjectView } from "../studio-kernel/vendor/kernel.js";
 import { useTemporaryRoots } from "./temporary.js";
 
 const temporaryRoot = useTemporaryRoots("nlteam-authority-");
@@ -118,9 +119,10 @@ function authorities(
   repository: FakeRepository,
   events: DocTopicEvent[] = [],
   clock = { now: 0 },
-  bytes: { blobs?: Map<string, Buffer>; keeper?: OwedBytesKeeper } = {},
+  bytes: { blobs?: Map<string, Buffer>; keeper?: OwedBytesKeeper; log?: (line: string) => void } = {},
 ) {
   return new ProjectAuthorities({
+    ...(bytes.log === undefined ? {} : { log: bytes.log }),
     database: db,
     open: async () => repository.documentsAt(),
     openAt: async (_project, revision) => repository.documentsAt(revision),
@@ -150,6 +152,68 @@ function rowsOf(repository: FakeRepository): string[] {
   const document = JSON.parse(repository.revisions.at(-1)!.text) as { scenes: Record<string, { rootBlockIds: string[] }> };
   return document.scenes[SCENE]!.rootBlockIds;
 }
+
+/** What `Object.prototype` holds before any test here has run, less the accessor these tests are about. */
+const PROTOTYPE_KEYS = Object.getOwnPropertyNames(Object.prototype).filter((key) => key !== "__proto__");
+
+/** Whatever a test managed to put on `Object.prototype`. Taken off again after each, so a failure stays one failure. */
+function addedToPrototype(): string[] {
+  return Object.getOwnPropertyNames(Object.prototype).filter((key) => key !== "__proto__" && !PROTOTYPE_KEYS.includes(key));
+}
+
+afterEach(() => {
+  for (const key of addedToPrototype()) {
+    delete (Object.prototype as Record<string, unknown>)[key];
+  }
+});
+
+describe("an edit that names the prototype, at the authorities", () => {
+  const poisoned = JSON.parse('{"op":"rename-scene","sceneId":"__proto__","name":"polluted"}') as { op: string };
+
+  it("is not applied again when it is already in the log, and the project still opens and takes edits", async () => {
+    // Stored by a build that did not refuse it, as an attacker's would have been
+    // before this was checked: one before the last version, one after it.
+    const db = await database();
+    const repository = new FakeRepository();
+    const first = authorities(db, repository);
+    await first.intent(PROJECT, insert("a"));
+    appendEffect(db, PROJECT, { seq: 2, clientId: "evil-1", accountId: "u1", by: "Mallory", document: DOCUMENT, op: poisoned, at: 1 });
+    await first.snapshot(PROJECT);
+    appendEffect(db, PROJECT, { seq: 3, clientId: "evil-2", accountId: "u1", by: "Mallory", document: DOCUMENT, op: poisoned, at: 2 });
+
+    const lines: string[] = [];
+    const second = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    expect(await second.load(PROJECT)).toBe(true);
+
+    expect(addedToPrototype()).toEqual([]);
+    expect(({} as { name?: unknown }).name).toBeUndefined();
+    expect(lines.filter((line) => line.includes("did not apply logged edit"))).toHaveLength(2);
+    // The seq has moved past both, so the next edit does not collide with either.
+    expect(await second.intent(PROJECT, insert("b"))).toMatchObject({ kind: "effect", effect: { seq: 4 } });
+    await second.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["a", "b"]);
+  });
+
+  it("finds no prototype behind a key once the authorities exist, whatever is handed to the kernel", async () => {
+    // The second fence, tried against the applier itself with nothing in front
+    // of it: the lookup the kernel makes for the scene called `__proto__` now
+    // finds what it finds for any id that names nothing.
+    authorities(await database(), new FakeRepository());
+    expect(Object.getOwnPropertyDescriptor(Object.prototype, "__proto__")).toBeUndefined();
+
+    const files = new Map<string, unknown>([[storyDocumentPath(STORY), story()]]);
+    const view: KernelProjectView = {
+      get: (path) => files.get(path),
+      set: (path, value) => void files.set(path, value),
+      delete: (path) => void files.delete(path),
+    };
+    const applied = applyProjectOp(view, DOCUMENT, structuredClone(poisoned), { now: NOW });
+
+    expect(applied.changed).toBe(false);
+    expect(addedToPrototype()).toEqual([]);
+    expect(({} as { name?: unknown }).name).toBeUndefined();
+  });
+});
 
 describe("the project authorities", () => {
   it("applies an edit, logs it, and tells every Studio on the project", async () => {

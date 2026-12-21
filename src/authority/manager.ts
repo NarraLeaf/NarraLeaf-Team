@@ -19,6 +19,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ASSET_CONTENT_ROOT, assetBytesOf, fileBytesOf, type KernelDocument, type KernelOp } from "../../studio-kernel/vendor/kernel.js";
+import { removePrototypeAccessor, reservedNameIn } from "./opShape.js";
 import type { LoadedProject } from "./projectFiles.js";
 import { ProjectAuthority, type HeldFileNote, type ProjectEffect, type ProjectRefusalReason } from "./projectAuthority.js";
 import {
@@ -244,6 +245,9 @@ export class ProjectAuthorities {
 
   constructor(options: ProjectAuthoritiesOptions) {
     this.#options = options;
+    // Here because this is made once, as the server comes up, before any edit can arrive: from
+    // then on an id that names the prototype names nothing. See ./opShape.ts.
+    removePrototypeAccessor();
   }
 
   #retainMs(): number {
@@ -694,6 +698,17 @@ export class ProjectAuthorities {
       if (isRestore(op)) {
         entry.authority.noteWritten({ doc: "project" }, { op: RESTORE_OP }, effect.seq);
         entry.authority.raiseFloor(effect.seq);
+        continue;
+      }
+      const reserved = reservedNameIn(document, op, effect.derived);
+      if (reserved !== undefined) {
+        // Stored by a build that did not refuse it. It is not applied again and nothing it names
+        // is read for transfers; the seq moves past it and the files it wrote stay marked, which
+        // is all `noteWritten` does with an edit like this one.
+        this.#options.log?.(
+          `authority: ${projectId} did not apply logged edit ${effect.seq} from ${effect.accountId ?? "an unknown account"}: it names ${reserved}, which no edit may`,
+        );
+        entry.authority.noteWritten(document, op, effect.seq, effect.touched ?? []);
         continue;
       }
       if (effect.seq <= replayFrom) {
