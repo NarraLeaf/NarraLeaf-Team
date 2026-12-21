@@ -214,6 +214,14 @@ export function parseIp(text: string): { family: 4 | 6; bytes: Uint8Array } | un
     bytes[index * 2] = value >> 8;
     bytes[index * 2 + 1] = value & 255;
   }
+  // An IPv4-mapped address is the IPv4 address, however it is spelt. The dotted
+  // spelling was unwrapped above; the URL parser writes the same address in
+  // hexadecimal (`[::ffff:127.0.0.1]` becomes `::ffff:7f00:1`), and read as
+  // IPv6 that matched none of the IPv4 ranges below, so a webhook addressed that
+  // way reached the loopback and the local network.
+  if (bytes.subarray(0, 10).every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
+    return { family: 4, bytes: bytes.slice(12) };
+  }
   return { family: 6, bytes };
 }
 
@@ -229,7 +237,11 @@ export function parseCidr(text: string): Cidr | undefined {
 
 export function inCidr(address: string, cidr: Cidr): boolean {
   const ip = parseIp(address);
-  if (ip === undefined || ip.family !== cidr.family) return false;
+  return ip !== undefined && within(ip, cidr);
+}
+
+function within(ip: { family: 4 | 6; bytes: Uint8Array }, cidr: Cidr): boolean {
+  if (ip.family !== cidr.family) return false;
   let bits = cidr.prefix;
   for (let index = 0; bits > 0; index += 1, bits -= 8) {
     const mask = bits >= 8 ? 255 : (255 << (8 - bits)) & 255;
@@ -256,10 +268,37 @@ const PRIVATE_NETWORKS = [
   "ff00::/8",
 ].map((text) => parseCidr(text) as Cidr);
 
+/**
+ * IPv6 prefixes whose addresses carry an IPv4 address that traffic is delivered to, and where in
+ * the address it sits.
+ *
+ * NAT64 (the well-known prefix and the local-use one), 6to4, and the deprecated
+ * "IPv4-compatible" form. A gateway or the host's own stack turns each into a connection to the
+ * IPv4 address inside, so the address is as private as that one is. A server on an IPv6-only
+ * network reaches the whole IPv4 internet through the first of these, which is why they are
+ * judged by what they carry rather than refused outright.
+ */
+const CARRIERS: readonly { readonly cidr: Cidr; readonly offset: number }[] = [
+  { cidr: parseCidr("64:ff9b::/96") as Cidr, offset: 12 },
+  { cidr: parseCidr("64:ff9b:1::/48") as Cidr, offset: 12 },
+  { cidr: parseCidr("2002::/16") as Cidr, offset: 2 },
+  { cidr: parseCidr("::/96") as Cidr, offset: 12 },
+];
+
+/** Teredo carries an IPv4 address too, obscured, and nothing a webhook is sent to lives there. */
+const TEREDO = parseCidr("2001::/32") as Cidr;
+
 /** Loopback, private, link-local, carrier-grade NAT, multicast or unspecified. */
 export function isPrivateAddress(address: string): boolean {
-  if (parseIp(address) === undefined) return true;
-  return PRIVATE_NETWORKS.some((cidr) => inCidr(address, cidr));
+  const ip = parseIp(address);
+  if (ip === undefined) return true;
+  if (PRIVATE_NETWORKS.some((cidr) => within(ip, cidr))) return true;
+  if (ip.family === 4) return false;
+  if (within(ip, TEREDO)) return true;
+  const carrier = CARRIERS.find((each) => within(ip, each.cidr));
+  if (carrier === undefined) return false;
+  const carried = { family: 4 as const, bytes: ip.bytes.slice(carrier.offset, carrier.offset + 4) };
+  return PRIVATE_NETWORKS.some((cidr) => within(carried, cidr));
 }
 
 /** Whether an address may reach this server under `security.allowed_networks`. Empty allows everybody. */
