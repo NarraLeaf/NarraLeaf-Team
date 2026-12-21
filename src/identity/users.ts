@@ -498,13 +498,30 @@ export async function prepareUser(
   };
 }
 
+/** What a caller may vary about how a prepared account is written. */
+export interface InsertUserOptions {
+  /**
+   * False to leave out the memberships `project.default_access` gives.
+   *
+   * Those are for an account somebody chose to make. An account that single
+   * sign-on or a directory made for whoever turned up (./sso.ts) was chosen by
+   * nobody here, and becoming an editor of every project on the server is not
+   * something a stranger at the identity provider should get by signing in.
+   */
+  readonly defaultProjectAccess?: boolean;
+}
+
 /**
  * Write a prepared account.
  *
  * No transaction is opened here, so that a caller which has more than the
  * account to write can put all of it inside one.
  */
-export function insertUser(database: DatabaseSync, prepared: PreparedUser): void {
+export function insertUser(
+  database: DatabaseSync,
+  prepared: PreparedUser,
+  options: InsertUserOptions = {},
+): void {
   try {
     database
       .prepare(
@@ -532,7 +549,7 @@ export function insertUser(database: DatabaseSync, prepared: PreparedUser): void
     // roles did; a viewer; or nothing, to join by asking. Written here rather
     // than through src/projects/members.ts, which reads this module, and inside
     // the same statement group so the account and its memberships arrive together.
-    const access = storedProjectAccess(database);
+    const access = options.defaultProjectAccess === false ? "none" : storedProjectAccess(database);
     if (access !== "none") {
       database
         .prepare(

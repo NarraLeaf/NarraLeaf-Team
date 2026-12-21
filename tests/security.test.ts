@@ -537,6 +537,26 @@ describe("single sign-on", () => {
     expect((await externalAccount(database, eve)).kind).toBe("matched");
   });
 
+  it("makes an account that is a member of nothing, where one an operator makes joins every project", async () => {
+    const { database } = await team();
+    const memberships = (userId: string): unknown[] =>
+      database.prepare("SELECT role FROM project_members WHERE user_id = ?").all(userId).map((row) => row["role"]);
+    setPolicy(database, OIDC_CREATE, "on");
+
+    // Anybody the provider or the directory will vouch for gets an account
+    // while that switch is on, so what one starts with is what a stranger gets.
+    const signedOn = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#zed`, username: "zed" });
+    const bound = await externalAccount(database, { provider: "ldap", subject: "yan", username: "yan" });
+    for (const outcome of [signedOn, bound]) {
+      expect(outcome.kind === "matched" && outcome.created).toBe(true);
+      expect(memberships(outcome.kind === "matched" ? outcome.user.id : "")).toEqual([]);
+    }
+
+    // project.default_access is untouched for an account somebody chose to make.
+    const made = await createUser(database, hasher, { username: "grace", password: PASSWORD });
+    expect(memberships(made.id)).toEqual(["editor", "editor"]);
+  });
+
   it("does not record an address the provider has not verified on an account it makes", async () => {
     const { database } = await team();
     setPolicy(database, OIDC_CREATE, "on");

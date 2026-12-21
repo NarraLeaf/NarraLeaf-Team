@@ -22,8 +22,9 @@
  * When none matches, an account is made only if `sso.oidc_create_accounts` is
  * on. A provider's `preferred_username` may name it, since a name that is
  * already somebody's is refused rather than taken over. It gets a random
- * password nobody knows and no groups, so it is a member of nothing until
- * somebody adds it.
+ * password nobody knows, no groups, and none of the project memberships
+ * `project.default_access` gives an account an operator makes, so it is a
+ * member of nothing until somebody adds it.
  */
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -128,7 +129,10 @@ export async function externalAccount(
       // account its real owner is then signed in to.
       ...(email === undefined ? {} : { email }),
     });
-    insertUser(database, prepared);
+    // Without the memberships an operator-made account starts with: the header
+    // of this file promises a member of nothing, and whoever a provider vouches
+    // for is not somebody this server's operators picked.
+    insertUser(database, prepared, { defaultProjectAccess: false });
     user = findUserById(database, prepared.id);
     created = true;
     if (user === undefined) return { kind: "unknown" };
