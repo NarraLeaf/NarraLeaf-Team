@@ -29,6 +29,7 @@ import {
 } from "../src/identity/oauth.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { SignInLimiter } from "../src/identity/signin.js";
+import { mintToken } from "../src/identity/tokens.js";
 import { createPasswordReset, usePasswordReset } from "../src/identity/resets.js";
 import { createUser, disableUser, enableUser, requireUser, revokeUserTokens } from "../src/identity/users.js";
 import { WEB_SESSION_COOKIE } from "../src/identity/websessions.js";
@@ -168,6 +169,93 @@ describe("a grant", () => {
     const { database, issued } = await granted();
     revokeUserTokens(database, "ada");
     expect(refreshGrant(database, { refreshToken: issued.refreshToken, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "invalid_grant",
+    });
+  });
+
+  /** Refresh, and insist it worked. */
+  function refreshed(database: DatabaseSync, refreshToken: string) {
+    const next = refreshGrant(database, { refreshToken, clientId: "narraleaf-studio" });
+    if ("error" in next) throw new Error(next.description);
+    return next;
+  }
+
+  it("revokes itself when a refresh token of any age is replayed, not only the last one", async () => {
+    const { database, keys, config, ada, issued } = await granted();
+    // Somebody copied the first refresh token and has used the chain twice
+    // since, so the device it was copied from is two generations behind.
+    const second = refreshed(database, issued.refreshToken);
+    const third = refreshed(database, second.refreshToken);
+    const access = mintToken(ada(), keys.signingKey, config, { grant: issued.grantId }).token;
+    expect(identifyToken(database, keys, config, access).kind).toBe("identified");
+
+    // The device comes back with the token it has always had. That it was
+    // spent is the evidence two parties hold the chain, however long ago.
+    const replayed = refreshGrant(database, { refreshToken: issued.refreshToken, clientId: "narraleaf-studio" });
+    expect(replayed).toMatchObject({ error: "invalid_grant" });
+    expect("error" in replayed && replayed.description).toMatch(/already used/);
+
+    // Both holders are out: the newest refresh token, and the access token.
+    expect(refreshGrant(database, { refreshToken: third.refreshToken, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "invalid_grant",
+    });
+    expect(listGrants(database, ada().id)).toEqual([]);
+    expect(identifyToken(database, keys, config, access)).toEqual({ kind: "refused", reason: "revoked-grant" });
+  });
+
+  it("remembers every refresh token a grant has spent, and forgets them with the grant", async () => {
+    const { database, ada, issued } = await granted();
+    const spent = (): number =>
+      Number(database.prepare("SELECT COUNT(*) AS n FROM oauth_refresh_spent WHERE grant_id = ?").get(issued.grantId)?.["n"]);
+    let current = issued.refreshToken;
+    for (let turn = 0; turn < 5; turn += 1) {
+      current = refreshed(database, current).refreshToken;
+    }
+    expect(spent()).toBe(5);
+    // Only hashes, as everywhere else in this flow.
+    const rows = database.prepare("SELECT refresh_hash FROM oauth_refresh_spent").all();
+    expect(rows.map((row) => row["refresh_hash"])).not.toContain(issued.refreshToken);
+
+    // A grant that is over refuses everything, so there is nothing left for
+    // the list to detect and it is not kept.
+    expect(revokeGrant(database, issued.grantId, ada().id)).toBe(true);
+    expect(spent()).toBe(0);
+  });
+
+  it("forgets a grant's spent refresh tokens when the grant's row goes", async () => {
+    const { database, issued } = await granted();
+    refreshed(database, issued.refreshToken);
+    database.prepare("DELETE FROM oauth_grants WHERE id = ?").run(issued.grantId);
+    expect(database.prepare("SELECT COUNT(*) AS n FROM oauth_refresh_spent").get()?.["n"]).toBe(0);
+  });
+
+  it("forgets what a grant spent once it has expired unused, at the next sign-in", async () => {
+    const { database, ada, issued } = await granted();
+    refreshed(database, issued.refreshToken);
+    // Unused for longer than a refresh token lasts: it can never be refreshed
+    // again, so there is nothing left for its list to catch.
+    database.prepare("UPDATE oauth_grants SET expires_at = ? WHERE id = ?").run(Date.now() - 1, issued.grantId);
+
+    const { verifier, challenge } = pkce();
+    const code = approved(database, ada(), challenge);
+    const again = redeemCode(database, { code, clientId: "narraleaf-studio", redirectUri: REDIRECT, verifier });
+    if ("error" in again) throw new Error(again.description);
+    refreshed(database, again.refreshToken);
+
+    const rows = database.prepare("SELECT grant_id FROM oauth_refresh_spent").all();
+    expect(rows.map((row) => row["grant_id"])).toEqual([again.grantId]);
+  });
+
+  it("still catches the one replay a grant refreshed before this list existed can show", async () => {
+    const { database, issued } = await granted();
+    const second = refreshed(database, issued.refreshToken);
+    // A database migrated with a grant in flight: the grant knows the token it
+    // last replaced, and the list has nothing about it.
+    database.prepare("DELETE FROM oauth_refresh_spent").run();
+
+    const replayed = refreshGrant(database, { refreshToken: issued.refreshToken, clientId: "narraleaf-studio" });
+    expect("error" in replayed && replayed.description).toMatch(/already used/);
+    expect(refreshGrant(database, { refreshToken: second.refreshToken, clientId: "narraleaf-studio" })).toMatchObject({
       error: "invalid_grant",
     });
   });
