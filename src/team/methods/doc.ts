@@ -203,7 +203,10 @@ export function docMethods(): TeamMethod[] {
         if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
           throw new MethodError("bad-params", "offset has to be a whole number, zero or more");
         }
-        const reader = context.options.readings?.revisionFiles;
+        const readings = context.options.readings;
+        // Bound, because it is a method: called on its own it has no reader to read with, and
+        // every request for a version's files failed.
+        const reader = readings?.revisionFiles?.bind(readings);
         if (reader === undefined) {
           throw new MethodError("unavailable", "this server reads no repositories");
         }

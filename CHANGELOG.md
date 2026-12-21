@@ -1,5 +1,37 @@
 # Changelog
 
+## [Unreleased]
+
+### _Fixes_
+
+- **A story saved by Studio 2.0 is no longer deleted.** This server could not
+  read the story format Studio 2.0.0-Beta writes, and every version it saved
+  left out the stories it could not read, which removed them from the project.
+  It reads that format now, and a document it cannot read, whatever the reason,
+  stays in the project untouched: an edit to it is refused and says why. A story
+  removed by an earlier release is still in the versions before that, and comes
+  back by restoring one. A story nobody has edited is kept in the format it was
+  in, so an older Studio still opens it.
+- **Saving a version or importing a package no longer ends the server.** The
+  version-control library was called on threads with too little stack, and on
+  Windows the process ended with `0xC0000005`.
+- **Stopping the server no longer loses the newest versions.** loreserver writes
+  what it was sent up to ten seconds later, and was stopped without waiting for
+  it; a repository made in those seconds could not be opened again. It writes
+  within a second now and is given the time to, so stopping takes about three
+  seconds longer. If the machine itself goes down in that second, the server
+  finds at the next start that its newest version is missing and saves the edits
+  again from its log.
+- **A server that stopped halfway through saving a version saves it again.**
+  The half-saved version was taken for the project's latest, and its edits were
+  gone the next time the server's own copy was made again. The first start
+  after upgrading makes each project's copy once more, and saves any such edits
+  that are still in the log (thirty days by default).
+- **A backup can be taken on Windows while the server runs.** It failed on the
+  lock loreserver holds on its stores, which is left out now.
+- **Studio can show and compare a version's documents again.** `doc.files`
+  failed for every request.
+
 ## [1.1.2]
 
 ### _Changes_

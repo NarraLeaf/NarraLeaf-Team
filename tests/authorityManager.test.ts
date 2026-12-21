@@ -23,7 +23,7 @@ const NOW = "2026-11-14T00:00:00.000Z";
 
 function story(rows: string[] = []): object {
   return {
-    schemaVersion: 31,
+    schemaVersion: 32,
     id: STORY,
     name: "Story",
     entrySceneId: SCENE,
@@ -296,6 +296,199 @@ describe("the project authorities", () => {
     expect(await again.base(PROJECT)).toMatchObject({ seq: 1, revision: "r1" });
   });
 
+  describe("a repository that came back without its newest version", () => {
+    /** The manager over a repository that says which revisions it holds, as the real one does. */
+    const over = (db: DatabaseSync, repository: FakeRepository, bytes: { blobs?: Map<string, Buffer>; keeper?: OwedBytesKeeper } = {}) => {
+      const lines: string[] = [];
+      const server = new ProjectAuthorities({
+        database: db,
+        open: async () => ({ ...repository.documentsAt()!, history: repository.revisions.map((one) => one.id).reverse() }),
+        openAt: async (_project, revision) => repository.documentsAt(revision),
+        commit: async (_project, files, _message, blobs) => repository.commit(files, blobs),
+        ...(bytes.blobs === undefined ? {} : { collectBytes: async (_project: string, transferId: string) => bytes.blobs?.get(transferId) }),
+        ...(bytes.keeper === undefined ? {} : { keepBytes: bytes.keeper }),
+        publish: () => {},
+        log: (line) => lines.push(line),
+        clock: () => 0,
+      });
+      return { server, lines };
+    };
+
+    it("applies the edits of the lost versions again and saves them again", async () => {
+      const db = await database();
+      const repository = new FakeRepository();
+      const first = over(db, repository).server;
+      for (const id of ["a", "b", "c"]) {
+        await first.intent(PROJECT, insert(id));
+        await first.snapshot(PROJECT);
+      }
+      expect(rowsOf(repository)).toEqual(["a", "b", "c"]);
+
+      // Killed before the last two versions were on disk.
+      repository.revisions.splice(2);
+      expect(rowsOf(repository)).toEqual(["a"]);
+
+      const { server, lines } = over(db, repository);
+      const story = await server.current(PROJECT, storyDocumentPath(STORY));
+      expect(JSON.parse((story!.content as { bytes: Buffer }).bytes.toString()).scenes[SCENE].rootBlockIds).toEqual(["a", "b", "c"]);
+      expect(lines.join()).toContain("is not in the repository");
+      await server.snapshot(PROJECT);
+      expect(rowsOf(repository)).toEqual(["a", "b", "c"]);
+      expect(server.head(PROJECT)).toMatchObject({ seq: 3, snapshot: { seq: 3 } });
+    });
+
+    it("goes back to the version a project started from when every one saved here was lost", async () => {
+      const db = await database();
+      const repository = new FakeRepository();
+      const first = over(db, repository).server;
+      await first.intent(PROJECT, insert("a"));
+      await first.snapshot(PROJECT);
+      repository.revisions.splice(1);
+
+      const { server } = over(db, repository);
+      await server.snapshot(PROJECT);
+      expect(rowsOf(repository)).toEqual(["a"]);
+    });
+
+    it("restores a lost restore again", async () => {
+      const db = await database();
+      const repository = new FakeRepository();
+      const first = over(db, repository).server;
+      for (const id of ["a", "b"]) {
+        await first.intent(PROJECT, insert(id));
+        await first.snapshot(PROJECT);
+      }
+      await first.restore(PROJECT, "r1", { accountId: "u1", by: "Ada" });
+      expect(rowsOf(repository)).toEqual(["a"]);
+      repository.revisions.splice(3);
+      expect(rowsOf(repository)).toEqual(["a", "b"]);
+
+      const { server } = over(db, repository);
+      await server.snapshot(PROJECT);
+      expect(rowsOf(repository)).toEqual(["a"]);
+    });
+
+    it("saves the edits an earlier release counted as saved and no version holds", async () => {
+      const db = await database();
+      const repository = new FakeRepository();
+      const first = over(db, repository).server;
+      for (const id of ["a", "b"]) {
+        await first.intent(PROJECT, insert(id));
+        await first.snapshot(PROJECT);
+      }
+      await first.intent(PROJECT, insert("c"));
+      // What 1.1.2 wrote after a save that was cut off: the mark moved on, the version did not.
+      db.prepare("UPDATE doc_snapshots SET seq = 3 WHERE project_id = ?").run(PROJECT);
+
+      const { server } = over(db, repository);
+      await server.snapshot(PROJECT);
+      expect(rowsOf(repository)).toEqual(["a", "b", "c"]);
+    });
+
+    it("leaves the log alone when a Studio has pushed on top of the newest version", async () => {
+      const db = await database();
+      const repository = new FakeRepository();
+      const first = over(db, repository).server;
+      await first.intent(PROJECT, insert("a"));
+      await first.snapshot(PROJECT);
+      repository.revisions.push({ id: "pushed", text: JSON.stringify(story(["a", "z"]), null, 2) });
+
+      const { server, lines } = over(db, repository);
+      expect((await server.base(PROJECT))?.seq).toBe(1);
+      expect(lines).toEqual([]);
+    });
+
+    it("still has the bytes of a file the lost version held", async () => {
+      const db = await database();
+      const repository = new FakeRepository();
+      const kept = new Map<string, Buffer>();
+      const keeper: OwedBytesKeeper = {
+        save: async (_project, transferId, bytes) => void kept.set(transferId, bytes),
+        load: async (_project, transferId) => kept.get(transferId),
+        drop: async (_project, transferId) => void kept.delete(transferId),
+      };
+      const bytes = Buffer.from([0, 2, 3]);
+      const first = over(db, repository, { blobs: new Map([["t1", bytes]]), keeper }).server;
+      await first.intent(PROJECT, {
+        clientId: "f1",
+        accountId: "u1",
+        by: "Ada",
+        document: { doc: "file", path: "icon.png" },
+        op: { op: "put-file", content: { blob: { transferId: "t1", digest: "a".repeat(64), size: 3 } } },
+      });
+      await first.bytesArrived(PROJECT, "t1");
+      await first.snapshot(PROJECT);
+      repository.revisions.splice(1);
+      repository.blobs.length = 0;
+
+      const { server } = over(db, repository, { blobs: new Map(), keeper });
+      await server.snapshot(PROJECT);
+      expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes, replace: true }]);
+    });
+  });
+
+  describe("a document this server cannot read", () => {
+    const NEWER = "00000000-0000-4000-8000-0000000000aa";
+    const NEWER_PATH = storyDocumentPath(NEWER);
+    const CHARACTERS = "editor/services/character.json";
+
+    async function withUnreadable(path: string) {
+      const db = await database();
+      const kept: string[][] = [];
+      const server = new ProjectAuthorities({
+        database: db,
+        open: async () => ({
+          files: new Map<string, unknown>([[storyDocumentPath(STORY), story()]]),
+          unreadable: [{ path, reason: "a newer Studio saved it" }],
+        }),
+        openAt: async () => undefined,
+        commit: async (_project, _files, _message, _blobs, keep) => {
+          kept.push([...keep]);
+          return { revision: `v${kept.length}` };
+        },
+        publish: () => {},
+      });
+      return { server, kept };
+    }
+
+    it("is kept by every version saved around it", async () => {
+      const { server, kept } = await withUnreadable(NEWER_PATH);
+      await server.intent(PROJECT, insert("a"));
+      await server.snapshot(PROJECT);
+      expect(kept).toEqual([[NEWER_PATH]]);
+      expect(server.unreadable(PROJECT)).toHaveLength(1);
+    });
+
+    it("refuses an edit to it, and says why", async () => {
+      const { server } = await withUnreadable(NEWER_PATH);
+      const answer = await server.intent(PROJECT, { ...insert("a"), document: { doc: "story", storyId: NEWER } });
+      expect(answer).toMatchObject({ kind: "refusal", reason: "rejected", detail: expect.stringContaining("a newer Studio saved it") });
+    });
+
+    it("does not start a second story list over one it cannot read", async () => {
+      const { server } = await withUnreadable("editor/story/index.json");
+      const answer = await server.intent(PROJECT, {
+        ...insert("a"),
+        document: { doc: "story", storyId: NEWER },
+        op: { op: "create-story", entry: { id: NEWER, name: "New", documentPath: NEWER_PATH }, document: story() },
+      });
+      expect(answer).toMatchObject({ kind: "refusal", reason: "rejected" });
+    });
+
+    it("holds it again once somebody puts a file it can read in its place", async () => {
+      const { server, kept } = await withUnreadable(CHARACTERS);
+      const put = await server.intent(PROJECT, {
+        ...insert("a"),
+        document: { doc: "file", path: CHARACTERS },
+        op: { op: "put-file", content: { encoding: "utf8", data: JSON.stringify({ schemaVersion: 1, characters: [] }) } },
+      });
+      expect(put).toMatchObject({ kind: "effect" });
+      await server.snapshot(PROJECT);
+      expect(kept).toEqual([[]]);
+      expect(server.unreadable(PROJECT)).toEqual([]);
+    });
+  });
+
   it("clears the log once a saved version holds it and it is old, and refuses offline edits older than that", async () => {
     const db = await database();
     const repository = new FakeRepository();
@@ -454,9 +647,14 @@ describe("the project authorities", () => {
       expect(kept.get("t1")).toEqual(Buffer.from([0, 2, 3]));
 
       // A restart empties the blob store; the kept copy is what the version is written from.
-      const second = authorities(db, repository, [], { now: 0 }, { blobs: new Map(), keeper });
+      const clock = { now: 0 };
+      const second = authorities(db, repository, [], clock, { blobs: new Map(), keeper });
       await second.snapshot(PROJECT);
       expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes: Buffer.from([0, 2, 3]), replace: true }]);
+      // Still kept beside the version, until that version has had time to reach the disk.
+      expect(kept.size).toBe(1);
+      clock.now = 60_000;
+      await second.tick();
       expect(kept.size).toBe(0);
       // And the version holds the bytes now, so a Studio starting from it gets them.
       expect((await second.base(PROJECT))?.files.get("icon.png")).toEqual(Buffer.from([0, 2, 3]));

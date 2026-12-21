@@ -61,6 +61,20 @@ export function recordVersion(database: DatabaseSync, version: NewVersion): void
     );
 }
 
+/** The newest of these revisions that is a version of the project, and where in the log it stands. */
+export function newestVersionAmong(
+  database: DatabaseSync,
+  projectId: string,
+  newestFirst: readonly string[],
+): { readonly seq: number; readonly at: number } | undefined {
+  const find = database.prepare("SELECT seq, at FROM doc_versions WHERE project_id = ? AND revision = ?");
+  for (const revision of newestFirst) {
+    const row = find.get(projectId, revision) as { seq: number; at: number } | undefined;
+    if (row !== undefined) return { seq: row.seq, at: row.at };
+  }
+  return undefined;
+}
+
 /** Whether a revision is one of the project's versions. */
 export function isVersion(database: DatabaseSync, projectId: string, revision: string): boolean {
   return database.prepare("SELECT 1 FROM doc_versions WHERE project_id = ? AND revision = ?").get(projectId, revision) !== undefined;

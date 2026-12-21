@@ -15,7 +15,7 @@ let checkedOut = "";
 vi.mock("../src/projects/workingCopy.js", async (actual) => ({
   ...(await actual<typeof import("../src/projects/workingCopy.js")>()),
   ensureWorkingCopy: async () => ({ path: checkedOut }),
-  workingCopyHead: async () => undefined,
+  workingCopyHistory: async () => [],
 }));
 
 const { openProjectFiles } = await import("../src/authority/project.js");
