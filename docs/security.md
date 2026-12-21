@@ -73,6 +73,13 @@ threads and comments hanging off that row. Nobody can open the project
 afterwards, because a repository with no row is not one of this server's
 projects.
 
+The version-control server tells Team when a repository is made or deleted, on
+the listener every client reaches and with no credential of its own, so the same
+two calls can be made by hand by anybody with a token. They are held to the
+rules the protocol has: a deletion takes the row only for an account that may
+delete the project, and a repository this server did not make is put on its list
+only for an operator.
+
 It is recovered with `nlteam project create <name> --repository <id>` against the
 repository that never moved. See
 [Removing a project from the list](operations.md#removing-a-project-from-the-list),
