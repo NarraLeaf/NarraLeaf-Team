@@ -72,6 +72,20 @@ notice is under Changes; `docs/security.md` has the rules and the reasons.
 - **CI workflows name actions by commit and hold only the permissions they
   use.**
 
+## [1.1.3]
+
+**Back up before upgrading, with the server stopped.** The database moves to a
+new schema on the first start, and 1.1.2 does not open it afterwards: a backup
+is the only way back. On Windows, 1.1.2 cannot take one while it runs.
+
+### _Changes_
+
+- **The console reads well in any team color.** Text on buttons and the brand
+  ink follow the accent the team chose, so a pale one no longer leaves white
+  text on it. The console's wording was gone over in its three languages.
+
+### _Fixes_
+
 - **A story saved by Studio 2.0 is no longer deleted.** This server could not
   read the story format Studio 2.0.0-Beta writes, and every version it saved
   left out the stories it could not read, which removed them from the project.
@@ -99,6 +113,17 @@ notice is under Changes; `docs/security.md` has the rules and the reasons.
   lock loreserver holds on its stores, which is left out now.
 - **Studio can show and compare a version's documents again.** `doc.files`
   failed for every request.
+- **A failed package import cleans up after itself, and nothing else.** The
+  package is checked before a name is taken for it, and only the import's own
+  empty project is let go of. When the answer is lost on the way, the console
+  asks to look at the project before trying again.
+- **The builds and attachments of a project deleted for good are removed even if
+  the server stops first.** What is left to remove is written down and tried
+  again.
+- **A backup that fails does not push out an older one, and a restore that fails
+  puts back what was there.** The archive is checked before anything is moved.
+- **An exported project has all of its comments**, replies and suggestions
+  included, in order.
 
 ## [1.1.2]
 
