@@ -370,12 +370,18 @@ export async function checkSignIn(
     password,
   );
   if (result.kind === "refused" && result.reason === "locked") {
-    // Answered as a hold, which the limiter also gives for a name that does not exist, so it
-    // says how long to wait and nothing more about the account.
-    const seconds = Math.max(1, Math.ceil((result.until - Date.now()) / 1000));
+    // Answered exactly as a wrong password is: counted, held as long, and in
+    // the same sentence. It used to be answered as a hold for however long the
+    // lock had left, on the first knock and before anything had been refused,
+    // which no other name is. So it told somebody who had presented nothing
+    // that the account exists, that it is locked, and when to come back. The
+    // limiter's own hold arrives after the same number of refusals as it does
+    // for a name this server has never heard of. Only the log says why, and
+    // that is read by an operator.
     limiter.refused(username, address);
+    await holdRefusedSignIn();
     options.log?.(`${door}: sign-in for ${JSON.stringify(username)} refused, the account is locked`);
-    return { kind: "held", seconds: Math.min(seconds, 24 * 60 * 60) };
+    return { kind: "refused" };
   }
   let user: UserRecord | undefined = result.kind === "signed-in" ? result.user : undefined;
   // A directory, when one is set up and the local password did not do: the
