@@ -197,7 +197,8 @@ cache.
 binary reports the version Team expects, writes the configuration, starts the
 version-control server, and waits for its health check to answer. It then runs
 until it is interrupted, restarting the version-control server if it exits, and
-stopping it on the way out.
+stopping it on the way out. Stopping takes a few seconds: loreserver writes what it
+was last sent to disk a moment after answering, and is given the time to.
 
 ## Ports
 
@@ -1119,7 +1120,7 @@ nlteam backup --root /srv/team
 prints its path; the time is UTC. It can be taken while the server runs: the
 database is copied with `VACUUM INTO`, a consistent copy, and everything else
 under the root is copied file by file. `cache/`, `logs/` and `backups/`
-themselves are left out. A repository written during the backup may contribute
+themselves are left out, and so are the lock files loreserver holds on its stores. A repository written during the backup may contribute
 half of a push, which is an object nothing points to yet.
 
 Two server policies, set in the web console's back office, govern the rest:

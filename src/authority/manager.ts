@@ -41,7 +41,7 @@ import {
   type SnapshotMark,
   type StoredEffect,
 } from "./store.js";
-import { recordVersion } from "./versions.js";
+import { newestVersionAmong, recordVersion } from "./versions.js";
 import { RepositoryNotEmptyError } from "../projects/workingCopy.js";
 
 export type { LoadedProject } from "./projectFiles.js";
@@ -57,7 +57,7 @@ export interface SnapshotBlob {
 /**
  * Somewhere bytes owed to the next saved version are kept once they have arrived, so a restart
  * before that version does not lose them: the blob store itself is emptied whenever the server
- * starts. Dropped once a version holds them.
+ * starts. Dropped once a version holds them and has had time to reach the disk.
  */
 export interface OwedBytesKeeper {
   save(projectId: string, transferId: string, bytes: Buffer): Promise<void>;
@@ -212,6 +212,12 @@ export function assetContentPath(assetId: string, inBundle: string | null = null
   return `${root}/${segments.join("/")}`;
 }
 
+/**
+ * How long bytes a version took in are still kept beside it. The version-control server has written
+ * the version to disk well before this; see `FLUSH_DELAY_SECONDS` in ../loreserver/layout.ts.
+ */
+const SETTLED_AFTER_MS = 60_000;
+
 interface Loaded {
   authority: ProjectAuthority;
   base: DocBase;
@@ -222,6 +228,8 @@ interface Loaded {
   unreadable: LoadedProject["unreadable"];
   /** File transfers named since the last snapshot, still to be written into one. */
   owedBytes: Map<string, OwedTransfer>;
+  /** Kept bytes a version holds since `at`, let go of once that version is surely on disk. */
+  settledBytes: Array<{ readonly transferId: string; readonly at: number }>;
   calling?: { accountId: string };
 }
 
@@ -408,7 +416,10 @@ export class ProjectAuthorities {
 
   /** Documents the authority could not read when it loaded the project. */
   unreadable(projectId: string): LoadedProject["unreadable"] {
-    return this.#loaded.get(projectId)?.unreadable ?? [];
+    const loaded = this.#loaded.get(projectId);
+    if (loaded === undefined) return [];
+    const still = loaded.authority.unreadable();
+    return loaded.unreadable.filter((entry) => still.has(entry.path));
   }
 
   effects(
@@ -595,11 +606,14 @@ export class ProjectAuthorities {
     }
 
     const notes = loaded.authority.notes();
-    const committed = await this.#options.commit(projectId, files, message, blobs, new Set(notes.keys()));
+    // What this server cannot read stays in the version as it is. It is in none of the files above,
+    // and a version without it would delete it: a story a newer Studio saved went that way.
+    const keep = new Set([...notes.keys(), ...loaded.authority.unreadable()]);
+    const committed = await this.#options.commit(projectId, files, message, blobs, keep);
     for (const { owed, bytes } of written) {
       loaded.owedBytes.delete(owed.transferId);
       loaded.authority.settle(owed.path, owed.transferId, bytes);
-      await this.#options.keepBytes?.drop(projectId, owed.transferId).catch(() => undefined);
+      loaded.settledBytes.push({ transferId: owed.transferId, at: this.#now() });
     }
     const now = this.#now();
     if (committed.revision !== undefined) {
@@ -694,9 +708,9 @@ export class ProjectAuthorities {
       op: { op: RESTORE_OP, revision },
       at: this.#now(),
     });
+    loaded.unreadable = documents.unreadable;
     loaded.authority = this.#authorityFrom(projectId, loaded, documents.files, seq);
     loaded.authority.raiseFloor(seq);
-    loaded.unreadable = documents.unreadable;
     loaded.lastEdit = this.#now();
     const saved = await this.snapshot(projectId, `Restored ${revision.slice(0, 12)}`, who.accountId);
     const head = saved.revision ?? snapshotMark(this.#options.database, projectId)?.revision ?? revision;
@@ -723,6 +737,7 @@ export class ProjectAuthorities {
       for (const owed of loaded.owedBytes.values()) {
         if (!owed.kept) await this.bytesArrived(projectId, owed.transferId);
       }
+      await this.#dropSettled(projectId, loaded, now - SETTLED_AFTER_MS);
       const unsaved = loaded.authority.seq > loaded.snapshotSeq || loaded.owedBytes.size > 0;
       if (unsaved && (now - loaded.lastEdit >= idle || now - loaded.lastSnapshot >= max)) {
         await this.snapshot(projectId).catch((error: unknown) => {
@@ -747,6 +762,56 @@ export class ProjectAuthorities {
     }
   }
 
+  /** Let go of kept bytes whose version was saved by `before`. */
+  async #dropSettled(projectId: string, loaded: Loaded, before: number): Promise<void> {
+    const due = loaded.settledBytes.filter((one) => one.at <= before);
+    if (due.length === 0) return;
+    loaded.settledBytes = loaded.settledBytes.filter((one) => one.at > before);
+    for (const { transferId } of due) {
+      // Named again since, by an edit no version holds yet: it is owed, not settled.
+      if (loaded.owedBytes.has(transferId)) continue;
+      await this.#options.keepBytes?.drop(projectId, transferId).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Where a project really stands, when the version written down as its latest is not in its
+   * repository.
+   *
+   * The version-control server answers a push before the push is on its disk, so one that ends right
+   * then comes back holding an older version than the one this database remembers. The edits between
+   * the two are still in the log. Going back to the newest version that does exist is what has them
+   * applied again and saved again, rather than counted as saved and lost.
+   */
+  #stands(projectId: string, documents: LoadedProject, mark: SnapshotMark | undefined): SnapshotMark | undefined {
+    const history = documents.history;
+    if (mark === undefined || mark.revision === null || history === undefined) {
+      return mark;
+    }
+    const database = this.#options.database;
+    if (history[0] === mark.revision) {
+      // A save that found nothing to write moves the mark on past the version it stands beside. Up to
+      // 1.1.2 that was also what followed a save cut off halfway, whose edits were then in no
+      // version. Applying what came after the version again is right for both: it comes to nothing
+      // for the first, and brings the second back.
+      const written = newestVersionAmong(database, projectId, [mark.revision])?.seq ?? 0;
+      return written < mark.seq && prunedThrough(database, projectId) <= written ? { ...mark, seq: written } : mark;
+    }
+    if (history.includes(mark.revision)) {
+      return mark;
+    }
+    const newest = newestVersionAmong(database, projectId, history);
+    const back: SnapshotMark = { seq: newest?.seq ?? 0, revision: history[0] ?? null, at: newest?.at ?? mark.at };
+    const pruned = prunedThrough(database, projectId);
+    this.#options.log?.(
+      `authority: ${projectId} the version at seq ${mark.seq} (${mark.revision.slice(0, 12)}) is not in the repository; `
+      + `applying the logged edits after seq ${back.seq} again`
+      + (pruned > back.seq ? `, except those up to seq ${pruned}, which the log no longer holds` : ""),
+    );
+    markSnapshot(database, projectId, back);
+    return back;
+  }
+
   async #ensure(projectId: string): Promise<Loaded | undefined> {
     const loaded = this.#loaded.get(projectId);
     if (loaded !== undefined) return loaded;
@@ -763,11 +828,15 @@ export class ProjectAuthorities {
 
   async #load(projectId: string): Promise<Loaded | undefined> {
     const database = this.#options.database;
-    const mark = snapshotMark(database, projectId);
+    const latest = await this.#options.open(projectId);
+    if (latest === undefined) {
+      return undefined;
+    }
+    const mark = this.#stands(projectId, latest, snapshotMark(database, projectId));
     const all = effectsAfter(database, projectId, 0).effects;
     const restoreAt = [...all].reverse().find((effect) => isRestore(effect.op) && effect.seq > (mark?.seq ?? 0));
     const documents = restoreAt === undefined
-      ? await this.#options.open(projectId)
+      ? latest
       : await this.#options.openAt(projectId, (restoreAt.op as { revision: string }).revision);
     if (documents === undefined) {
       return undefined;
@@ -782,6 +851,7 @@ export class ProjectAuthorities {
       lastTouch: now,
       unreadable: documents.unreadable,
       owedBytes: new Map(),
+      settledBytes: [],
     };
     entry.authority = this.#authorityFrom(projectId, entry, documents.files, 0);
     const replayFrom = Math.max(mark?.seq ?? 0, restoreAt?.seq ?? 0);
@@ -816,6 +886,10 @@ export class ProjectAuthorities {
       }
       if (effect.seq <= replayFrom) {
         entry.authority.noteWritten(document, op, effect.seq, effect.touched ?? []);
+        // Kept until now in case the version holding them had not reached the disk; it has.
+        for (const owed of this.#owedBy(projectId, effect.seq, document, op)) {
+          entry.settledBytes.push({ transferId: owed.transferId, at: 0 });
+        }
         continue;
       }
       const applied = entry.authority.replay({
@@ -868,6 +942,7 @@ export class ProjectAuthorities {
     return new ProjectAuthority({
       files,
       seq,
+      unreadable: entry.unreadable,
       clock: () => new Date(this.#now()).toISOString(),
       persist: (effect: ProjectEffect) => {
         appendEffect(this.#options.database, projectId, {

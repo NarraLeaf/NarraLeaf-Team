@@ -25,7 +25,7 @@ vi.mock("../src/projects/workingCopy.js", async (actual) => {
   return {
     ...real,
     ensureWorkingCopy: async () => ({ path: checkedOut }),
-    workingCopyHead: async () => undefined,
+    workingCopyHistory: async () => [],
     readWorkingBytes: async (copy: Parameters<typeof real.readWorkingBytes>[0], path: string) => {
       readFromWorkingCopy.push(path);
       return real.readWorkingBytes(copy, path);

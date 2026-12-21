@@ -5753,6 +5753,33 @@ describe("a team project's documents, with this server as their authority", () =
     expect((page["effects"] as { seq: number }[]).map((effect) => effect.seq)).toEqual([1]);
   });
 
+  it("reads the files of a saved version through a reader that needs to be itself", async () => {
+    const { ada, project, team } = await withDocuments();
+    // A class, as the server's own reader is: its method is no use taken off it.
+    class Reader {
+      readonly path = `editor/story/stories/${STORY}/storydoc.json`;
+      get(): undefined {
+        return undefined;
+      }
+      async revisionFiles<T>(_project: string, revision: string, use: (tree: never) => Promise<T>): Promise<T | undefined> {
+        const { path } = this;
+        return use({
+          revision,
+          files: [{ path, size: 5 }],
+          read: async (asked: string) => (asked === path ? Buffer.from("story") : undefined),
+        } as never);
+      }
+    }
+    (team.service as { readings?: unknown }).readings = new Reader();
+
+    // A revision as the store names one; anything shorter is refused before a reader is asked.
+    const saved = "5d048680dc3efddd";
+    const listed = await ada.value(TEAM_METHODS.docFiles, { project, revision: saved });
+    expect(listed).toMatchObject({ revision: saved, files: [{ path: new Reader().path, size: 5 }] });
+    const one = await ada.value(TEAM_METHODS.docFiles, { project, revision: saved, path: new Reader().path });
+    expect(Buffer.from(one["chunk"] as string, "base64").toString()).toBe("story");
+  });
+
   it("refuses a client that does not say which kernel it applies edits with, and tells it nothing", async () => {
     const { ada, bob, project, team } = await withDocuments();
     setProjectMember(team.database, { projectId: project, userId: requireUser(team.database, "bob").id, role: "editor" });

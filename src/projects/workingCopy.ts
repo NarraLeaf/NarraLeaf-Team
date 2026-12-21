@@ -44,7 +44,7 @@ import {
 import { authorityWorkingCopyPath, repositoryUrl, type CheckoutOptions } from "./cache.js";
 import { reachesRepositoryState } from "../authority/filePath.js";
 import { listCheckedOutFiles } from "../authority/projectFiles.js";
-import { isProjectDocumentPath, isWholeFilePath } from "../../studio-kernel/vendor/kernel.js";
+import { isProjectDocumentPath, isWholeFilePath, parseProjectFile, serializeProjectFile } from "../../studio-kernel/vendor/kernel.js";
 
 export interface WorkingCopyOptions extends CheckoutOptions {
   /**
@@ -68,9 +68,28 @@ export interface WorkingCopy {
   readonly cloned: boolean;
 }
 
-/** The marker beside a working copy that finished cloning. */
+/**
+ * The marker beside a working copy that holds what the remote holds: one that
+ * finished cloning, and is not in the middle of being changed.
+ *
+ * It is taken away before the first file of a version is written and put back
+ * once the version is pushed. A process that ends in between leaves files, or a
+ * commit, that the repository never received; without this the next start read
+ * them as the project's latest version, found nothing left to save, and the
+ * edits were gone the next time the copy was made again.
+ */
 function readyMarker(path: string): string {
   return `${path}.ready`;
+}
+
+/**
+ * What the marker says. Releases up to 1.1.2 left an empty one in place while they wrote, so theirs
+ * says nothing about whether the copy was finished with: such a copy is made again once.
+ */
+const READY = "whole\n";
+
+async function isReady(path: string): Promise<boolean> {
+  return (await readFile(readyMarker(path), "utf8").catch(() => undefined)) === READY;
 }
 
 function globalsFor(path: string, options: WorkingCopyOptions): LoreGlobals {
@@ -108,7 +127,7 @@ export async function ensureWorkingCopy(options: WorkingCopyOptions): Promise<Wo
     }).catch(() => undefined);
   }
 
-  if (existsSync(readyMarker(path)) && existsSync(join(path, ".lore"))) {
+  if ((await isReady(path)) && existsSync(join(path, ".lore"))) {
     try {
       await syncRevision(globals);
       return { path, remoteUrl, cloned: false };
@@ -129,20 +148,19 @@ export async function ensureWorkingCopy(options: WorkingCopyOptions): Promise<Wo
     await rm(path, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
-  await writeFile(readyMarker(path), "", "utf8");
+  await writeFile(readyMarker(path), READY, "utf8");
   return { path, remoteUrl, cloned: true };
+}
+
+/** Every revision a working copy's branch holds, newest first. */
+export async function workingCopyHistory(copy: WorkingCopy, options: WorkingCopyOptions): Promise<string[]> {
+  const entries = await revisionHistory({ ...globalsFor(copy.path, options), offline: true });
+  return entries.map((entry) => entry.revision).reverse();
 }
 
 /** The revision a working copy stands at, or undefined for one with none yet. */
 export async function workingCopyHead(copy: WorkingCopy, options: WorkingCopyOptions): Promise<string | undefined> {
-  const entries = await revisionHistory({ ...globalsFor(copy.path, options), offline: true });
-  let newest: { revision: string; revisionNumber: number } | undefined;
-  for (const entry of entries) {
-    if (newest === undefined || entry.revisionNumber > newest.revisionNumber) {
-      newest = entry;
-    }
-  }
-  return newest?.revision;
+  return (await workingCopyHistory(copy, options))[0];
 }
 
 /** One file of a working copy, as text, or undefined when there is no such file. */
@@ -225,14 +243,23 @@ async function snapshotOnce(
   try {
     const changed: string[] = [];
     const real: RealDirectories = new Set();
+    let writing = false;
+    const beforeWriting = async (): Promise<void> => {
+      if (!writing) {
+        writing = true;
+        await rm(readyMarker(copy.path), { force: true });
+      }
+    };
     for (const [relativePath, content] of files) {
       const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
       // Asked before the comparison below and not only before the write: seeing whether there is
       // anything to write is a read, and what a link points at is not this project's to read.
       const absolute = writable(copy.path, relativePath, real);
-      if ((await readWorkingBytes(copy, relativePath))?.equals(bytes) === true) {
+      const present = await readWorkingBytes(copy, relativePath);
+      if (present !== undefined && (present.equals(bytes) || saysTheSame(relativePath, present, bytes))) {
         continue;
       }
+      await beforeWriting();
       await mkdir(dirname(absolute), { recursive: true });
       await writeFile(absolute, bytes);
       changed.push(relativePath);
@@ -251,12 +278,14 @@ async function snapshotOnce(
       if (blob.replace === true ? (await readWorkingBytes(copy, blob.path))?.equals(blob.bytes) === true : existsSync(absolute)) {
         continue;
       }
+      await beforeWriting();
       await mkdir(dirname(absolute), { recursive: true });
       await writeFile(absolute, blob.bytes);
       changed.push(blob.path);
     }
     // A document the authority no longer holds - a deleted story - goes from the working copy too.
     for (const relativePath of options.removeMissing === true ? await documentsNotIn(copy, files, keep, blobs) : []) {
+      await beforeWriting();
       await rm(writable(copy.path, relativePath, real), { force: true });
       changed.push(relativePath);
     }
@@ -268,6 +297,7 @@ async function snapshotOnce(
     const committed = await commitStaged(globals, message);
     await flushRepository(globals);
     await pushBranch(globals);
+    await writeFile(readyMarker(copy.path), READY, "utf8");
     return { revision: committed.revision, changed };
   } catch (error) {
     await discardWorkingCopy(options.root, options.projectId);
@@ -331,15 +361,18 @@ async function seedOnce(
     if ((await workingCopyHead(copy, options)) !== undefined) {
       throw new RepositoryNotEmptyError();
     }
+    await rm(readyMarker(copy.path), { force: true });
     const real: RealDirectories = new Set();
     const changed = await write((relativePath) => writable(copy.path, relativePath, real));
     if (changed.length === 0) {
+      await writeFile(readyMarker(copy.path), READY, "utf8");
       return { changed: [] };
     }
     await stagePaths(globals, changed.map((relativePath) => inside(copy.path, relativePath)));
     const committed = await commitStaged(globals, message);
     await flushRepository(globals);
     await pushBranch(globals);
+    await writeFile(readyMarker(copy.path), READY, "utf8");
     return { revision: committed.revision, changed };
   } catch (error) {
     // The same rule as a snapshot: a commit that could not be pushed must not linger. A refusal
@@ -350,6 +383,26 @@ async function seedOnce(
     throw error;
   } finally {
     await releaseRepository(globals).catch(() => undefined);
+  }
+}
+
+/**
+ * Whether a document already in the repository says what is about to be written, in an older format.
+ *
+ * Reading a document brings it up to the format this server's kernel writes, so an untouched story
+ * differs from its own file after an upgrade. Writing it would change nothing in it and would keep
+ * every Studio older than that format from opening the project; it is written in the new format once
+ * somebody edits it.
+ */
+function saysTheSame(relativePath: string, present: Buffer, next: Buffer): boolean {
+  if (!isProjectDocumentPath(relativePath)) {
+    return false;
+  }
+  try {
+    const read = parseProjectFile(relativePath, present.toString("utf8"));
+    return serializeProjectFile(relativePath, read) === next.toString("utf8");
+  } catch {
+    return false;
   }
 }
 

@@ -119,6 +119,11 @@ export interface ProjectAuthorityInput {
    * collides with it, whatever wrote the file since.
    */
   readonly floor?: number;
+  /**
+   * Documents the project has and this server could not read, with why. They are not held here, so
+   * an operation that would read one is refused by name rather than told there is no such file.
+   */
+  readonly unreadable?: ReadonlyArray<{ readonly path: string; readonly reason: string }>;
 }
 
 /** A file held only as a note: too large to hold, or with its bytes still on their way. */
@@ -188,6 +193,7 @@ export class ProjectAuthority {
   static readonly kernelVersion = KERNEL_VERSION;
 
   #files: Map<string, unknown>;
+  readonly #unreadable: Map<string, string>;
   readonly #log: Array<{ effect: ProjectEffect; bytes: number }> = [];
   #logBytes = 0;
   /** In the order they were given, which is the order they are let go of. */
@@ -201,6 +207,7 @@ export class ProjectAuthority {
 
   constructor(input: ProjectAuthorityInput) {
     this.#files = new Map([...input.files].map(([path, value]) => [path, structuredClone(value)]));
+    this.#unreadable = new Map((input.unreadable ?? []).map(({ path, reason }) => [path, reason]));
     this.#seq = input.seq ?? 0;
     this.#floor = input.floor ?? 0;
     this.#clock = input.clock ?? (() => new Date().toISOString());
@@ -231,6 +238,15 @@ export class ProjectAuthority {
       }
     }
     return ids;
+  }
+
+  /**
+   * The project's documents this server cannot read: not among {@link paths}, and still the
+   * project's. A version is saved around them. One that is replaced whole, or removed, is no longer
+   * here.
+   */
+  unreadable(): ReadonlySet<string> {
+    return new Set(this.#unreadable.keys());
   }
 
   /** A copy of one document, or undefined. */
@@ -351,7 +367,7 @@ export class ProjectAuthority {
       return false;
     }
     this.#note(effect.document, effect.op, effect.seq, effect.touched);
-    const work = this.#working();
+    const work = this.#working(effect.document);
     try {
       applyProjectOp(work.view, effect.document, structuredClone(effect.op), { now: effect.at },
         effect.derived === undefined ? undefined : structuredClone(effect.derived));
@@ -392,17 +408,24 @@ export class ProjectAuthority {
    * so a throw halfway leaves the real ones untouched and a success swaps in only what changed.
    * The cost is the documents an operation reaches, never the whole project.
    */
-  #working(): { view: KernelProjectView; touched: Set<string>; commit(): void } {
+  #working(document: KernelDocument): { view: KernelProjectView; touched: Set<string>; commit(): void } {
     const copies = new Map<string, unknown>();
     const deleted = new Set<string>();
     const touched = new Set<string>();
     const files = this.#files;
+    const unreadable = this.#unreadable;
     const view: KernelProjectView = {
       get: (path) => {
         if (deleted.has(path)) return undefined;
         if (copies.has(path)) return copies.get(path);
         const value = files.get(path);
-        if (value === undefined) return undefined;
+        if (value === undefined) {
+          // A whole file put over it needs nothing of what was there.
+          if (unreadable.has(path) && document.doc !== "file") {
+            throw new Error(`this server cannot read ${path}, so it cannot edit it: ${unreadable.get(path)}`);
+          }
+          return undefined;
+        }
         const copy = structuredClone(value);
         copies.set(path, copy);
         return copy;
@@ -424,6 +447,7 @@ export class ProjectAuthority {
       commit: () => {
         for (const [path, value] of copies) files.set(path, value);
         for (const path of deleted) files.delete(path);
+        for (const path of touched) unreadable.delete(path);
       },
     };
   }
@@ -468,7 +492,7 @@ export class ProjectAuthority {
     }
 
     const at = this.#clock();
-    const work = this.#working();
+    const work = this.#working(intent.document);
     let applied: { changed: boolean; touched: string[] };
     try {
       applied = applyProjectOp(work.view, intent.document, structuredClone(intent.op), { now: at },

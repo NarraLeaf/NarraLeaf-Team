@@ -42,6 +42,7 @@ import { ensureInstalled } from "./loreserver/install.js";
 import { canReach, unreachableNotice } from "./loreserver/reach.js";
 import { loreserverTrustFile } from "./loreserver/trust.js";
 import {
+  LORESERVER_SETTLE_MS,
   instanceLayout,
   writeInstance,
   type LoreserverAuth,
@@ -684,6 +685,7 @@ export async function up(
       command: install.binaryPath,
       args: ["--config", layout.configDir],
       logPath: layout.logPath,
+      settleMs: LORESERVER_SETTLE_MS,
       // See the note on loreserverTrustAnchor: without this, loreserver cannot
       // reach the https `auth_url` it was configured with, and every repository
       // access fails.

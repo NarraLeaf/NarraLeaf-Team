@@ -77,6 +77,8 @@ export function sha256(bytes: Buffer): string {
 export interface LoadedProject {
   /** The revision these were read from, when known. */
   readonly revision?: string;
+  /** Every revision the repository holds, newest first, when the latest one was opened. */
+  readonly history?: readonly string[];
   readonly files: ReadonlyMap<string, unknown>;
   /**
    * Documents that could not be read, and why. Left out rather than failing the project: one

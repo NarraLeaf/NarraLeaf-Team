@@ -74,7 +74,8 @@ async function arrange(): Promise<{ options: Parameters<typeof commitSnapshot>[0
   await writeFile(join(outside, "kept.txt"), "the server's own");
   const copy = authorityWorkingCopyPath(root, PROJECT);
   await mkdir(join(copy, ".lore"), { recursive: true });
-  await writeFile(`${copy}.ready`, "");
+  // What a finished clone leaves: an empty marker is a copy that was being written when the process stopped.
+  await writeFile(`${copy}.ready`, "whole\n");
   return {
     options: { root, projectId: PROJECT, projectName: "harbour", remote: "lore://127.0.0.1:1" },
     copy,
