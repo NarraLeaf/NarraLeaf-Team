@@ -24,6 +24,7 @@ import {
   GRPC_RESOURCE_EXHAUSTED,
   GRPC_UNAUTHENTICATED,
 } from "../src/grpc/status.js";
+import { describeRefusal, identifyToken } from "../src/identity/bearer.js";
 import { authUrl, identityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
@@ -632,6 +633,77 @@ describe("a token for a repository's data connection", () => {
     expect(reach?.token).toBeDefined();
     const issued = await team.exchange(reach?.token ?? "");
     expect(issued?.userId).toBe(ada.id);
+  });
+});
+
+describe("the token this server's own reader signs in with", () => {
+  /** A project, and what the reader hands the version-control library to read it. */
+  async function withReaderToken() {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    const readings = new ProjectReadings({ root: team.root, database: team.database, config: identityConfig() });
+    const reader = (await readings.workingCopyOptions(project.id))?.token ?? "";
+    return { team, ada, resource: resourceIdOf(project.id), reader };
+  }
+
+  it("says it is the reader's, and so does the session it is exchanged for", async () => {
+    const { team, ada, reader } = await withReaderToken();
+
+    expect(claimsOf(reader)["use"]).toBe("reader");
+    const session = await team.exchange(reader);
+    expect(session?.userId).toBe(ada.id);
+    // Carried across the exchange, or the token the library keeps and comes
+    // back with would be a person's sign-in again.
+    expect(claimsOf(session?.userToken ?? "")["use"]).toBe("reader");
+  });
+
+  it("goes the whole way a read goes: a session, a repository token, and loreserver's question", async () => {
+    const { team, resource, reader } = await withReaderToken();
+    const session = (await team.exchange(reader))?.userToken ?? "";
+
+    const reply = await unaryCall({
+      url: team.server.url,
+      path: METHOD_EXCHANGE_MULTIRESOURCE_TOKEN,
+      message: encodeExchangeUserTokenForMultiresourceTokenRequest({ resourceIds: [resource] }),
+      authorization: `Bearer ${session}`,
+      timeoutMs: 5000,
+    });
+    const repository = decodeExchangeUserTokenForMultiresourceTokenResponse(reply).token?.userToken ?? "";
+    // What goes to the data plane is a repository token like anybody's.
+    expect(claimsOf(repository)["use"]).toBe("repository");
+
+    // loreserver forwards whichever of them it was shown, so all three answer.
+    for (const token of [reader, session, repository]) {
+      const checked = decodeCheckUserPermissionResponse(
+        await unaryCall({
+          url: team.server.url,
+          path: METHOD_CHECK_USER_PERMISSION,
+          message: encodeCheckUserPermissionRequest({ resourceIds: [resource] }),
+          authorization: `Bearer ${token}`,
+          timeoutMs: 5000,
+        }),
+      );
+      expect(checked.allowed.map((entry) => entry.resourceId)).toEqual([resource]);
+    }
+  });
+
+  it("is not a way to be the project's owner anywhere a person signs in", async () => {
+    const { team, reader } = await withReaderToken();
+    const session = (await team.exchange(reader))?.userToken ?? "";
+    const keys = await KeyStore.open(identityLayout(team.root).keysDir);
+
+    // The library keeps the session in a file under this server's root. It
+    // names a person, the project's owner, and it has to be worth nothing to
+    // whoever reads that file except the reads it was made for: no session on
+    // the socket, no bearer on an HTTP route.
+    for (const token of [reader, session]) {
+      expect(identifyToken(team.database, keys, identityConfig(), token)).toEqual({
+        kind: "refused",
+        reason: "reader-token",
+      });
+    }
+    expect(describeRefusal("reader-token")).toContain("not for signing in");
   });
 });
 

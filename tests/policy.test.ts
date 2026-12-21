@@ -162,7 +162,7 @@ describe("Studio settings on the server", () => {
 
   it("takes Studio's sign-in token, and not one minted for a repository's data connection", async () => {
     const t = await serve();
-    const bearer = (purpose: "sign-in" | "repository"): Record<string, string> => ({
+    const bearer = (purpose: "sign-in" | "repository" | "reader"): Record<string, string> => ({
       authorization: `Bearer ${mintToken(t.ada, t.keys.signingKey, t.config, { purpose }).token}`,
     });
 
@@ -170,6 +170,7 @@ describe("Studio settings on the server", () => {
     expect((await t.ask("GET", bearer("sign-in"))).status).toBe(404);
     expect((await t.ask("GET", bearer("repository"))).status).toBe(401);
     expect((await t.ask("PUT", bearer("repository"), DOCUMENT)).status).toBe(401);
+    expect((await t.ask("GET", bearer("reader"))).status).toBe(401);
   });
 
   it("refuses what is not JSON, what is too large, a write from elsewhere, and what the policy forbids", async () => {

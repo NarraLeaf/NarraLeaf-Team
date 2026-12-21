@@ -207,6 +207,13 @@ describe("mintToken", () => {
     // And it survives being read back, which is where it is acted on.
     const read = verifyToken(repository.token, keys, config);
     expect(read.kind === "verified" && read.claims.use).toBe("repository");
+
+    // The reader's is the other narrower one. It lasts as a sign-in does,
+    // because a session is what it is exchanged for.
+    const reader = mintToken(ADA, keys.signingKey, config, { purpose: "reader" });
+    const readBack = verifyToken(reader.token, keys, config);
+    expect(readBack.kind === "verified" && readBack.claims.use).toBe("reader");
+    expect(reader.claims.exp - reader.claims.iat).toBe(signIn.claims.exp - signIn.claims.iat);
     const plain = verifyToken(signIn.token, keys, config);
     expect(plain.kind === "verified" && plain.claims.use).toBeUndefined();
   });

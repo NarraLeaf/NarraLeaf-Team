@@ -282,16 +282,25 @@ function refusedResource(
  * A repository token is taken here, which it is nowhere else. Every call that
  * comes through this is loreserver asking about somebody, with the header that
  * somebody presented to loreserver, and on the data plane what they presented
- * is the repository token they were minted for exactly that. The two exchanges
- * below are a client asking for itself, and do not come through here.
+ * is the repository token they were minted for exactly that. So is this
+ * server's own reader's, since loreserver is shown whatever the reader's
+ * library holds. The two exchanges below are a client asking for itself, and
+ * do not come through here.
  */
+/**
+ * What the two exchanges take besides a person's sign-in: this server's own
+ * reader's token, because exchanging is how its library signs in too. Never a
+ * repository token, which is what the second exchange hands out.
+ */
+const SIGNING_IN = { accept: ["reader"] as const };
+
 async function identify(
   context: AuthorizationContext,
   call: GrpcCall,
   targetUserToken: string | undefined,
 ): Promise<CallerIdentification> {
   const token = targetUserToken ?? bearerToken(call.authorization);
-  const forwarded = { acceptRepositoryTokens: true };
+  const forwarded = { accept: ["repository", "reader"] as const };
   const identification = identifyToken(context.database, context.keys, context.config, token, forwarded);
   if (identification.kind === "refused" && identification.reason === "unknown-key") {
     await context.keys.reload();
@@ -475,7 +484,7 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
   // where its library puts what it was given. `token_type` is passed through by
   // the client and read by nobody; Team knows only one kind of token.
   const presented = request.externalToken === "" ? undefined : request.externalToken;
-  const caller = identifyToken(context.database, context.keys, context.config, presented);
+  const caller = identifyToken(context.database, context.keys, context.config, presented, SIGNING_IN);
 
   if (caller.kind === "refused") {
     const because = describeRefusal(caller.reason);
@@ -520,7 +529,9 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
   const now = new Date();
   const remaining = caller.claims.exp - Math.floor(now.getTime() / 1000);
   const minted = mintToken(caller.user, context.keys.signingKey, mintingConfig(context), {
-    purpose: "sign-in",
+    // What this server's own reader exchanges stays the reader's: the session
+    // its library keeps is no more a person's sign-in than what it presented.
+    purpose: caller.claims.use === "reader" ? "reader" : "sign-in",
     now,
     // At least one second: the token was unexpired a moment ago when it was
     // identified, and zero would read to the mint as "no lifetime named".
@@ -587,6 +598,7 @@ function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCal
     context.keys,
     context.config,
     bearerToken(call.authorization),
+    SIGNING_IN,
   );
 
   if (caller.kind === "refused") {

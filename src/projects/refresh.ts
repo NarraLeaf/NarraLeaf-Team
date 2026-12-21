@@ -500,12 +500,15 @@ export class ProjectReadings {
         return undefined;
       }
       return mintToken(owner, keys.signingKey, this.options.config, {
-        // A sign-in token, because signing in is what is done with it: the
-        // version-control library presents it to this server's own sign-in
+        // The reader's own kind, because signing in is what is done with it:
+        // the version-control library presents it to this server's own sign-in
         // exchange (src/lore/environment.ts) and keeps the session it is given
         // back. A repository token is refused there, and would leave every
-        // read of every project failing as "not authorized".
-        purpose: "sign-in",
+        // read of every project failing as "not authorized". A plain sign-in
+        // token would be the project owner's, good for a session as them, in a
+        // file on this machine's disk; this one is good for reading and no
+        // more (`TokenUse` in src/identity/tokens.ts).
+        purpose: "reader",
         resources: [{ resource_id: resourceIdOf(projectId), permission: [...PROJECT_PERMISSIONS] }],
       }).token;
     } catch {

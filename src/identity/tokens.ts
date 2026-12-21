@@ -24,7 +24,8 @@
  *     grant               the OAuth grant (one signed-in device) this token belongs to,
  *                         on tokens issued through the browser sign-in only
  *     use                 "repository" on a token minted for a repository's data
- *                         connection, and absent from every other
+ *                         connection, "reader" on one this server's own reader
+ *                         signs in with, and absent from every other
  *
  * The first is there because Team is a verifier too — it is the service
  * loreserver asks about a caller — and the epoch is what makes tokens minted
@@ -36,7 +37,8 @@
  * without it nothing told them apart, and the quarter-hour one was taken
  * wherever a sign-in was asked for: it opened a session, and it exchanged into
  * a token that lasts a month. src/identity/bearer.ts refuses it at those
- * doors, and says which questions still take it.
+ * doors, and says which questions still take it. A reader's token is the
+ * other one that is not a person signing in; see {@link TokenUse}.
  *
  * The second is read by Studio, and it is what turns trusting this Team server from a
  * paragraph of instructions into a decision somebody can make. See
@@ -122,11 +124,25 @@ export interface ResourceClaim {
 }
 
 /**
- * The one narrower use a token can be minted for: a repository's data
- * connection. Such a token is presented to the version-control server's data
- * plane, which Team does not operate, so it is not also a way to sign in here.
+ * The narrower uses a token can be minted for. A token with neither is a
+ * sign-in.
+ *
+ * "repository" is for a repository's data connection. Such a token is
+ * presented to the version-control server's data plane, which Team does not
+ * operate, so it is not also a way to sign in here.
+ *
+ * "reader" is this server reading a repository for itself. Team reads through
+ * the same client library a Studio installation uses, and that library signs
+ * in the way any client does: it presents a token at the sign-in exchange and
+ * keeps the session it is given, in a file under this server's root. The token
+ * names a person, because a repository is read as somebody who may open it,
+ * but it is not that person signing in. So it is taken by the two exchanges
+ * and by the questions loreserver asks, which is every step of a read, and
+ * nowhere else: it opens no session and is no bearer on an HTTP route. And
+ * because it is not a person arriving from somewhere, the doors that ask a
+ * person for a second step, or ask where they are calling from, do not ask it.
  */
-export type TokenUse = "repository";
+export type TokenUse = "repository" | "reader";
 
 /** The JOSE header of one token. */
 export interface TokenHeader {
@@ -168,11 +184,14 @@ function encodeSegment(value: unknown): string {
 /**
  * What a token is for, which is the whole of what decides how long it lasts.
  *
- * The two are set out under {@link mintToken}. They are a closed pair rather
- * than a number a caller passes, so that the reasoning about which one is safe
- * to lengthen lives in one place instead of at every mint site.
+ * The two lifetimes are set out under {@link mintToken}. They are a closed
+ * pair rather than a number a caller passes, so that the reasoning about which
+ * one is safe to lengthen lives in one place instead of at every mint site.
+ *
+ * "reader" lasts as a sign-in does, since a session is what it is exchanged
+ * for, and differs from one only in the `use` it carries.
  */
-export type TokenPurpose = "sign-in" | "repository";
+export type TokenPurpose = "sign-in" | "repository" | "reader";
 
 /** Options a caller may vary per token. */
 export interface MintOptions {
@@ -189,7 +208,7 @@ export interface MintOptions {
    * "repository" is the short lifetime and the `use` claim together, and the
    * second is why it is not for a token something will sign in with: the
    * sign-in exchange refuses it. What this server's own reader hands the
-   * version-control library is signed in with, so it is not one of these.
+   * version-control library is signed in with, so it is "reader" instead.
    */
   readonly purpose?: TokenPurpose;
   /**
@@ -332,7 +351,7 @@ export function mintToken(
     // lifetime because it leaves for the data plane cannot be minted without
     // also saying that is all it is for. A sign-in token carries nothing, which
     // is how every token already issued reads.
-    ...(options.purpose === "repository" ? { use: "repository" as const } : {}),
+    ...(options.purpose === "repository" || options.purpose === "reader" ? { use: options.purpose } : {}),
   };
 
   const signingInput = `${encodeSegment(header)}.${encodeSegment(claims)}`;
@@ -447,7 +466,7 @@ function readClaims(value: unknown): TokenClaims | undefined {
     // A use this build has not heard of is not read as none. The claim narrows
     // what a token is good for, and treating an unknown narrowing as a sign-in
     // would widen it.
-    (use !== undefined && use !== "repository")
+    (use !== undefined && use !== "repository" && use !== "reader")
   ) {
     return undefined;
   }
@@ -465,7 +484,7 @@ function readClaims(value: unknown): TokenClaims | undefined {
     exp,
     token_epoch,
     ...(typeof grant === "string" ? { grant } : {}),
-    ...(use === "repository" ? { use } : {}),
+    ...(use === "repository" || use === "reader" ? { use } : {}),
   };
 }
 
