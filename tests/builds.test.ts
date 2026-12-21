@@ -3,13 +3,15 @@
  * each, what the HTTP routes hand over, and what a share link never shows.
  */
 import { createHash } from "node:crypto";
+import type { ReadStream, WriteStream } from "node:fs";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { deleteAttachment, deleteBuild, listBuilds, recordAttachment, recordBuild, updateBuild, cleanFileName, BuildRefusal } from "../src/collab/builds.js";
+import { buildsDir, deleteAttachment, deleteBuild, listBuilds, recordAttachment, recordBuild, updateBuild, cleanFileName, BuildRefusal } from "../src/collab/builds.js";
 import { createShare, listShares, recordShareRead, revokeShare, SHARE_AUDIT_MINUTES, shareByToken, shareShows, ShareRefusal } from "../src/collab/shares.js";
 import { identityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
@@ -27,6 +29,49 @@ import type { TeamService } from "../src/team/service.js";
 import { webHandler } from "../src/web/router.js";
 import { useTemporaryRoots } from "./temporary.js";
 
+/**
+ * The disk as the upload routes reach it, with a way for a test to stand in the way: every write
+ * stream they open is shown to `onWrite`, and every read stream is kept in `reads`.
+ */
+const disk = vi.hoisted(() => ({
+  onWrite: undefined as ((stream: WriteStream) => void) | undefined,
+  reads: [] as ReadStream[],
+}));
+
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  return {
+    ...actual,
+    createWriteStream: (...parameters: Parameters<typeof actual.createWriteStream>) => {
+      const stream = actual.createWriteStream(...parameters);
+      disk.onWrite?.(stream);
+      return stream;
+    },
+    createReadStream: (...parameters: Parameters<typeof actual.createReadStream>) => {
+      const stream = actual.createReadStream(...parameters);
+      disk.reads.push(stream);
+      return stream;
+    },
+  };
+});
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...parameters: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...parameters);
+      const make = handle.createReadStream.bind(handle);
+      handle.createReadStream = (...options: Parameters<typeof make>) => {
+        const stream = make(...options);
+        disk.reads.push(stream);
+        return stream;
+      };
+      return handle;
+    },
+  };
+});
+
 const temporaryRoot = useTemporaryRoots("nlteam-builds-");
 const CHEAP: ScryptParameters = { cost: 2 ** 12, blockSize: 8, parallelism: 1, keyLength: 32 };
 const hasher = new ScryptPasswordHasher(CHEAP);
@@ -40,6 +85,7 @@ afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
   for (const db of databases.splice(0)) db.close();
+  disk.onWrite = undefined;
 });
 
 const FILES: Record<string, string> = {
@@ -109,6 +155,77 @@ async function serve() {
 }
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+
+/** Wait for something that happens a moment after a socket is let go of. */
+async function eventually(what: () => boolean | Promise<boolean>, within = 3000): Promise<boolean> {
+  const until = Date.now() + within;
+  while (Date.now() < until) {
+    if (await what()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return what();
+}
+
+describe("a build on its way to or from the disk", () => {
+  const partials = async (root: string, projectId: string) => (await readdir(buildsDir(root, projectId)).catch(() => [] as string[])).filter((name) => name.endsWith(".part"));
+
+  it("leaves nothing behind when whoever is uploading it goes away part-way", async () => {
+    const t = await serve();
+    const socket = connect(t.port, "127.0.0.1");
+    socket.on("error", () => {});
+    socket.write(
+      `PUT /api/team/v1/projects/${t.project.id}/builds?file=g.zip HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer ${t.tokenFor("eve")}\r\ncontent-length: 4000000\r\n\r\n`,
+    );
+    socket.write(Buffer.alloc(256 * 1024, 7));
+    expect(await eventually(async () => (await partials(t.root, t.project.id)).length === 1)).toBe(true);
+    socket.destroy();
+    // A quarter of a megabyte a time, for as long as anybody cared to do it, was disk nobody counted.
+    expect(await eventually(async () => (await partials(t.root, t.project.id)).length === 0)).toBe(true);
+    expect(listBuilds(t.database, t.user("ada"), t.project.id)).toEqual([]);
+  });
+
+  it("answers, and goes on running, when the disk will not take it", async () => {
+    const t = await serve();
+    // The disk fills after the first write: the stream fails as a full disk makes it fail.
+    disk.onWrite = (stream) => {
+      const write = stream.write.bind(stream) as (...parameters: unknown[]) => boolean;
+      let writes = 0;
+      (stream as unknown as { write: (...parameters: unknown[]) => boolean }).write = (...parameters) => {
+        const took = write(...parameters);
+        if ((writes += 1) === 1) setImmediate(() => stream.destroy(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })));
+        return took;
+      };
+    };
+    const refused = await t.call("PUT", `/api/team/v1/projects/${t.project.id}/builds?file=g.zip`, { token: t.tokenFor("eve"), body: Buffer.alloc(2 * 1024 * 1024, 7) });
+    expect(refused.status).toBe(507);
+    expect(refused.body).toMatch(/no room/);
+    expect(await partials(t.root, t.project.id)).toEqual([]);
+    expect(listBuilds(t.database, t.user("ada"), t.project.id)).toEqual([]);
+    // The same server, the next moment.
+    disk.onWrite = undefined;
+    expect((await t.call("PUT", `/api/team/v1/projects/${t.project.id}/builds?file=g.zip`, { token: t.tokenFor("eve"), body: "a build" })).status).toBe(200);
+  });
+
+  it("lets go of the file when whoever is downloading it goes away part-way", async () => {
+    const t = await serve();
+    await mkdir(buildsDir(t.root, t.project.id), { recursive: true });
+    await writeFile(`${buildsDir(t.root, t.project.id)}/big`, Buffer.alloc(48 * 1024 * 1024, 7));
+    recordBuild(t.database, { id: "big", projectId: t.project.id, name: "big", file: "g.zip", size: 48 * 1024 * 1024, sha256: "s", uploadedBy: t.user("eve").id });
+    disk.reads.length = 0;
+    const socket = connect(t.port, "127.0.0.1");
+    socket.on("error", () => {});
+    socket.write(`GET /api/team/v1/projects/${t.project.id}/builds/big HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer ${t.tokenFor("vic")}\r\n\r\n`);
+    await new Promise<void>((resolve) => socket.once("data", () => resolve()));
+    expect(disk.reads).toHaveLength(1);
+    expect(disk.reads[0]?.destroyed).toBe(false);
+    socket.destroy();
+    // An open file a download walked away from, for every download walked away from.
+    expect(await eventually(() => disk.reads[0]?.destroyed === true)).toBe(true);
+    // A file that has gone is said to have gone.
+    await deleteBuild(t.database, t.root, t.user("ada"), "big");
+    expect((await t.call("GET", `/api/team/v1/projects/${t.project.id}/builds/big`, { token: t.tokenFor("vic") })).status).toBe(404);
+  });
+});
 
 describe("the builds store", () => {
   it("makes a project's first build the one to play, and moves that mark when asked", async () => {

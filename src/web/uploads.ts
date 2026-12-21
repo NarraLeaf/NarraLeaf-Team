@@ -28,10 +28,12 @@
  * audit log and counted on the link.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, rename, rm, stat, writeFile, readFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createWriteStream } from "node:fs";
+import { mkdir, open, rename, rm, writeFile, readFile, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import { finished, pipeline } from "node:stream/promises";
 
 import { recordActivity } from "../collab/activity.js";
 import {
@@ -383,44 +385,75 @@ async function uploadBuild(
   let size = 0;
   let tooLarge = false;
   const out = createWriteStream(partial);
+  // Listened to from the moment it exists. A stream that fails with nobody listening is an
+  // uncaught exception, and that ends the process: a disk that filled during one member's upload
+  // took the server down for everybody.
+  let diskFailure: Error | undefined;
+  out.on("error", (error) => {
+    diskFailure ??= error;
+  });
+  let gone = false;
   try {
     for await (const chunk of request) {
+      // Past the limit, or with the disk refusing: the rest is read and dropped, so that the
+      // answer can still be sent down the connection it is arriving on.
+      if (tooLarge || diskFailure !== undefined) continue;
       const buffer = chunk as Buffer;
       size += buffer.length;
       if (size > limit || size > room) {
         tooLarge = true;
-        request.resume();
-        break;
+        continue;
       }
       hash.update(buffer);
-      if (!out.write(buffer)) await new Promise<void>((resolve) => out.once("drain", resolve));
+      // `once` gives up waiting when the stream fails, where a bare listener for `drain` would
+      // have waited for ever.
+      if (!out.write(buffer)) await once(out, "drain").catch(() => undefined);
     }
-  } finally {
-    await new Promise<void>((resolve) => out.end(resolve));
+  } catch {
+    // Whoever was sending it went away. There is nobody to answer.
+    gone = true;
   }
-  if (tooLarge || size === 0) {
-    await rm(partial, { force: true });
-    if (tooLarge && size > room && size <= limit) {
+  out.end();
+  await finished(out).catch(() => undefined);
+  if (gone || diskFailure !== undefined || tooLarge || size === 0) {
+    // Every way of not keeping it takes the part-written file away: an upload abandoned half-way
+    // used to leave its half behind, under a name nothing counted or cleaned up.
+    await rm(partial, { force: true }).catch(() => undefined);
+    if (gone) {
+      response.destroy();
+    } else if (diskFailure !== undefined) {
+      service.log?.(`team: a build upload to ${projectId} could not be written: ${diskFailure.message}`);
+      const full = (diskFailure as NodeJS.ErrnoException).code === "ENOSPC";
+      refuse(response, full ? 507 : 500, full ? "this server has no room left on its disk for that build" : "this server could not store that build");
+    } else if (tooLarge && size > room && size <= limit) {
       refuse(response, 507, FULL);
     } else {
       refuse(response, tooLarge ? 413 : 400, tooLarge ? "that build is larger than this server keeps" : "that build has nothing in it");
     }
     return;
   }
-  await rename(partial, join(dir, id));
-  const build = recordBuild(service.database, {
-    id,
-    projectId,
-    name,
-    ...(note === "" ? {} : { note }),
-    ...(revision === "" ? {} : { revision }),
-    ...(platform === "" ? {} : { platform }),
-    file,
-    size,
-    sha256: hash.digest("hex"),
-    uploadedBy: user.id,
-    latest: query.get("latest") === "1" || query.get("latest") === "true",
-  });
+  let build;
+  try {
+    await rename(partial, join(dir, id));
+    build = recordBuild(service.database, {
+      id,
+      projectId,
+      name,
+      ...(note === "" ? {} : { note }),
+      ...(revision === "" ? {} : { revision }),
+      ...(platform === "" ? {} : { platform }),
+      file,
+      size,
+      sha256: hash.digest("hex"),
+      uploadedBy: user.id,
+      latest: query.get("latest") === "1" || query.get("latest") === "true",
+    });
+  } catch (error) {
+    // Neither name is left holding bytes no row accounts for.
+    await rm(partial, { force: true }).catch(() => undefined);
+    await rm(join(dir, id), { force: true }).catch(() => undefined);
+    throw error;
+  }
   const view = buildView(service.database, build);
   if (build.latest) {
     // The others stopped being the one to play; a reader redraws them from the list.
@@ -443,30 +476,45 @@ async function downloadBuild(service: TeamService, request: IncomingMessage, res
     return;
   }
   const path = join(buildsDir(service.root, projectId), build.id);
-  const info = await stat(path).catch(() => undefined);
-  if (info === undefined) {
+  // Opened first and measured through what was opened, so the file whose size is promised is the
+  // file that is sent: measured by name and opened afterwards, one removed in between was an
+  // answer already begun with nothing to finish it.
+  let handle: FileHandle;
+  try {
+    handle = await open(path, "r");
+  } catch {
     refuse(response, 404, "that build's file is no longer on this server");
     return;
   }
-  response.writeHead(200, {
-    "content-type": "application/octet-stream",
-    "content-length": info.size,
-    "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(build.file)}`,
-    "cache-control": "private, max-age=31536000, immutable",
-    "x-content-type-options": "nosniff",
-    "content-security-policy": "sandbox; default-src 'none'",
-    "x-team-sha256": build.sha256,
-  });
-  if (request.method === "HEAD") {
-    response.end();
-    return;
+  try {
+    const info = await handle.stat();
+    response.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-length": info.size,
+      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(build.file)}`,
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
+      "x-team-sha256": build.sha256,
+    });
+    if (request.method === "HEAD") {
+      response.end();
+      return;
+    }
+    // `pipeline` rather than `pipe`: when the reader goes away it closes the file, where `pipe`
+    // left it open and this call waiting for an end that never came, once for every download
+    // somebody walked away from.
+    await pipeline(handle.createReadStream(), response);
+  } catch (error) {
+    // The reader went away, or the disk failed part-way. The status has gone out already, so
+    // the only honest end is to stop: a body shorter than its length is an error at the far end.
+    if (!response.destroyed && !response.writableEnded) {
+      service.log?.(`team: a build download from ${projectId} stopped part-way: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    response.destroy();
+  } finally {
+    await handle.close().catch(() => undefined);
   }
-  await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(path);
-    stream.on("error", reject);
-    stream.on("end", resolve);
-    stream.pipe(response);
-  });
 }
 
 /* --------------------------------------------------------------- pictures */
