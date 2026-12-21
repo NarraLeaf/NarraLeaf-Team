@@ -161,6 +161,25 @@ describe("an operator who is one no longer", () => {
     expect(findWebhook(t.database, hook.id)).toBeUndefined();
     expect(t.adasStand()).toBe(true);
   });
+
+  it("loses the webhooks it made for every project, which only an operator makes", async () => {
+    const t = await team();
+    setAdmin(t.database, "root", true);
+    setAdmin(t.database, "ed", true);
+    const everywhere = createWebhook(t.database, t.user("root"), { url: "https://root.example/all", format: "json", events: ["commit", "thread"] });
+    const kept = createWebhook(t.database, t.user("ed"), { url: "https://ops.example/all", format: "json", events: ["commit"] });
+    const told = () => webhooksFor(t.database, { type: "commit", projectId: t.project.id, summary: "x" }).map((hook) => hook.id);
+    expect(told()).toContain(everywhere.id);
+
+    setAdmin(t.database, "root", false);
+    expect(told()).not.toContain(everywhere.id);
+    expect(told()).toContain(kept.id);
+    expect(t.audit()).toContain("root server:webhooks: no longer an operator: 1 webhook removed");
+
+    disableUser(t.database, "ed");
+    expect(told()).not.toContain(kept.id);
+    expect(t.audit()).toContain("ed server:webhooks: account disabled: 1 webhook removed");
+  });
 });
 
 describe("an account that is stopped", () => {

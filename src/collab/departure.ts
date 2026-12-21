@@ -16,7 +16,8 @@
  * {@link settleDeparture} takes back whatever the account's place no longer covers. It asks what
  * the account is *now* rather than being told what it lost, so it is the same call after any
  * change — a member removed, a role set, an operator demoted, an account disabled or deleted —
- * and calling it when nothing was lost does nothing. That is also why it is called from the
+ * and calling it when nothing was lost does nothing. A change to the account itself also takes
+ * back the webhooks it made for every project, once it is no longer an operator. That is also why it is called from the
  * places the rows are written (src/projects/members.ts, src/identity/users.ts) and not from the
  * methods above them: a road to those rows that nobody remembered would otherwise be a road
  * round this.
@@ -29,7 +30,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { recordDecision } from "../identity/audit.js";
 import { textColumn, type Row } from "../identity/database.js";
-import { findUserById, type UserRecord } from "../identity/users.js";
+import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
 import { mayEditArea, projectRole } from "../projects/members.js";
 import { findProjectById } from "../projects/registry.js";
 
@@ -128,6 +129,28 @@ function settleProject(database: DatabaseSync, user: UserRecord | undefined, use
   return { shares, webhooks, locks, assignments };
 }
 
+/**
+ * The webhooks an account made for every project at once, where it is no longer an operator.
+ *
+ * Only an operator makes one (`admin.webhooks.create`), and it is told every event of every
+ * project. It is the same leak as a project's webhook at a larger size, so it goes the same way.
+ */
+function settleServerWebhooks(database: DatabaseSync, user: UserRecord | undefined, userId: string, now: number): number {
+  const stopped = user === undefined || user.deletedAt !== undefined ? "account deleted" : user.disabledAt !== undefined ? "account disabled" : undefined;
+  if (stopped === undefined && user !== undefined && isOperator(user.groups)) return 0;
+  const removed = Number(database.prepare("DELETE FROM webhooks WHERE project_id IS NULL AND created_by = ?").run(userId).changes);
+  if (removed > 0) {
+    recordDecision(database, {
+      username: user?.username ?? userId,
+      resource: "server:webhooks",
+      allowed: true,
+      detail: `${stopped ?? "no longer an operator"}: ${counted(removed, "webhook", "webhooks", "removed") ?? ""}`,
+      at: now,
+    });
+  }
+  return removed;
+}
+
 /** The projects an account has anything of these four in. */
 function projectsTouched(database: DatabaseSync, userId: string): string[] {
   const rows = database
@@ -151,7 +174,8 @@ function projectsTouched(database: DatabaseSync, userId: string): string[] {
 export function settleDeparture(database: DatabaseSync, userId: string, projectId?: string, now = Date.now()): Departure {
   const user = findUserById(database, userId);
   const projects = projectId === undefined ? projectsTouched(database, userId) : [projectId];
-  let total = NOTHING;
+  // A change to the account itself is also when it may have stopped being an operator.
+  let total = projectId === undefined ? { ...NOTHING, webhooks: settleServerWebhooks(database, user, userId, now) } : NOTHING;
   for (const each of projects) {
     const taken = settleProject(database, user, userId, each, now);
     total = {
