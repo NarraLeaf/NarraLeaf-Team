@@ -260,6 +260,41 @@ describe("whose resend an edit is", () => {
   });
 });
 
+describe("the ids the authorities mint for themselves", () => {
+  it("cannot be taken by an edit, so a restore is never refused its own step in the log", async () => {
+    // A restore is written to the log under an id made of the project and the
+    // seq it will have. The log holds an id once, so an editor who sent an edit
+    // under the next one left every restore failing on a constraint.
+    const db = await database();
+    const repository = new FakeRepository();
+    const server = authorities(db, repository);
+    await server.intent(PROJECT, insert("a"));
+    await server.snapshot(PROJECT, "First");
+
+    const planted = await server.intent(PROJECT, insert("b", `restore:${PROJECT}:3`));
+    expect(planted).toMatchObject({ kind: "refusal", reason: "rejected" });
+
+    await server.intent(PROJECT, insert("c"));
+    const restored = await server.restore(PROJECT, "r1", { accountId: "u1", by: "Ada" });
+    expect(restored.seq).toBe(3);
+  });
+
+  it("does not take the marker of a restore from an edit either", async () => {
+    // The log is read for that marker when a project is opened, and the project
+    // is opened at the revision it names. The kernel does not know it as an
+    // operation, which is the whole of what keeps an editor from writing one.
+    const db = await database();
+    const server = authorities(db, new FakeRepository());
+    const answer = await server.intent(PROJECT, {
+      ...insert("a"),
+      document: { doc: "file", path: "notes.txt" },
+      op: { op: "restore-revision", revision: "r0" },
+    });
+    expect(answer).toMatchObject({ kind: "refusal" });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+  });
+});
+
 describe("the project authorities", () => {
   it("applies an edit, logs it, and tells every Studio on the project", async () => {
     const db = await database();

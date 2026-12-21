@@ -167,6 +167,16 @@ export interface DocBase {
 
 const RESTORE_OP = "restore-revision";
 
+/**
+ * What the client id of a restore begins with.
+ *
+ * A restore is written to the log by this server, under an id it makes from the project and the
+ * seq the restore will have. The log holds a client id once for a project, so the ids that begin
+ * like this are this server's to mint and nobody else's: an edit sent under one is refused, or
+ * whoever sent it would have decided which restore fails on the constraint.
+ */
+const RESTORE_CLIENT_PREFIX = "restore:";
+
 const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LEGACY_ID = /^[0-9a-f]{64}$/i;
 
@@ -359,6 +369,14 @@ export class ProjectAuthorities {
   }
 
   async intent(projectId: string, intent: DocIntent): Promise<DocAnswer> {
+    if (intent.clientId.startsWith(RESTORE_CLIENT_PREFIX)) {
+      return {
+        kind: "refusal",
+        clientId: intent.clientId,
+        reason: "rejected",
+        detail: "a client id may not begin with restore:, which this server keeps for the restores it records",
+      };
+    }
     // A resend of something already applied - perhaps before a restart - gets the first effect.
     // The same account's resend, and nobody else's: a client id is minted by a Studio, so one
     // account can send an edit under the id another is about to use, and an answer found by the
@@ -613,7 +631,7 @@ export class ProjectAuthorities {
     const seq = loaded.authority.seq + 1;
     appendEffect(this.#options.database, projectId, {
       seq,
-      clientId: `restore:${projectId}:${seq}`,
+      clientId: `${RESTORE_CLIENT_PREFIX}${projectId}:${seq}`,
       accountId: who.accountId,
       by: who.by,
       document: { doc: "project" },
