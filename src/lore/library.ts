@@ -197,6 +197,31 @@ function registerTypes(): NonNullable<typeof registered> {
 let library: LoreLibrary | null = null;
 
 /**
+ * How much stack a call into Lore made on one of koffi's worker threads is given.
+ *
+ * koffi's own answer is 128 KiB, and staging a file needs more: on Windows the
+ * whole process ended with 0xC0000005 a few saved versions in, with nothing
+ * caught and nothing logged. Studio, which loads the same library, gives these
+ * threads the same two mebibytes.
+ */
+const ASYNC_STACK_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Whether koffi has been told. It takes its settings only while no library is
+ * loaded, and {@link forgetLoreLibrary} forgets the library without unloading
+ * it, so a second load must not ask again.
+ */
+let configured = false;
+
+function configureKoffi(): void {
+  if (configured) {
+    return;
+  }
+  koffi.config({ async_stack_size: ASYNC_STACK_BYTES });
+  configured = true;
+}
+
+/**
  * Load lorelib and bind Team's verbs.
  *
  * Verbs are bound on demand and remembered: `lib.func` throws when a symbol is
@@ -212,6 +237,7 @@ export function loadLoreLibrary(): LoreLibrary {
   const path = resolveLibraryPath();
   const { types, callbackPrototype } = registerTypes();
 
+  configureKoffi();
   let loaded: koffi.IKoffiLib;
   try {
     loaded = koffi.load(path);
