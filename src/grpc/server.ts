@@ -24,6 +24,7 @@ import { createServer as createNetServer, type Server as NetServer, type Socket 
 import type { Duplex } from "node:stream";
 import { createSecureContext, type SecureContext } from "node:tls";
 import {
+  constants as http2Constants,
   createSecureServer,
   createServer,
   type Http2SecureServer,
@@ -33,6 +34,7 @@ import {
   type ServerHttp2Session,
 } from "node:http2";
 
+import { destroySoon, LINGER_MS } from "../socketEnd.js";
 import { encodeFrame, FrameAssembler, UNARY_CALL_MESSAGES } from "./framing.js";
 import {
   encodeStatusMessage,
@@ -42,6 +44,8 @@ import {
   GRPC_UNIMPLEMENTED,
   GrpcStatusError,
 } from "./status.js";
+
+const { NGHTTP2_CANCEL } = http2Constants;
 
 /** One call, as a method sees it. */
 export interface GrpcCall {
@@ -64,6 +68,80 @@ const PLAINTEXT_HEAD_LIMIT = 8192;
 /** How long a plaintext connection may take to send its request line and headers. */
 const PLAINTEXT_HEAD_TIMEOUT_MS = 10_000;
 
+/** How long a connection may stay open without sending the byte that says what it speaks. */
+const FIRST_BYTE_TIMEOUT_MS = 10_000;
+
+/** How long a TLS handshake may take. Node's own allowance is two minutes. */
+const HANDSHAKE_TIMEOUT_MS = 30_000;
+
+/**
+ * How long an HTTP/1.1 connection may sit with no request in progress.
+ *
+ * Node's HTTP server enforces its header and keep-alive timeouts from a timer it
+ * starts when the server begins listening, and the server that parses requests
+ * here never listens: the socket server in front of it does. So nothing bounded a
+ * connection that finished its handshake and then said nothing, or one kept open
+ * after an answer. This is that bound. It is not running while a request is being
+ * answered, however long that takes, and a socket that became a Team session is
+ * kept alive by that protocol's own heartbeat instead.
+ */
+const HTTP1_IDLE_TIMEOUT_MS = 60_000;
+
+/**
+ * How long a gRPC call may make no progress before it is cancelled.
+ *
+ * Every call here is one small message each way and is over in milliseconds. A
+ * stream left open half way through a message holds what it has sent for as long
+ * as its connection lasts, and a connection can open many.
+ */
+const CALL_IDLE_TIMEOUT_MS = 120_000;
+
+/**
+ * The most connections the listener holds at once.
+ *
+ * A connection costs a descriptor and its TLS state before anybody has signed
+ * in, and a process has a finite number of descriptors: past that, it is the
+ * database and the files of people already working that fail to open. Refusing
+ * the connection that would be one too many keeps the ones that exist. A Studio
+ * installation holds three or four, so this is some hundreds of people at once.
+ */
+const MAXIMUM_CONNECTIONS = 2048;
+
+/**
+ * The most streams one HTTP/2 connection may have open at once.
+ *
+ * The protocol's own default is no limit at all, and each stream of a gRPC call
+ * may hold a message while it arrives. A hundred is what servers commonly
+ * advertise; a browser queues past it and no gRPC caller of this service comes
+ * near it.
+ */
+const MAXIMUM_CONCURRENT_STREAMS = 100;
+
+/**
+ * The largest request message a call to this server may carry.
+ *
+ * The framing's own ceiling is gRPC's four mebibytes, which is what a reader
+ * will hold for anybody on the strength of a five-byte prefix. The largest
+ * request either service takes is a token and at most sixty-four resource ids,
+ * a few kilobytes, so the listener says so and holds that instead.
+ */
+export const MAXIMUM_REQUEST_BYTES = 256 * 1024;
+
+/**
+ * The listener's time and count limits, for a test to shorten.
+ *
+ * Nothing outside the tests names these: they are constants, not settings, and
+ * a value here only replaces the constant of the same meaning.
+ */
+export interface ListenerLimits {
+  readonly firstByteMs?: number;
+  readonly plaintextHeadMs?: number;
+  readonly lingerMs?: number;
+  readonly idleMs?: number;
+  readonly callIdleMs?: number;
+  readonly maximumConnections?: number;
+}
+
 /**
  * Send one connection to the TLS server, or answer it as the plaintext request it is.
  *
@@ -76,21 +154,27 @@ const PLAINTEXT_HEAD_TIMEOUT_MS = 10_000;
  * The byte is read and put back, so the TLS socket built over this one sees the whole stream:
  * node feeds whatever the socket already buffered into the handshake before it reads on.
  */
-function routeByFirstByte(socket: Socket, tlsServer: Http2SecureServer): void {
+function routeByFirstByte(socket: Socket, tlsServer: Http2SecureServer, limits: ListenerLimits): void {
   // Until a TLS socket owns it, a reset here has no other listener, and an unlistened `error`
   // takes the process down.
   socket.on("error", () => socket.destroy());
+  // Nor has it any clock: the handshake's own allowance starts when the TLS socket exists, which
+  // is after this byte. A connection that opened and said nothing would otherwise be held for ever.
+  const silent = setTimeout(() => socket.destroy(), limits.firstByteMs ?? FIRST_BYTE_TIMEOUT_MS);
+  silent.unref?.();
+  socket.once("close", () => clearTimeout(silent));
   const onReadable = (): void => {
     const first = socket.read(1) as Buffer | null;
     if (first === null) {
       socket.once("readable", onReadable);
       return;
     }
+    clearTimeout(silent);
     socket.unshift(first);
     const byte = first[0]!;
     const isLetter = (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a);
     if (isLetter) {
-      redirectToHttps(socket);
+      redirectToHttps(socket, limits);
     } else {
       tlsServer.emit("connection", socket);
     }
@@ -111,9 +195,13 @@ const REQUEST_TARGET = /^\/[\x21-\x7e]*$/;
  * header, it never reads a body, and it closes the connection once it has answered. The
  * redirect is temporary (307), so nothing caches a port number as meaning https for ever.
  */
-function redirectToHttps(socket: Socket): void {
+function redirectToHttps(socket: Socket, limits: ListenerLimits = {}): void {
   let head = Buffer.alloc(0);
-  socket.setTimeout(PLAINTEXT_HEAD_TIMEOUT_MS, () => socket.destroy());
+  // A deadline rather than an idle timer: one that restarted with every byte would let a client
+  // hold the connection for hours by sending the eight kilobytes one byte at a time.
+  const late = setTimeout(() => socket.destroy(), limits.plaintextHeadMs ?? PLAINTEXT_HEAD_TIMEOUT_MS);
+  late.unref?.();
+  socket.once("close", () => clearTimeout(late));
   const onData = (chunk: Buffer): void => {
     head = Buffer.concat([head, chunk]);
     const end = head.indexOf("\r\n\r\n");
@@ -121,7 +209,7 @@ function redirectToHttps(socket: Socket): void {
       return;
     }
     socket.removeListener("data", onData);
-    socket.setTimeout(0);
+    clearTimeout(late);
     const lines = head
       .subarray(0, end === -1 ? head.length : end)
       .toString("latin1")
@@ -133,6 +221,8 @@ function redirectToHttps(socket: Socket): void {
       ?.slice("host:".length)
       .trim();
     socket.end(plaintextAnswer(host, target));
+    // Answered, and then not left to the client to close.
+    destroySoon(socket, limits.lingerMs ?? LINGER_MS);
   };
   socket.on("data", onData);
 }
@@ -260,6 +350,8 @@ export interface GrpcServerOptions {
    * there is nobody left to answer.
    */
   readonly onError?: (error: Error) => void;
+  /** The listener's limits, shortened by a test. Nothing else sets this. */
+  readonly limits?: ListenerLimits;
 }
 
 /** Raised when the server could not take its port. */
@@ -352,7 +444,7 @@ function handleStream(
 ): void {
   const path = headerValue(headers, ":path") ?? "";
   const method = options.methods[path];
-  const assembler = new FrameAssembler(UNARY_CALL_MESSAGES);
+  const assembler = new FrameAssembler(UNARY_CALL_MESSAGES, MAXIMUM_REQUEST_BYTES);
   /** The one message a call carries, once enough of the stream has arrived. */
   let message: Buffer | undefined;
 
@@ -360,6 +452,10 @@ function handleStream(
   // Without this listener the failure is thrown at the process instead.
   stream.on("error", (error: Error) => {
     options.onError?.(error);
+  });
+  // A call that stops half way holds what it sent until something ends it.
+  stream.setTimeout(options.limits?.callIdleMs ?? CALL_IDLE_TIMEOUT_MS, () => {
+    stream.close(NGHTTP2_CANCEL);
   });
 
   if (headerValue(headers, ":method") !== "POST") {
@@ -537,10 +633,14 @@ export class GrpcServer {
   /** Start listening, or fail saying why. */
   static async start(options: GrpcServerOptions): Promise<GrpcServer> {
     const host = options.host ?? "127.0.0.1";
+    const limits = options.limits ?? {};
+    const settings = { maxConcurrentStreams: MAXIMUM_CONCURRENT_STREAMS };
     const server =
       options.tls === undefined
-        ? createServer()
+        ? createServer({ settings })
         : createSecureServer({
+            settings,
+            handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
             cert: options.tls.cert,
             key: options.tls.key,
             ...(options.tls.forNames === undefined
@@ -584,6 +684,28 @@ export class GrpcServer {
         );
       });
     }
+    // An HTTP/1.1 connection with no request in progress is on a clock; see
+    // HTTP1_IDLE_TIMEOUT_MS for why node's own does not run here.
+    const idleMs = limits.idleMs ?? HTTP1_IDLE_TIMEOUT_MS;
+    const watchIdle = (socket: Socket): void => {
+      socket.setTimeout(idleMs);
+      socket.on("timeout", () => socket.destroy());
+    };
+    if (options.tls !== undefined) {
+      (server as Http2SecureServer).on("secureConnection", (socket) => {
+        // An h2 connection is a session, and a gRPC client keeps one open
+        // between calls on purpose; only what speaks HTTP/1.1 is watched.
+        if (socket.alpnProtocol !== "h2") {
+          watchIdle(socket);
+        }
+      });
+    }
+    if (options.tls !== undefined) {
+      // The TLS server never listens itself, so nothing else would hear a failure
+      // of its own; an `error` nobody listens for is thrown at the process.
+      server.on("error", (error: Error) => options.onError?.(error));
+    }
+
     const http1 = options.http1;
     server.on("stream", (stream, headers) => {
       // A browser negotiates h2 on this port as readily as a gRPC client does,
@@ -603,6 +725,16 @@ export class GrpcServer {
     if (http1 !== undefined) {
       const guarded = guardedRequests(http1, options.onError);
       server.on("request", (request, response) => {
+        if (request.httpVersionMajor === 1) {
+          // Off for as long as this request takes, and back on when it is over.
+          const socket = request.socket;
+          socket.setTimeout(0);
+          response.once("close", () => {
+            if (!socket.destroyed) {
+              socket.setTimeout(idleMs);
+            }
+          });
+        }
         if (request.httpVersionMajor === 1 || !isGrpcRequest(request.headers)) {
           guarded(request as unknown as IncomingMessage, response as unknown as ServerResponse);
         }
@@ -616,6 +748,8 @@ export class GrpcServer {
     if (upgrade !== undefined) {
       const guarded = guardedUpgrades(upgrade, options.onError);
       server.on("upgrade", (request, socket, head) => {
+        // Whoever takes the socket keeps it alive by its own rules from here.
+        (socket as Socket).setTimeout?.(0);
         guarded(request as IncomingMessage, socket as Duplex, head as Buffer);
       });
     }
@@ -630,8 +764,10 @@ export class GrpcServer {
         : createNetServer((socket) => {
             sockets.add(socket);
             socket.on("close", () => sockets.delete(socket));
-            routeByFirstByte(socket, secure);
+            routeByFirstByte(socket, secure, limits);
           });
+    // Past this many, a new connection is closed as it arrives; see MAXIMUM_CONNECTIONS.
+    listener.maxConnections = limits.maximumConnections ?? MAXIMUM_CONNECTIONS;
 
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error): void => {
@@ -646,6 +782,9 @@ export class GrpcServer {
       listener.once("error", onError);
       const listening = (): void => {
         listener.removeListener("error", onError);
+        // From here on a failure to accept is something to report, not a
+        // reason the start failed, and never an event with no listener.
+        listener.on("error", (error: Error) => options.onError?.(error));
         resolve();
       };
       if (options.anyInterface === true) {

@@ -47,6 +47,7 @@ import type { Duplex } from "node:stream";
 import type { IncomingMessage } from "node:http";
 
 import { ByteQueue } from "../byteQueue.js";
+import { destroySoon } from "../socketEnd.js";
 
 /** The constant every WebSocket handshake is hashed with. Fixed by the specification. */
 const HANDSHAKE_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -172,26 +173,6 @@ export function refuseUpgrade(socket: Duplex, status: number, message: string): 
   destroySoon(socket);
 }
 
-/** How long a socket this side has finished with may stay open waiting for the peer to close. */
-const LINGER_MS = 5_000;
-
-/**
- * Close a socket this side has ended, whether or not the peer ever closes its half.
- *
- * `end` sends what was written and then waits for the peer to finish too. A peer that never does
- * keeps the descriptor for as long as it likes, and nothing here is reading the socket any more,
- * so its going away is not noticed either. The answer already written is given a moment to arrive
- * first: destroying at once could turn it into a reset the client never reads.
- */
-export function destroySoon(socket: Duplex): void {
-  if (socket.destroyed) {
-    return;
-  }
-  const timer = setTimeout(() => socket.destroy(), LINGER_MS);
-  // Not a reason to keep the process alive once its listeners are closed.
-  timer.unref?.();
-  socket.once("close", () => clearTimeout(timer));
-}
 
 function statusText(status: number): string {
   switch (status) {
