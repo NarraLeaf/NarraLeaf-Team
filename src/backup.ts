@@ -80,6 +80,10 @@ async function* walk(root: string, relative: string, top: boolean): AsyncGenerat
     if (top && (LEFT_OUT.has(name) || name.startsWith(ASIDE_PREFIX))) continue;
     const temporary = name.endsWith(".lock") || name.endsWith(".part");
     const path = relative === "" ? name : `${relative}/${name}`;
+    // Held by loreserver for as long as it runs, and on Windows a held lock is one nobody else can
+    // read: every backup of a running server failed on it. It says nothing about the data, and
+    // loreserver makes it again.
+    if (name === "lock" && path.startsWith("loreserver/")) continue;
     const source = join(root, path);
     let info;
     try {

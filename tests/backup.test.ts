@@ -103,6 +103,23 @@ describe("backup publication", () => {
     expect(await readFile(join(target, "repos", "HEAD"), "utf8")).toBe("saved");
   });
 
+  it("leaves out the lock a running loreserver holds on its stores", async () => {
+    const { root, db } = await server();
+    const store = join(root, "loreserver", "store", "mutable");
+    await mkdir(store, { recursive: true });
+    await writeFile(join(store, "lock"), "");
+    await writeFile(join(store, "branches"), "main");
+    // A file of that name anywhere else is somebody's, and is backed up.
+    await writeFile(join(root, "repos", "lock"), "mine");
+    // What Windows answers a reader while the lock is held.
+    failRead("stat", join(store, "lock"), "EBUSY");
+    const made = await createBackup(root, db);
+    const target = await temporaryRoot();
+    expect(await restoreBackup(join(root, "backups", made.name), target, false)).toMatchObject({ kind: "restored" });
+    expect(await readdir(join(target, "loreserver", "store", "mutable"))).toEqual(["branches"]);
+    expect(await readFile(join(target, "repos", "lock"), "utf8")).toBe("mine");
+  });
+
   it("reports the database path when the snapshot cannot be read", async () => {
     const { root, db } = await server();
     db.close();
