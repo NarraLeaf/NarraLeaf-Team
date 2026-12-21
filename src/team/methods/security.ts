@@ -4,6 +4,10 @@
  * About the caller and nobody else. Turning a second factor off or replacing
  * its recovery codes asks for a current code, so a console left open on
  * somebody's desk cannot be used to take it away.
+ *
+ * That code is held to what the sign-in door holds one to ({@link secondStep}),
+ * because a session somebody else has got hold of is exactly who would be
+ * guessing at it, and a guess here was otherwise free.
  */
 import {
   API_TOKEN_NAME_LIMIT,
@@ -15,6 +19,7 @@ import {
 import { apiTokenAccess } from "../../identity/accountPolicy.js";
 import { recordDecision } from "../../identity/audit.js";
 import { storedServerName } from "../../identity/settings.js";
+import { sharedSignInLimiter } from "../../identity/signin.js";
 import {
   beginTotp,
   confirmTotp,
@@ -25,6 +30,7 @@ import {
   twoFactorRequired,
   verifySecondFactor,
 } from "../../identity/totp.js";
+import { clearFailedSignIns, recordFailedSignIn } from "../../identity/users.js";
 import { findProject } from "../../projects/registry.js";
 import {
   flag,
@@ -48,6 +54,69 @@ function note(context: MethodContext, resource: string, detail: string): void {
     allowed: true,
     detail,
   });
+}
+
+/**
+ * What the limiter is told every one of these came from.
+ *
+ * The door keys its limiter on a name and the address it was tried from. Here
+ * the caller is already an account, and it is the account whose second step is
+ * being guessed at, whichever of its sessions and however many addresses the
+ * guesses arrive from. So the name is the account and the place is one fixed
+ * string, which is what makes the budget one per account.
+ */
+const SESSION = "a signed-in session";
+
+/**
+ * Check a second-step code a signed-in session presents, or refuse.
+ *
+ * Six digits with a step either side leave three right answers in a million at
+ * any moment, and a session can ask as fast as a socket carries frames, so an
+ * unlimited check is a second factor that falls to whoever holds the session
+ * for a few minutes. It is held to the limiter the sign-in doors use
+ * (src/identity/signin.ts): a handful of slips cost nothing, and after that
+ * each wrong code doubles the wait before another is looked at.
+ *
+ * Filed under a name no username can be. A username has no `@` or `:` in it
+ * (src/identity/users.ts), so a run of wrong codes here cannot be made to hold
+ * a real person's password sign-in, or the other way about.
+ *
+ * A wrong code is counted against the account as one at the door is, towards
+ * `security.lockout_attempts`, and each refusal is written to the audit trail:
+ * somebody guessing at a second step from inside a session is something an
+ * operator wants to read about afterwards.
+ *
+ * Counted before anything is awaited, and nothing is. Calls on a session are
+ * answered one at a time, so a burst sent together is still looked at one by
+ * one, and the sixth finds the first five already counted.
+ */
+function secondStep(context: MethodContext, code: string, what: string): void {
+  const database = context.options.database;
+  const limiter = context.options.signIns ?? sharedSignInLimiter();
+  const name = `@second-step:${context.user.id}`;
+  const refusal = (detail: string): void => {
+    recordDecision(database, {
+      username: context.user.username,
+      resource: `account:${context.user.username}`,
+      allowed: false,
+      detail,
+    });
+  };
+
+  const wait = limiter.waitFor(name, SESSION);
+  if (wait > 0) {
+    const seconds = Math.ceil(wait / 1000);
+    refusal(`${what} refused: too many wrong codes, held for ${seconds}s`);
+    throw new MethodError("refused", `too many wrong codes; try again in ${seconds} seconds`);
+  }
+  if (!verifySecondFactor(database, context.user.id, code)) {
+    limiter.refused(name, SESSION);
+    recordFailedSignIn(database, context.user.id);
+    refusal(`${what} refused: wrong code`);
+    throw new MethodError("refused", "that code is not right");
+  }
+  limiter.accepted(name, SESSION);
+  clearFailedSignIns(database, context.user.id);
 }
 
 function tokenBody(record: ApiTokenRecord): Record<string, unknown> {
@@ -101,9 +170,7 @@ export function securityMethods(): TeamMethod[] {
         if (twoFactorRequired(database, context.user.id)) {
           throw new MethodError("refused", "two-step sign-in is required for this account, so it cannot be turned off");
         }
-        if (!verifySecondFactor(database, context.user.id, code)) {
-          throw new MethodError("refused", "that code is not right");
-        }
+        secondStep(context, code, "turning two-step sign-in off");
         removeTotp(database, context.user.id);
         note(context, `account:${context.user.username}`, "two-step sign-in off");
         return {};
@@ -118,9 +185,7 @@ export function securityMethods(): TeamMethod[] {
         if (!totpState(database, context.user.id).enabled) {
           throw new MethodError("conflict", "two-step sign-in is not on for this account");
         }
-        if (!verifySecondFactor(database, context.user.id, code)) {
-          throw new MethodError("refused", "that code is not right");
-        }
+        secondStep(context, code, "new recovery codes");
         note(context, `account:${context.user.username}`, "new recovery codes");
         return { recoveryCodes: replaceRecoveryCodes(database, context.user.id) };
       },

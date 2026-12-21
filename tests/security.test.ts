@@ -25,6 +25,7 @@ import { bindDnFor, bindRequest, bindResult, escapeDnValue } from "../src/identi
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { BUILD_LIMIT_MB, OIDC_CREATE, REQUIRE_TWO_FACTOR, setPolicy, STORAGE_QUOTA_MB } from "../src/identity/policy.js";
 import { createPasswordReset, resetTarget, usePasswordReset } from "../src/identity/resets.js";
+import { SignInLimiter } from "../src/identity/signin.js";
 import { externalAccount, usernameFrom } from "../src/identity/sso.js";
 import {
   base32Decode,
@@ -49,6 +50,8 @@ import {
 } from "../src/identity/users.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { extractTarGz, safeTarget, writeTarGzFile, type TarEntry } from "../src/tar.js";
+import { MethodError, type MethodContext } from "../src/team/methods.js";
+import { securityMethods } from "../src/team/methods/security.js";
 import { gateCall } from "../src/team/session.js";
 import { oidcIdentity, verifyIdToken } from "../src/web/consoleSecurity.js";
 import { useTemporaryRoots } from "./temporary.js";
@@ -114,6 +117,112 @@ describe("two-step sign-in", () => {
     const recovery = codes?.[0] ?? "";
     expect(verifySecondFactor(database, ada.id, recovery, later)).toBe(true);
     expect(verifySecondFactor(database, ada.id, recovery, later)).toBe(false);
+  });
+});
+
+describe("a second-step code asked of a session that is already signed in", () => {
+  /** A session of ada's, with two-step sign-in on, and the two methods that take a code. */
+  async function signedIn() {
+    const context = await team();
+    const { database } = context;
+    const secret = beginTotp(database, context.ada.id);
+    const recovery = confirmTotp(database, context.ada.id, totpCode(secret, Date.now() - 60_000), Date.now() - 60_000) ?? [];
+    const limiter = new SignInLimiter();
+    const call = (name: string, code: string, as = "ada"): unknown => {
+      const user = requireUser(database, as);
+      const found = securityMethods().find((candidate) => candidate.name === name);
+      if (found === undefined) throw new Error(`no method ${name}`);
+      return found.handle(
+        { code },
+        {
+          options: { database, signIns: limiter } as unknown as MethodContext["options"],
+          user,
+          account: { username: user.username, displayName: user.displayName } as unknown as MethodContext["account"],
+          publish: () => undefined,
+          connection: { id: "c", kernel: { agree: () => {}, forget: () => {}, agreed: () => true } },
+          presence: {} as MethodContext["presence"],
+        },
+      );
+    };
+    const refusals = (): string[] =>
+      pageDecisions(database, { limit: 50, allowed: false }).decisions.map((row) => row.detail);
+    return { ...context, secret, recovery, call, refusals };
+  }
+
+  /** A code that is certainly wrong now: six digits no step in the window shows. */
+  function wrongCode(secret: string): string {
+    const live = new Set([-30_000, 0, 30_000].map((offset) => totpCode(secret, Date.now() + offset)));
+    for (let guess = 0; ; guess += 1) {
+      const code = String(guess).padStart(6, "0");
+      if (!live.has(code)) return code;
+    }
+  }
+
+  for (const name of ["account.totp.disable", "account.totp.recovery"]) {
+    it(`${name} stops checking codes once enough of them have been wrong`, async () => {
+      const { database, ada, secret, call, refusals } = await signedIn();
+      const wrong = wrongCode(secret);
+
+      // Three of a million codes are right at any moment and a session can ask
+      // as fast as a socket carries frames, so what stops a guess landing is
+      // how many are looked at. The first few are only refused.
+      let held: unknown;
+      for (let attempt = 0; attempt < 8 && held === undefined; attempt += 1) {
+        try {
+          call(name, wrong);
+          throw new Error("a wrong code was accepted");
+        } catch (error) {
+          expect(error).toBeInstanceOf(MethodError);
+          if (/try again in/.test((error as MethodError).message)) held = error;
+        }
+      }
+      expect(held).toBeInstanceOf(MethodError);
+      expect((held as MethodError).code).toBe("refused");
+
+      // While it is held the right code is not looked at either, which is the
+      // point: it is the check that waits, not the answer.
+      expect(() => call(name, totpCode(secret))).toThrow(/try again in/);
+      expect(totpState(database, ada.id).enabled).toBe(true);
+
+      // Counted against the account as a wrong second step at the door is, and
+      // written where an operator will read it.
+      const row = database.prepare("SELECT failed_signins FROM users WHERE id = ?").get(ada.id);
+      expect(Number(row?.["failed_signins"])).toBeGreaterThanOrEqual(6);
+      expect(refusals().some((detail) => detail.includes("wrong code"))).toBe(true);
+      expect(refusals().some((detail) => detail.includes("too many wrong codes"))).toBe(true);
+    });
+  }
+
+  it("does not hold one account's codes against another, or a few slips against anybody", async () => {
+    const { database, ada, eve, secret, recovery, call } = await signedIn();
+    const eveSecret = beginTotp(database, eve.id);
+    confirmTotp(database, eve.id, totpCode(eveSecret, Date.now() - 60_000), Date.now() - 60_000);
+    const wrong = wrongCode(secret);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      expect(() => call("account.totp.disable", wrong)).toThrow(MethodError);
+    }
+
+    // Eve's session is not ada's, whatever ada's has been doing.
+    expect(call("account.totp.disable", totpCode(eveSecret), "eve")).toEqual({});
+    expect(totpState(database, eve.id).enabled).toBe(false);
+    expect(totpState(database, ada.id).enabled).toBe(true);
+    expect(recovery).toHaveLength(10);
+  });
+
+  it("forgets the wrong ones once a right one arrives", async () => {
+    const { secret, recovery, call } = await signedIn();
+    const wrong = wrongCode(secret);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(() => call("account.totp.recovery", wrong)).toThrow(/not right/);
+    }
+    // A recovery code, since the authenticator's code for this step may be the
+    // one that confirmed the factor a moment ago.
+    const fresh = call("account.totp.recovery", recovery[0] ?? "") as { recoveryCodes: string[] };
+    expect(fresh.recoveryCodes).toHaveLength(10);
+    // Four more slips are four, not eight: the earlier run was cleared.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(() => call("account.totp.recovery", wrong)).toThrow(/not right/);
+    }
   });
 });
 
