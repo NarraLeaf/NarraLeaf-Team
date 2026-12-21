@@ -13,8 +13,28 @@ import { integerColumn, optionalTextColumn, textColumn, type Row } from "../iden
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import { TEAM_APPROVAL_STATUSES, type TeamApproval, type TeamApprovalStatus } from "../team/protocol.js";
+import { each, fitting } from "./budget.js";
 
 export const APPROVAL_STATUSES: readonly TeamApprovalStatus[] = TEAM_APPROVAL_STATUSES;
+/**
+ * How many scenes and assets one project keeps a standing for.
+ *
+ * A target is a string this server never reads, so nothing but a count stops a member from
+ * moving `scene:1`, `scene:2` and on for ever, each with a note. Twenty thousand is the figure a
+ * project's overlay is held to, and it is several times the scenes and assets of a long game.
+ */
+export const PROJECT_APPROVALS_LIMIT = 20_000;
+/**
+ * How many moves one project keeps the record of, over all its targets.
+ *
+ * Every move is kept, which is what the history is for, so the bound cannot be to forget the
+ * oldest: somebody who wanted a verdict gone would only have to move the target back and forth
+ * until it was. A project that reaches this has had every one of twenty thousand targets moved
+ * ten times.
+ */
+export const PROJECT_APPROVAL_HISTORY_LIMIT = 200_000;
+/** How many of one target's moves `approvals.history` reads: the latest of them. */
+const HISTORY_READ = 500;
 const TARGET = /^(scene|asset):[^\s]{1,200}$/u;
 
 export interface ApprovalRecord {
@@ -66,14 +86,19 @@ export function isApprovalTarget(target: string): boolean {
 
 export function listApprovals(database: DatabaseSync, viewer: UserRecord, projectId: string): ApprovalRecord[] {
   if (!maySeeProject(database, projectId, viewer)) throw new ApprovalRefusal("not-found", "there is no project of that id on this server");
-  return (database.prepare("SELECT * FROM approvals WHERE project_id = ? ORDER BY at DESC LIMIT 5000").all(projectId) as Row[]).map(toRecord);
+  // Cut at what one answer carries, latest move first: see ./budget.ts.
+  const rows = database.prepare("SELECT * FROM approvals WHERE project_id = ? ORDER BY at DESC, target LIMIT 5000").iterate(projectId) as Iterable<Row>;
+  return fitting(each(rows, toRecord));
 }
 
 export function approvalHistory(database: DatabaseSync, viewer: UserRecord, projectId: string, target: string): ApprovalRecord[] {
   if (!maySeeProject(database, projectId, viewer)) throw new ApprovalRefusal("not-found", "there is no project of that id on this server");
-  return (
-    database.prepare("SELECT * FROM approval_history WHERE project_id = ? AND target = ? ORDER BY id LIMIT 500").all(projectId, target) as Row[]
-  ).map(toRecord);
+  // The latest moves that fit, read out oldest first as a history is. It used to be the first
+  // five hundred, so a target moved more often than that showed everything but where it stands.
+  const rows = database
+    .prepare("SELECT * FROM approval_history WHERE project_id = ? AND target = ? ORDER BY id DESC LIMIT ?")
+    .iterate(projectId, target, HISTORY_READ) as Iterable<Row>;
+  return fitting(each(rows, toRecord)).reverse();
 }
 
 /**
@@ -99,6 +124,18 @@ export function setApproval(
   const note = input.note?.trim() || undefined;
   if (input.status === "changes" && note === undefined) {
     throw new ApprovalRefusal("bad-params", "sending it back needs a reason");
+  }
+  const counted = (sql: string, ...values: string[]): number => integerColumn(database.prepare(sql).get(...values) as Row, "n");
+  // A target the project already has goes on being moved however many there are.
+  const known = database.prepare("SELECT 1 FROM approvals WHERE project_id = ? AND target = ?").get(input.projectId, input.target) !== undefined;
+  if (!known && counted("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ?", input.projectId) >= PROJECT_APPROVALS_LIMIT) {
+    throw new ApprovalRefusal("refused", `a project keeps where at most ${PROJECT_APPROVALS_LIMIT} scenes and assets stand, and this one is not among them`);
+  }
+  if (counted("SELECT COUNT(*) AS n FROM approval_history WHERE project_id = ?", input.projectId) >= PROJECT_APPROVAL_HISTORY_LIMIT) {
+    throw new ApprovalRefusal(
+      "refused",
+      `a project keeps the record of at most ${PROJECT_APPROVAL_HISTORY_LIMIT} moves, and this project has made them; an operator of this server can make room`,
+    );
   }
   database
     .prepare(

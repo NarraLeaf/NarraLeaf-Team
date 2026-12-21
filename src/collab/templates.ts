@@ -21,6 +21,7 @@ import {
   type TeamTemplateBody,
   type TeamTodoKind,
 } from "../team/protocol.js";
+import { each, fitting, inOrder, weightOf } from "./budget.js";
 import { createMilestone, listMilestones, MilestoneRefusal, type MilestoneRecord } from "./milestones.js";
 import { createTodo, listTodos, TODO_KINDS, TodoRefusal, type TodoRecord } from "./todos.js";
 
@@ -32,6 +33,16 @@ const MILESTONES_LIMIT = 100;
 const TODOS_LIMIT = 500;
 const TEXT_LIMIT = 300;
 const BODY_LIMIT = 8 * 1024;
+/**
+ * How large a template is, as it is stored.
+ *
+ * Its lists have limits and so does each text in them, and at those limits a template was four
+ * megabytes: five hundred to-dos with the longest body there is. Written out by hand that much
+ * never arrives, because the frame it would come in is refused first; made from a project it did,
+ * since the project's to-dos are already here. A quarter of a mebibyte is five hundred to-dos of
+ * a paragraph each, and it is what lets `templates.list` carry several of the largest at once.
+ */
+export const TEMPLATE_BODY_BYTES = 256 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
 
 export class TemplateRefusal extends Error {
@@ -175,7 +186,15 @@ export function findTemplate(database: DatabaseSync, id: string): TemplateRecord
 }
 
 export function listTemplates(database: DatabaseSync): TemplateRecord[] {
-  return (database.prepare("SELECT * FROM project_templates ORDER BY name COLLATE NOCASE LIMIT ?").all(TEMPLATES_LIMIT) as Row[]).map(toRecord);
+  // Which templates fit is decided from the one changed last (./budget.ts says why any are left
+  // out); they are then read out by name as before.
+  const newest = database.prepare("SELECT * FROM project_templates ORDER BY updated_at DESC, id LIMIT ?").iterate(TEMPLATES_LIMIT) as Iterable<Row>;
+  const byName = database.prepare("SELECT id FROM project_templates ORDER BY name COLLATE NOCASE").iterate() as Iterable<Row>;
+  return inOrder(
+    fitting(each(newest, toRecord)),
+    (template) => template.id,
+    each(byName, (row) => textColumn(row, "id")),
+  );
 }
 
 /** What a project holds now, as a template body: its members, its milestones, its open project to-dos. */
@@ -193,7 +212,7 @@ export function bodyFromProject(database: DatabaseSync, actor: UserRecord, proje
   const todos: TodoRecord[] = listTodos(database, actor, { projectId, includeDone: false })
     .filter((todo) => todo.visibility === "project")
     .slice(0, TODOS_LIMIT);
-  return checkBody({
+  const body = checkBody({
     members: members.slice(0, MEMBERS_LIMIT),
     milestones: milestones.map((milestone) => ({
       name: milestone.name,
@@ -213,6 +232,15 @@ export function bodyFromProject(database: DatabaseSync, actor: UserRecord, proje
       };
     }),
   });
+  // A project holds more than a template does, and this already takes the first of each list
+  // that is over its count. The to-dos are the long part, so they are what gives way to the
+  // size: as many of them, from the front of the board, as leave the whole within it.
+  const { todos: waiting = [], ...rest } = body;
+  // One byte more a to-do, for the comma after it.
+  const kept = fitting(waiting, (todo) => weightOf(todo) + 1, TEMPLATE_BODY_BYTES - weightOf({ ...rest, todos: [] }));
+  const whole = { ...rest, ...(kept.length === 0 ? {} : { todos: kept }) };
+  // The first to-do is kept whatever it weighs, so one that is by itself too much goes too.
+  return weightOf(whole) > TEMPLATE_BODY_BYTES ? rest : whole;
 }
 
 /** Keep a template: a new one, or a change to the one named by `id` by whoever made it or an operator. */
@@ -223,6 +251,9 @@ export function saveTemplate(
   now = Date.now(),
 ): TemplateRecord {
   const name = text(input.name, "name", TEMPLATE_NAME_LIMIT);
+  if (weightOf(input.body) > TEMPLATE_BODY_BYTES) {
+    throw new TemplateRefusal("bad-params", `a template holds at most ${TEMPLATE_BODY_BYTES / 1024} KiB of members, milestones and to-dos; this one is ${Math.ceil(weightOf(input.body) / 1024)}`);
+  }
   const clash = database.prepare("SELECT id FROM project_templates WHERE name = ?").get(name) as Row | undefined;
   if (input.id === undefined) {
     if (clash !== undefined) throw new TemplateRefusal("conflict", "there is already a template of that name");

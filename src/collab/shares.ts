@@ -21,6 +21,7 @@ import { findUserById, isOperator, type UserRecord } from "../identity/users.js"
 import { maySeeProject, projectRole } from "../projects/members.js";
 import { findProjectById } from "../projects/registry.js";
 import { SHARE_LINK_MAX_DAYS, type TeamShareLink, type TeamShareView } from "../team/protocol.js";
+import { each, fitting } from "./budget.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** The most paths one link lists. A story and its registers, not a mirror of the project. */
@@ -124,7 +125,9 @@ function mayManage(database: DatabaseSync, projectId: string, user: UserRecord):
 export function listShares(database: DatabaseSync, viewer: UserRecord, projectId: string): ShareRecord[] {
   if (!maySeeProject(database, projectId, viewer)) throw new ShareRefusal("not-found", "there is no project of that id on this server");
   if (!mayManage(database, projectId, viewer)) throw new ShareRefusal("refused", "only a project's owners see its share links");
-  return (database.prepare("SELECT * FROM share_links WHERE project_id = ? ORDER BY created_at DESC").all(projectId) as Row[]).map(toRecord);
+  // Cut at what one answer carries, the link made last first: see ./budget.ts.
+  const rows = database.prepare("SELECT * FROM share_links WHERE project_id = ? ORDER BY created_at DESC, id").iterate(projectId) as Iterable<Row>;
+  return fitting(each(rows, toRecord));
 }
 
 /** A path a link may list: relative, no `..`, no NUL, not absurdly long. */

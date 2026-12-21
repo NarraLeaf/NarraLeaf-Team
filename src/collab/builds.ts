@@ -22,6 +22,7 @@ import { BUILD_LIMIT_MB, policyNumber, STORAGE_QUOTA_MB } from "../identity/poli
 import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import type { TeamAttachment, TeamBuild } from "../team/protocol.js";
+import { each, fitting } from "./budget.js";
 
 export class BuildRefusal extends Error {
   constructor(
@@ -148,7 +149,9 @@ export function cleanFileName(name: string | undefined, fallback: string): strin
 
 export function listBuilds(database: DatabaseSync, viewer: UserRecord, projectId: string): BuildRecord[] {
   if (!maySeeProject(database, projectId, viewer)) throw new BuildRefusal("not-found", "there is no project of that id on this server");
-  return (database.prepare("SELECT * FROM builds WHERE project_id = ? ORDER BY created_at DESC").all(projectId) as Row[]).map(toBuild);
+  // Cut at what one answer carries, the build uploaded last first: see ./budget.ts.
+  const rows = database.prepare("SELECT * FROM builds WHERE project_id = ? ORDER BY created_at DESC, id").iterate(projectId) as Iterable<Row>;
+  return fitting(each(rows, toBuild));
 }
 
 export function findBuild(database: DatabaseSync, id: string): BuildRecord | undefined {

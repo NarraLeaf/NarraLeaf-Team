@@ -21,6 +21,7 @@ import { integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, t
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole, visibleProjectIds } from "../projects/members.js";
 import type { TeamTodo, TeamTodoKind, TeamTodoPriority, TeamTodoStatus, TeamTodoVisibility } from "../team/protocol.js";
+import { each, fitting } from "./budget.js";
 import { isStorableMoment, NOT_A_MOMENT } from "./moments.js";
 
 export const TODO_STATUSES: readonly TeamTodoStatus[] = ["open", "doing", "done"];
@@ -433,27 +434,31 @@ export function listTodos(
   query: { projectId?: string; includeDone: boolean },
 ): TodoRecord[] {
   const done = query.includeDone ? "" : " AND status != 'done'";
+  // Open before done, due soonest, changed last: the order a board is read in is also the order
+  // to cut it in, and ./budget.ts says why it is cut.
   if (query.projectId !== undefined) {
     if (!maySeeProject(database, query.projectId, viewer)) return [];
-    return (
-      database
-        .prepare(
-          `SELECT * FROM todos WHERE project_id = ? AND (visibility = 'project' OR owner_id = ?)${done}
-            ORDER BY status = 'done', COALESCE(due_at, 9e15), updated_at DESC LIMIT 1000`,
-        )
-        .all(query.projectId, viewer.id) as Row[]
-    ).map(toRecord);
-  }
-  const visible = visibleProjectIds(database, viewer);
-  return (
-    database
+    const rows = database
       .prepare(
-        `SELECT * FROM todos WHERE (owner_id = ? OR (assignee_id = ? AND visibility = 'project'))${done}
+        `SELECT * FROM todos WHERE project_id = ? AND (visibility = 'project' OR owner_id = ?)${done}
           ORDER BY status = 'done', COALESCE(due_at, 9e15), updated_at DESC LIMIT 1000`,
       )
-      .all(viewer.id, viewer.id) as Row[]
-  )
-    .map(toRecord)
-    // Their own private ones, and those of projects they can still see: see {@link maySeeTodo}.
-    .filter((todo) => todo.visibility === "private" || (todo.projectId !== undefined && visible.has(todo.projectId)));
+      .iterate(query.projectId, viewer.id) as Iterable<Row>;
+    return fitting(each(rows, toRecord));
+  }
+  const visible = visibleProjectIds(database, viewer);
+  const rows = database
+    .prepare(
+      `SELECT * FROM todos WHERE (owner_id = ? OR (assignee_id = ? AND visibility = 'project'))${done}
+        ORDER BY status = 'done', COALESCE(due_at, 9e15), updated_at DESC LIMIT 1000`,
+    )
+    .iterate(viewer.id, viewer.id) as Iterable<Row>;
+  return fitting(
+    (function* () {
+      for (const todo of each(rows, toRecord)) {
+        // Their own private ones, and those of projects they can still see: see {@link maySeeTodo}.
+        if (todo.visibility === "private" || (todo.projectId !== undefined && visible.has(todo.projectId))) yield todo;
+      }
+    })(),
+  );
 }

@@ -10,6 +10,7 @@ import { integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, t
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import type { TeamMilestone } from "../team/protocol.js";
+import { each, fitting } from "./budget.js";
 import { isStorableMoment, NOT_A_MOMENT } from "./moments.js";
 
 export interface MilestoneRecord {
@@ -76,7 +77,9 @@ export function findMilestone(database: DatabaseSync, id: string): MilestoneReco
 
 export function listMilestones(database: DatabaseSync, viewer: UserRecord, projectId: string): MilestoneRecord[] {
   if (!maySeeProject(database, projectId, viewer)) throw new MilestoneRefusal("not-found", "there is no project of that id on this server");
-  return (database.prepare("SELECT * FROM milestones WHERE project_id = ? ORDER BY created_at DESC LIMIT 500").all(projectId) as Row[]).map(toRecord);
+  // Cut at what one answer carries, the one named last first: see ./budget.ts.
+  const rows = database.prepare("SELECT * FROM milestones WHERE project_id = ? ORDER BY created_at DESC, id LIMIT 500").iterate(projectId) as Iterable<Row>;
+  return fitting(each(rows, toRecord));
 }
 
 /** Owners and editors name revisions: they are the ones who make them. */

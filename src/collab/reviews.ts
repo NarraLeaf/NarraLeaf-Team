@@ -14,6 +14,7 @@ import { integerColumn, optionalTextColumn, textColumn, type Row } from "../iden
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import type { TeamReview, TeamReviewStatus } from "../team/protocol.js";
+import { each, fitting } from "./budget.js";
 
 export const REVIEW_STATUSES: readonly TeamReviewStatus[] = ["open", "approved", "changes", "withdrawn"];
 
@@ -154,11 +155,22 @@ export function listReviews(
   query: { projectId?: string; includeClosed: boolean },
 ): ReviewRecord[] {
   const open = query.includeClosed ? "" : " AND status IN ('open', 'changes')";
-  const rows =
+  const rows = (
     query.projectId !== undefined
-      ? (database.prepare(`SELECT * FROM reviews WHERE project_id = ?${open} ORDER BY updated_at DESC LIMIT 200`).all(query.projectId) as Row[])
-      : (database
+      ? database.prepare(`SELECT * FROM reviews WHERE project_id = ?${open} ORDER BY updated_at DESC LIMIT 200`).iterate(query.projectId)
+      : database
           .prepare(`SELECT * FROM reviews WHERE (reviewer_id = ? OR requester_id = ?)${open} ORDER BY updated_at DESC LIMIT 200`)
-          .all(viewer.id, viewer.id) as Row[]);
-  return rows.map(toRecord).filter((review) => maySeeProject(database, review.projectId, viewer));
+          .iterate(viewer.id, viewer.id)
+  ) as Iterable<Row>;
+  const seen = new Map<string, boolean>();
+  const visible = (projectId: string): boolean => {
+    if (!seen.has(projectId)) seen.set(projectId, maySeeProject(database, projectId, viewer));
+    return seen.get(projectId) === true;
+  };
+  // Cut at what one answer carries, the one changed last first: see ./budget.ts.
+  return fitting(
+    (function* () {
+      for (const review of each(rows, toRecord)) if (visible(review.projectId)) yield review;
+    })(),
+  );
 }
