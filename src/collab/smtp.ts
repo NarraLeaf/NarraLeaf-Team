@@ -119,9 +119,17 @@ interface Reply {
   readonly lines: string[];
 }
 
+/**
+ * The most one answer may come to, and the most that may be unread at once. A
+ * greeting with every extension a relay has is a few hundred bytes.
+ */
+const MAXIMUM_REPLY_BYTES = 64 * 1024;
+
 /** Reads replies off a socket, one complete (possibly multi-line) reply at a time. */
 class ReplyReader {
   private buffer = "";
+  /** How much of the answer being read has been kept so far. */
+  private held = 0;
   private readonly queue: Reply[] = [];
   private waiting: { resolve: (reply: Reply) => void; reject: (error: Error) => void } | undefined;
   private failure: Error | undefined;
@@ -142,7 +150,7 @@ class ReplyReader {
 
   private feed(chunk: string): void {
     this.buffer += chunk;
-    if (this.buffer.length > 64 * 1024) {
+    if (this.buffer.length > MAXIMUM_REPLY_BYTES) {
       this.fail(new SmtpError("the mail relay sent too much"));
       return;
     }
@@ -155,10 +163,20 @@ class ReplyReader {
         this.fail(new SmtpError("the mail relay's answer could not be read"));
         return;
       }
+      // Counted across the lines of one answer as well as within a read: an answer
+      // of continuation lines with no last one was otherwise kept line by line,
+      // each read small enough to pass, for as long as the relay cared to send.
+      this.held += line.length;
+      if (this.held > MAXIMUM_REPLY_BYTES) {
+        this.lines = [];
+        this.fail(new SmtpError("the mail relay sent too much"));
+        return;
+      }
       this.lines.push(match[3] ?? "");
       if (match[2] === " ") {
         const reply = { code: Number(match[1]), lines: this.lines };
         this.lines = [];
+        this.held = 0;
         if (this.waiting !== undefined) {
           const waiting = this.waiting;
           this.waiting = undefined;
