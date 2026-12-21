@@ -165,6 +165,55 @@ describe("the id lists of an edit", () => {
   });
 });
 
+describe("what the authority remembers having answered", () => {
+  it("answers a resend to the account that sent it, and treats another account's same id as another edit", () => {
+    // Keyed by the client id alone, an editor who could guess somebody's next
+    // id sent an edit of their own under it first - and the other person's
+    // edit was then answered with that one and never applied.
+    const server = project();
+    const theirs = server.submit({ clientId: "next", accountId: "mallory", by: "mallory", document: DOC, op: insert("m1") });
+    const mine = server.submit({ clientId: "next", accountId: "alice", by: "alice", document: DOC, op: insert("a1") });
+
+    expect(theirs).toMatchObject({ kind: "effect", seq: 1 });
+    expect(mine).toMatchObject({ kind: "effect", seq: 2, by: "alice" });
+    expect(sceneOf(server).rootBlockIds).toEqual(["m1", "a1"]);
+    // Each one's own resend is still its own first answer.
+    expect(server.submit({ clientId: "next", accountId: "alice", by: "alice", document: DOC, op: insert("a1") })).toBe(mine);
+    expect(server.submit({ clientId: "next", accountId: "mallory", by: "mallory", document: DOC, op: insert("m1") })).toBe(theirs);
+    expect(server.seq).toBe(2);
+  });
+
+  it("lets go of old answers, by how many and by how much they weigh", () => {
+    // Every answer used to be kept for as long as the project stayed loaded, an
+    // edit of ninety-six kilobytes included, so distinct large edits were heap.
+    const server = project();
+    const big = "x".repeat(90 * 1024);
+    const first = { clientId: "big-0", accountId: "alice", by: "alice", document: DOC, op: insert("big-0", big) };
+    const answer = server.submit(first);
+    expect(server.submit(first)).toBe(answer);
+    for (let index = 1; index <= 100; index += 1) {
+      server.submit({ clientId: `big-${index}`, accountId: "alice", by: "alice", document: DOC, op: insert(`big-${index}`, big) });
+    }
+    // A hundred and one edits of ninety kilobytes are nine megabytes: the oldest
+    // is no longer held, in the answers or in the log kept in memory.
+    expect(server.remembered().answerBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(server.remembered().effectBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(server.submit(first)).not.toBe(answer);
+    expect(server.since(0)).toBeUndefined();
+
+    // And a great many small ones are bounded by their number.
+    const small = project();
+    const refused = { clientId: "r-0", accountId: "alice", by: "alice", document: DOC, op: { op: "teleport" } };
+    const refusal = small.submit(refused);
+    expect(small.submit(refused)).toBe(refusal);
+    for (let index = 1; index <= 5000; index += 1) {
+      small.submit({ clientId: `r-${index}`, accountId: "alice", by: "alice", document: DOC, op: { op: "teleport" } });
+    }
+    expect(small.remembered().answers).toBeLessThanOrEqual(1024);
+    expect(small.submit(refused)).not.toBe(refusal);
+  });
+});
+
 describe("the project authority", () => {
   it("applies intents in order, numbers them, and says which files they wrote", () => {
     const server = project();

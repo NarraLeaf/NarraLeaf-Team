@@ -360,14 +360,32 @@ export class ProjectAuthorities {
 
   async intent(projectId: string, intent: DocIntent): Promise<DocAnswer> {
     // A resend of something already applied - perhaps before a restart - gets the first effect.
+    // The same account's resend, and nobody else's: a client id is minted by a Studio, so one
+    // account can send an edit under the id another is about to use, and an answer found by the
+    // id alone told that other account its edit had landed when it was never applied.
     const earlier = this.#options.database
-      .prepare("SELECT seq FROM doc_effects WHERE project_id = ? AND client_id = ?")
-      .get(projectId, intent.clientId) as { seq: number } | undefined;
-    if (earlier !== undefined) {
+      .prepare("SELECT seq, account_id FROM doc_effects WHERE project_id = ? AND client_id = ?")
+      .get(projectId, intent.clientId) as { seq: number; account_id: string | null } | undefined;
+    if (earlier !== undefined && earlier.account_id === intent.accountId) {
       const found = effectsAfter(this.#options.database, projectId, earlier.seq - 1, { limit: 1 }).effects[0];
       if (found !== undefined) {
         return { kind: "effect", effect: toDocEffect(found) };
       }
+    }
+    if (earlier !== undefined) {
+      // The id is in the log under another account (or one since deleted). The log holds a
+      // client id once for a project, so this edit cannot be written under it: refused, which
+      // its author sees, rather than answered with an edit that is not theirs. Under an id of
+      // its own it lands.
+      this.#options.log?.(
+        `authority: ${projectId} refused an edit from ${intent.accountId}: its client id is in the log under another account`,
+      );
+      return {
+        kind: "refusal",
+        clientId: intent.clientId,
+        reason: "rejected",
+        detail: "that client id is already used by another edit in this project; send the edit under a new one",
+      };
     }
 
     const loaded = await this.#ensure(projectId);
@@ -391,6 +409,7 @@ export class ProjectAuthorities {
     try {
       answer = loaded.authority.submit({
         clientId: intent.clientId,
+        accountId: intent.accountId,
         by: intent.by,
         document: intent.document,
         op: intent.op,

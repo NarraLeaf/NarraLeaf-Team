@@ -215,6 +215,51 @@ describe("an edit that names the prototype, at the authorities", () => {
   });
 });
 
+describe("whose resend an edit is", () => {
+  const as = (accountId: string, id: string, clientId: string) => ({ ...insert(id, clientId), accountId, by: accountId });
+
+  async function twoAccounts(): Promise<DatabaseSync> {
+    const db = await database();
+    db.prepare("INSERT INTO users (id, username, display_name, password_hash, created_at) VALUES ('u2', 'mallory', 'Mallory', 'x', 1)").run();
+    return db;
+  }
+
+  it("is answered with its first effect only to the account that sent it", async () => {
+    const db = await twoAccounts();
+    const repository = new FakeRepository();
+    const first = authorities(db, repository);
+    const applied = await first.intent(PROJECT, as("u1", "a", "guessable-1"));
+
+    // After a restart too, where the log is all there is to answer from.
+    const second = authorities(db, repository);
+    expect(await second.intent(PROJECT, as("u1", "a", "guessable-1"))).toEqual(applied);
+    const other = await second.intent(PROJECT, as("u2", "b", "guessable-1"));
+    expect(other).toMatchObject({ kind: "refusal", clientId: "guessable-1" });
+    // Not the first account's effect handed to the second as its own answer.
+    expect(other).not.toMatchObject({ kind: "effect" });
+  });
+
+  it("does not answer somebody's edit with the one another account sent under the id it guessed", async () => {
+    // The attack: mallory sends an edit under the id ada's Studio will mint
+    // next. ada's edit then used to be answered with mallory's effect - told it
+    // had landed - and was never applied.
+    const db = await twoAccounts();
+    const repository = new FakeRepository();
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    await server.intent(PROJECT, as("u2", "planted", "ada-next"));
+
+    const answer = await server.intent(PROJECT, as("u1", "real", "ada-next"));
+
+    expect(answer).toMatchObject({ kind: "refusal", clientId: "ada-next", reason: "rejected" });
+    expect(lines.some((line) => line.includes("another account"))).toBe(true);
+    // Under an id of its own the same edit lands, and only then is it in the project.
+    expect(await server.intent(PROJECT, as("u1", "real", "ada-next-2"))).toMatchObject({ kind: "effect", effect: { accountId: "u1" } });
+    await server.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["planted", "real"]);
+  });
+});
+
 describe("the project authorities", () => {
   it("applies an edit, logs it, and tells every Studio on the project", async () => {
     const db = await database();
