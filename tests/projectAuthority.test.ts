@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { idListFaultIn, OP_IDS_LIMIT } from "../src/authority/opShape.js";
 import { ProjectAuthority, type ProjectEffect } from "../src/authority/projectAuthority.js";
 import { applyProjectOp, type KernelProjectView } from "../studio-kernel/vendor/kernel.js";
 
@@ -116,6 +117,51 @@ describe("an edit that names the prototype", () => {
     const server = project();
     expect(server.submit({ clientId: "t", by: "alice", document: DOC, op: insert("r1", "the constructor of __proto__") }))
       .toMatchObject({ kind: "effect" });
+  });
+});
+
+describe("the id lists of an edit", () => {
+  const move = (...lists: string[][]) => ({
+    op: "move-blocks",
+    sceneId: SCENE,
+    moves: lists.map((blockIds) => ({ blockIds, target: { parentId: null } })),
+  });
+
+  it("names an id once in a list, and no more ids than an edit of Studio's own could hold", () => {
+    expect(idListFaultIn(move(["a", "b"], ["c"]))).toBeUndefined();
+    expect(idListFaultIn(move(["a", "b", "a"]))).toEqual({ kind: "repeated" });
+    // A list wherever it sits, under any key that holds ids.
+    expect(idListFaultIn({ op: "x", deep: [{ scene: { rootBlockIds: ["a", "a"] } }] })).toEqual({ kind: "repeated" });
+    expect(idListFaultIn({ op: "x", ids: ["a", "a"] })).toEqual({ kind: "repeated" });
+    // The same row in two lists is two lists; a key that holds something else is not a list of ids.
+    expect(idListFaultIn(move(["a"], ["a"]))).toBeUndefined();
+    expect(idListFaultIn({ op: "x", words: ["a", "a"] })).toBeUndefined();
+
+    const many = Array.from({ length: OP_IDS_LIMIT + 1 }, (_, index) => `b${index}`);
+    expect(idListFaultIn(move(many.slice(0, OP_IDS_LIMIT)))).toBeUndefined();
+    expect(idListFaultIn(move(many))).toEqual({ kind: "too-many", count: OP_IDS_LIMIT + 1 });
+    // Counted across the whole edit, so many short lists are one long one.
+    expect(idListFaultIn(move(...many.map((id) => [id])))).toEqual({ kind: "too-many", count: OP_IDS_LIMIT + 1 });
+    // What an honest edit of the largest size can carry fits: UUIDs, as Studio mints them.
+    expect(OP_IDS_LIMIT).toBeGreaterThanOrEqual(2000);
+  });
+
+  it("refuses a move that lists one row over and over, before the kernel walks anything", () => {
+    // The kernel walks a row's whole subtree twice for every id listed, and the
+    // walk is quadratic: one row with ten thousand children listed twelve
+    // thousand times was an hour in which this server answered nobody.
+    const server = project();
+    server.submit({ clientId: "a", by: "alice", document: DOC, op: insert("r1") });
+    const repeated = server.submit({ clientId: "m", by: "mallory", document: DOC, op: move(Array.from({ length: 12_000 }, () => "r1")) });
+    expect(repeated).toMatchObject({ kind: "refusal", reason: "rejected" });
+    expect(server.seq).toBe(1);
+  });
+
+  it("does not apply one again out of the log", () => {
+    const server = project();
+    server.replay({ seq: 1, clientId: "a", by: "alice", document: DOC, op: insert("r1"), at: NOW });
+    expect(server.replay({ seq: 2, clientId: "m", by: "mallory", document: DOC, op: move(["r1", "r1"]), at: NOW })).toBe(false);
+    expect(server.seq).toBe(2);
   });
 });
 

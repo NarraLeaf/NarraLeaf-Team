@@ -19,7 +19,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ASSET_CONTENT_ROOT, assetBytesOf, fileBytesOf, type KernelDocument, type KernelOp } from "../../studio-kernel/vendor/kernel.js";
-import { removePrototypeAccessor, reservedNameIn } from "./opShape.js";
+import { removePrototypeAccessor, unfitForKernel } from "./opShape.js";
 import type { LoadedProject } from "./projectFiles.js";
 import { ProjectAuthority, type HeldFileNote, type ProjectEffect, type ProjectRefusalReason } from "./projectAuthority.js";
 import {
@@ -700,13 +700,13 @@ export class ProjectAuthorities {
         entry.authority.raiseFloor(effect.seq);
         continue;
       }
-      const reserved = reservedNameIn(document, op, effect.derived);
-      if (reserved !== undefined) {
+      const unfit = unfitForKernel(document, op, effect.derived);
+      if (unfit !== undefined) {
         // Stored by a build that did not refuse it. It is not applied again and nothing it names
         // is read for transfers; the seq moves past it and the files it wrote stay marked, which
         // is all `noteWritten` does with an edit like this one.
         this.#options.log?.(
-          `authority: ${projectId} did not apply logged edit ${effect.seq} from ${effect.accountId ?? "an unknown account"}: it names ${reserved}, which no edit may`,
+          `authority: ${projectId} did not apply logged edit ${effect.seq} from ${effect.accountId ?? "an unknown account"}: ${unfit}`,
         );
         entry.authority.noteWritten(document, op, effect.seq, effect.touched ?? []);
         continue;

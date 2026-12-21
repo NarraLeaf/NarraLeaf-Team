@@ -5632,6 +5632,30 @@ describe("a team project's documents, with this server as their authority", () =
     expect(await ada.value(TEAM_METHODS.docIntent, insertRow(project, "r1"))).toMatchObject({ kind: "effect", effect: { seq: 1 } });
   });
 
+  it("refuses an edit whose list names one row over and over, or more rows than an edit holds", async () => {
+    // A selection is a set. The kernel's work on a list is the whole of a row's
+    // subtree, twice, for every id in it, and that walk is quadratic - so a
+    // list of one big row repeated was an hour of this server answering nobody.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    await ada.value(TEAM_METHODS.docIntent, insertRow(project, "r1"));
+    const move = (clientId: string, blockIds: string[]) => ({
+      project,
+      clientId,
+      document: { doc: "story", storyId: STORY },
+      op: { op: "move-blocks", sceneId: SCENE, moves: [{ blockIds, target: { parentId: null } }] },
+    });
+
+    const repeated = await ada.call(TEAM_METHODS.docIntent, move("twice", ["r1", "r1"]));
+    expect(repeated.code).toBe("bad-params");
+    const crowded = await ada.call(TEAM_METHODS.docIntent, move("crowd", Array.from({ length: 3000 }, (_, index) => `x${index}`)));
+    expect(crowded.code).toBe("bad-params");
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 1 });
+
+    // The same row once is a move like any other.
+    expect(await ada.value(TEAM_METHODS.docIntent, move("once", ["r1"]))).toMatchObject({ kind: "effect" });
+  });
+
   it("lets a reviewer follow the project and refuses their edits", async () => {
     const { bob, project, team } = await withDocuments();
     setProjectMember(team.database, { projectId: project, userId: requireUser(team.database, "bob").id, role: "reviewer" });

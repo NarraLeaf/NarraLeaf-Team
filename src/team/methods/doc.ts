@@ -21,7 +21,7 @@ import { emitWebhookEvent } from "../../collab/webhooks.js";
 import { versionRoles } from "../../authority/versions.js";
 import type { DocIntent } from "../../authority/manager.js";
 import { ProjectAuthority } from "../../authority/projectAuthority.js";
-import { reservedNameIn } from "../../authority/opShape.js";
+import { unfitForKernel } from "../../authority/opShape.js";
 import {
   isProjectDocumentPath,
   isTeamFilePath,
@@ -257,11 +257,12 @@ export function docMethods(): TeamMethod[] {
         if (basedOn !== undefined && (typeof basedOn !== "number" || !Number.isInteger(basedOn) || basedOn < 0)) {
           throw new MethodError("bad-params", "basedOn has to be a whole number, zero or more");
         }
-        // Before anything reads the edit for what it means: the kernel looks records up by the
-        // ids in it, and these three names find the prototype instead of a record.
-        const reserved = reservedNameIn(document, op, derived);
-        if (reserved !== undefined) {
-          throw new MethodError("bad-params", `an edit may not name ${reserved}`);
+        // Before anything reads the edit for what it means: what the kernel does not ask of an
+        // operation - that no id in it names the prototype, that a list names a row once - is
+        // asked here, and the sentence says which. See src/authority/opShape.ts.
+        const unfit = unfitForKernel(document, op, derived);
+        if (unfit !== undefined) {
+          throw new MethodError("bad-params", unfit);
         }
         requireArea(context, projectId, areaOfEdit(document as DocIntent["document"]));
         requireUnlocked(context, projectId, document as DocIntent["document"], op as DocIntent["op"]);

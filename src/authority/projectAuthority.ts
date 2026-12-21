@@ -32,7 +32,7 @@ import {
   type KernelOp,
   type KernelProjectView,
 } from "../../studio-kernel/vendor/kernel.js";
-import { reservedNameIn } from "./opShape.js";
+import { unfitForKernel } from "./opShape.js";
 import { heldFileOf } from "./projectFiles.js";
 
 /** Something an author asked for. */
@@ -237,14 +237,14 @@ export class ProjectAuthority {
    * Apply an effect read back from the log, without asking anything of it but one thing. One that
    * no longer applies is skipped and answered false; the seq moves either way.
    *
-   * The one thing is what {@link reservedNameIn} asks of an intent as it arrives. The log may hold
+   * The one thing is what {@link unfitForKernel} asks of an intent as it arrives. The log may hold
    * an effect written by a build that did not ask, and applying that again would do to this process
    * at every start what it did the first time; so it is skipped like an effect that no longer
    * applies, before the kernel sees any of it.
    */
   replay(effect: RecordedProjectEffect): boolean {
     this.#seq = Math.max(this.#seq, effect.seq);
-    if (reservedNameIn(effect.document, effect.op, effect.derived) !== undefined) {
+    if (unfitForKernel(effect.document, effect.op, effect.derived) !== undefined) {
       return false;
     }
     this.#note(effect.document, effect.op, effect.seq, effect.touched);
@@ -266,7 +266,7 @@ export class ProjectAuthority {
     this.#seq = Math.max(this.#seq, seq);
     // The kernel is asked which records an operation writes, so one it must not be handed (see
     // {@link replay}) is remembered by the files it touched alone.
-    if (reservedNameIn(document, op) !== undefined) {
+    if (unfitForKernel(document, op) !== undefined) {
       for (const path of touched) this.#written.set(fileClaimKey(path), seq);
       return;
     }
@@ -342,9 +342,9 @@ export class ProjectAuthority {
 
     // Asked here as well as where an intent arrives (src/team/methods/doc.ts), because this is
     // the last thing between any caller and the kernel, and the check costs one walk of the edit.
-    const reserved = reservedNameIn(intent.document, intent.op, intent.derived);
-    if (reserved !== undefined) {
-      return refuse("rejected", { detail: `an edit may not name ${reserved}` });
+    const unfit = unfitForKernel(intent.document, intent.op, intent.derived);
+    if (unfit !== undefined) {
+      return refuse("rejected", { detail: unfit });
     }
 
     const keys = claimKeys(intent.document, intent.op);
