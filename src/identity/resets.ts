@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { PasswordHasher } from "./passwords.js";
-import { MINIMUM_PASSWORD_LENGTH, findUserById, type UserRecord } from "./users.js";
+import { MINIMUM_PASSWORD_LENGTH, dropStandingCredentials, findUserById, type UserRecord } from "./users.js";
 
 export const RESET_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -58,8 +58,10 @@ export type ResetOutcome =
 /**
  * Spend a link on a new password.
  *
- * Every token the account holds is revoked as well, by moving its epoch on: a
- * reset is often because somebody else had the old password.
+ * Every token the account holds is revoked as well, by moving its epoch on,
+ * and its personal API tokens and unredeemed Studio approvals are deleted: a
+ * reset is often because somebody else had the old password, and whatever they
+ * made or approved with it must not outlast it.
  */
 export async function usePasswordReset(
   database: DatabaseSync,
@@ -88,5 +90,7 @@ export async function usePasswordReset(
     .prepare("UPDATE users SET password_hash = ?, token_epoch = token_epoch + 1, tokens_invalidated_at = ? WHERE id = ?")
     .run(hash, now, user.id);
   database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(user.id);
+  // And what the epoch does not reach, for the same reason it is moved.
+  dropStandingCredentials(database, user.id);
   return { kind: "done", user };
 }

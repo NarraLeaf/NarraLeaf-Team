@@ -13,7 +13,9 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
 import { mintToken } from "../src/identity/tokens.js";
+import { beginTotp, confirmTotp, totpCode } from "../src/identity/totp.js";
 import { createUser, requireUser } from "../src/identity/users.js";
 import { removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import type { RevisionTree } from "../src/projects/read.js";
@@ -127,7 +129,7 @@ async function serve(options: { authorities?: boolean } = {}) {
       call.on("error", reject);
       call.end();
     });
-  return { project, get, tokenFor };
+  return { database, project, get, tokenFor };
 }
 
 describe("the plain HTTP ping", () => {
@@ -173,6 +175,32 @@ describe("a team project's files as they are now", () => {
     const tree = await team.get(`/api/team/v1/projects/${team.project.id}/tree/current`, team.tokenFor("vic"));
     expect(tree.status).toBe(200);
     expect((JSON.parse(tree.body) as { revision: string }).revision).toBe(REVISION);
+  });
+});
+
+describe("an account that has to add a second step", () => {
+  it("reads no file by its password alone, and reads again once the step is added", async () => {
+    const { database, project, get, tokenFor } = await serve({ authorities: true });
+    const paths = [
+      `/api/team/v1/projects/${project.id}/tree/head`,
+      `/api/team/v1/projects/${project.id}/tree/current`,
+      `/api/team/v1/projects/${project.id}/raw/head/project.json`,
+      `/api/team/v1/projects/${project.id}/raw/current/editor/story/index.json`,
+    ];
+    for (const path of paths) expect((await get(path, tokenFor("vic"))).status).toBe(200);
+
+    setPolicy(database, REQUIRE_TWO_FACTOR, "on");
+    for (const path of paths) {
+      const refused = await get(path, tokenFor("vic"));
+      expect(refused.status).toBe(403);
+      expect((JSON.parse(refused.body) as { error: string }).error).toMatch(/two-step sign-in is required/);
+    }
+    // Nobody at all is still nobody, not somebody who should enrol.
+    expect((await get(paths[0]!)).status).toBe(401);
+
+    const vic = requireUser(database, "vic");
+    confirmTotp(database, vic.id, totpCode(beginTotp(database, vic.id)));
+    for (const path of paths) expect((await get(path, tokenFor("vic"))).status).toBe(200);
   });
 });
 

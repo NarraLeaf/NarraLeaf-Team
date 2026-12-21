@@ -6,14 +6,17 @@
  * authority, and nothing is written to the repository except by a snapshot.
  */
 import { commitSnapshot, ensureWorkingCopy, readWorkingBytes, workingCopyHistory, type SnapshotResult, type WorkingCopyOptions } from "../projects/workingCopy.js";
-import { listCheckedOutFiles, loadProjectFiles, type LoadedProject } from "./projectFiles.js";
+import { digestCheckedOutFile, listHeldFiles, loadProjectFiles, type LoadedProject } from "./projectFiles.js";
 import { ProjectAuthority } from "./projectAuthority.js";
 
 /** The project's documents at the latest revision of its repository, read as bytes so a picture stays one. */
-export async function openProjectFiles(options: WorkingCopyOptions): Promise<LoadedProject> {
+export async function openProjectFiles(options: WorkingCopyOptions, log?: (line: string) => void): Promise<LoadedProject> {
   const copy = await ensureWorkingCopy(options);
   const history = await workingCopyHistory(copy, options);
-  const loaded = await loadProjectFiles(await listCheckedOutFiles(copy.path), (path) => readWorkingBytes(copy, path));
+  const loaded = await loadProjectFiles(await listHeldFiles(copy.path), (path) => readWorkingBytes(copy, path), {
+    digest: (path) => digestCheckedOutFile(copy.path, path),
+    ...(log === undefined ? {} : { log }),
+  });
   return { ...loaded, history, ...(history[0] === undefined ? {} : { revision: history[0] }) };
 }
 

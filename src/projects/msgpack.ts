@@ -13,12 +13,35 @@
  * a complete value are all errors: a project file that was half written is far
  * likelier than one that legitimately ends early, and reporting the first half
  * of it as the whole would be worse than saying it cannot be read.
+ *
+ * Nor does it decode for as long as there are bytes. The length of a file is
+ * not a bound on what reading it costs: an empty map is one byte on disk and,
+ * measured, about 190 bytes of heap once it is an object, so four mebibytes of
+ * them were 4.19 million objects, 770 MiB and more than half a second of a
+ * process that answers everybody from one thread. Every caller therefore says
+ * how many values the file it is reading could honestly hold, and a file that
+ * holds more is refused with a {@link MsgpackBudgetError} at the value that
+ * went past it. There is no default: a number chosen here would be a guess
+ * about files this module knows nothing of.
  */
 
 export class MsgpackError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "MsgpackError";
+  }
+}
+
+/**
+ * A file that holds more values than its reader was told it could.
+ *
+ * Its own class so that a caller can tell "too much" from "damaged": the two
+ * want different sentences, and only one of them is fixed by exporting again.
+ */
+export class MsgpackBudgetError extends MsgpackError {
+  constructor(budget: number) {
+    super(`the file holds more than ${budget.toLocaleString("en-US")} values, which is more than is read from it`);
+    this.name = "MsgpackBudgetError";
   }
 }
 
@@ -33,11 +56,47 @@ const MAX_DEPTH = 64;
 
 class Reader {
   private offset = 0;
+  private remaining: number;
 
-  constructor(private readonly bytes: Buffer) {}
+  constructor(
+    private readonly bytes: Buffer,
+    private readonly budget: number,
+  ) {
+    this.remaining = budget;
+  }
 
   get consumed(): number {
     return this.offset;
+  }
+
+  /**
+   * Count one value against the budget, before it is read.
+   *
+   * Every value, whatever it is: a name in a map, a number, and a container as
+   * well as each thing inside it. Scalars are counted because a caller's budget
+   * is a statement about the file ("an entry is a map of two names and two
+   * values"), and a count that left some kinds out would need a second number
+   * for the kinds it left out.
+   */
+  spend(): void {
+    if (this.remaining < 1) {
+      throw new MsgpackBudgetError(this.budget);
+    }
+    this.remaining -= 1;
+  }
+
+  /**
+   * Refuse a container whose header already declares more than is left.
+   *
+   * Each of the `count` values it announces will be counted as it is read, so
+   * this changes nothing about what is accepted. What it changes is when the
+   * refusal comes: on the header, rather than after an object has been made for
+   * every value up to the one that went past the budget.
+   */
+  expect(count: number): void {
+    if (count > this.remaining) {
+      throw new MsgpackBudgetError(this.budget);
+    }
   }
 
   private need(count: number): number {
@@ -112,6 +171,7 @@ function readValue(reader: Reader, depth: number): unknown {
   if (depth > MAX_DEPTH) {
     throw new MsgpackError(`the file nests more than ${MAX_DEPTH} levels deep`);
   }
+  reader.spend();
   const type = reader.u8();
 
   // positive fixint
@@ -181,6 +241,7 @@ function readValue(reader: Reader, depth: number): unknown {
 }
 
 function readArray(reader: Reader, length: number, depth: number): unknown[] {
+  reader.expect(length);
   const values: unknown[] = [];
   for (let index = 0; index < length; index += 1) {
     values.push(readValue(reader, depth + 1));
@@ -201,6 +262,9 @@ function readMap(reader: Reader, length: number, depth: number): Record<string, 
   // mentioned them. An object with no prototype has neither problem. A name is
   // there only if the file held it, and answers only with what the file put
   // under it.
+  //
+  // Two values an entry, a name and what is under it.
+  reader.expect(length * 2);
   const value = Object.create(null) as Record<string, unknown>;
   for (let index = 0; index < length; index += 1) {
     const key = readValue(reader, depth + 1);
@@ -214,16 +278,20 @@ function readMap(reader: Reader, length: number, depth: number): Record<string, 
 }
 
 /**
- * Read one MessagePack value from `bytes`.
+ * Read one MessagePack value from `bytes`, of at most `budget` values.
  *
  * Trailing bytes are an error rather than something to ignore: a project file
  * is one value, and anything after it means the file is not what it claims.
+ *
+ * `budget` counts every value in the file, the outermost one included, and is
+ * the caller's to choose from what the file it is reading honestly holds. See
+ * the note at the top of this module for why there is no default.
  */
-export function decodeMsgpack(bytes: Buffer): unknown {
+export function decodeMsgpack(bytes: Buffer, budget: number): unknown {
   if (bytes.length === 0) {
     throw new MsgpackError("the file is empty");
   }
-  const reader = new Reader(bytes);
+  const reader = new Reader(bytes, budget);
   const value = readValue(reader, 0);
   if (reader.consumed !== bytes.length) {
     throw new MsgpackError(

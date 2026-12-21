@@ -30,6 +30,7 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import { PROJECT_DELETE_KEY, writeSetting } from "../src/identity/settings.js";
 import { mintToken } from "../src/identity/tokens.js";
 import {
   createUser,
@@ -86,7 +87,7 @@ interface Harness {
    * it to a session.
    */
   readonly forgotten: string[];
-  user(username: string): Promise<UserRecord>;
+  user(username: string, groups?: readonly string[]): Promise<UserRecord>;
   /** A token for `user`, as an `authorization` header value. */
   bearer(user: UserRecord, options?: { readonly now?: Date }): string;
   check(authorization: string | undefined, resourceIds: readonly string[]): Promise<string[]>;
@@ -145,8 +146,12 @@ async function harness(): Promise<Harness> {
     log,
     refusals,
     forgotten,
-    async user(username: string): Promise<UserRecord> {
-      await createUser(database, hasher, { username, password: "a password nobody guesses" });
+    async user(username: string, groups?: readonly string[]): Promise<UserRecord> {
+      await createUser(database, hasher, {
+        username,
+        password: "a password nobody guesses",
+        ...(groups === undefined ? {} : { groups: [...groups] }),
+      });
       return requireUser(database, username);
     },
     bearer(user: UserRecord, options = {}): string {
@@ -667,9 +672,64 @@ describe("the resource lifecycle calls", () => {
     await remove(undefined);
     expect(findProject(team.database, project.id)).toBeDefined();
 
-    // And bob did not make it, which is no longer a reason to keep it.
+    // Bob can open the project and cannot delete it over the protocol, so a
+    // call in his name does not take it off the list either: this method is
+    // served to anybody who can reach the port, not only to loreserver.
     await remove(team.bearer(bob));
+    expect(findProject(team.database, project.id)).toBeDefined();
+    expect(team.log.at(-1)).toContain("kept");
+
+    // Ada owns it.
+    await remove(team.bearer(ada));
     expect(findProject(team.database, project.id)).toBeUndefined();
+  });
+
+  it("forgets a project for an admin, and for nobody else once deleting is the admins' to do", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const root = await team.user("root", ["admin"]);
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    const remove = async (authorization: string): Promise<void> => {
+      await unaryCall({
+        url: team.server.url,
+        path: METHOD_DELETE_RESOURCE,
+        message: encodeDeleteResourceRequest({ resourceId: resourceIdOf(project.id) }),
+        authorization,
+        timeoutMs: 5000,
+      });
+    };
+    writeSetting(team.database, PROJECT_DELETE_KEY, "admins");
+
+    await remove(team.bearer(ada));
+    expect(findProject(team.database, project.id)).toBeDefined();
+
+    await remove(team.bearer(root));
+    expect(findProject(team.database, project.id)).toBeUndefined();
+  });
+
+  it("records a repository this server did not make only for an admin", async () => {
+    // The door a project taken off the list could be walked back in through: the id of its
+    // repository, a name, and any account's own token made that account its owner.
+    const team = await harness();
+    const bob = await team.user("bob");
+    const root = await team.user("root", ["admin"]);
+    const repositoryId = newProjectId();
+    const tell = async (authorization: string): Promise<void> => {
+      await unaryCall({
+        url: team.server.url,
+        path: METHOD_CREATE_RESOURCE,
+        message: encodeCreateResourceRequest({ resourceId: resourceIdOf(repositoryId), resourceName: "harbour" }),
+        authorization,
+        timeoutMs: 5000,
+      });
+    };
+
+    await tell(team.bearer(bob));
+    expect(findProject(team.database, repositoryId)).toBeUndefined();
+    expect(team.log.at(-1)).toContain("not recorded");
+
+    await tell(team.bearer(root));
+    expect(findProject(team.database, repositoryId)).toMatchObject({ name: "harbour", createdBy: root.id });
   });
 
   it("says a project has gone once it has, and says nothing about one it kept", async () => {

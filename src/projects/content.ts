@@ -84,6 +84,26 @@ export const PROJECT_FILE_SCHEMA = 1;
  */
 export const MAX_PROJECT_FILE_BYTES = 4 * 1024 * 1024;
 
+/**
+ * How many MessagePack values a project file is decoded to.
+ *
+ * The ceiling above is on the fetch and says nothing about the decode: a map
+ * with nothing in it is one byte of a file and about 190 bytes of this
+ * process, so four mebibytes that this server was right to fetch were
+ * 4.19 million objects, 770 MiB of garbage and more than half a second of
+ * answering nobody, on every pass, for as long as the file stayed committed.
+ *
+ * A hundred thousand, and like the ceiling it comes from what a project file
+ * is. The one Studio wrote for these tests holds 105 values in its 628 bytes,
+ * six bytes to a value: a name and what it names are two, and the map holding
+ * them is a third. At that density a hundred thousand values is a project file
+ * of six hundred kilobytes, a thousand times that one and far past a file with
+ * every group of settings filled in, and none of it grows with what the
+ * project contains. So no honest file meets it, and a file written to spend
+ * all of it costs about 19 MiB and some fifteen milliseconds.
+ */
+export const PROJECT_FILE_VALUE_BUDGET = 100_000;
+
 /** The newer spelling of a project file, whose name is the project's own. */
 const PROJECT_FILE_EXTENSION = ".nlproj";
 
@@ -224,7 +244,7 @@ async function readConfig(
 ): Promise<Record<string, unknown>> {
   const bytes = await source.read(file);
   const value = file.path.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
-    ? decodeMsgpack(bytes)
+    ? decodeMsgpack(bytes, PROJECT_FILE_VALUE_BUDGET)
     : (JSON.parse(bytes.toString("utf-8")) as unknown);
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError("it holds something other than a set of settings");

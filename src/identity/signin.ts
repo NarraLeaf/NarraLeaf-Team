@@ -36,6 +36,7 @@
  *   - {@link holdRefusedSignIn}, the flat pause every refusal is held for,
  *     which is about the rate one connection can guess at rather than the cost.
  */
+import { parseIp } from "./policy.js";
 import { normaliseUsername } from "./users.js";
 
 /**
@@ -114,6 +115,41 @@ function backoffFor(refusals: number): number {
 }
 
 /**
+ * The place an address is counted as.
+ *
+ * An IPv4 address is one place. An IPv6 address is not: the smallest network
+ * anybody is handed is a /64, and whoever holds one can knock from any of its
+ * addresses, so counting each as its own place gave one machine as many fresh
+ * allowances as it cared to take. An IPv6 caller is counted as its /64. That
+ * is one household or one office sharing a budget for one name, which is what
+ * an IPv4 address behind a router already is.
+ *
+ * An IPv4 caller on a listener that takes both families arrives as an IPv6
+ * address with the IPv4 one inside it (`::ffff:198.51.100.7`). It is counted
+ * as the IPv4 address it is. Left as IPv6 it would fall in a /64 that holds
+ * every such address, and the whole IPv4 internet would share one budget.
+ *
+ * Anything that is not an address is a place by its own name: a socket that
+ * had gone before it could be asked, or the fixed word a signed-in session is
+ * filed under.
+ */
+function placeOf(address: string): string {
+  const ip = parseIp(address);
+  if (ip === undefined) {
+    return address;
+  }
+  if (ip.family === 4) {
+    return ip.bytes.join(".");
+  }
+  const { bytes } = ip;
+  const mapped = bytes[10] === 0xff && bytes[11] === 0xff && bytes.subarray(0, 10).every((byte) => byte === 0);
+  if (mapped) {
+    return bytes.subarray(12).join(".");
+  }
+  return `${Buffer.from(bytes.subarray(0, 8)).toString("hex")}/64`;
+}
+
+/**
  * How often a name may be tried from one place.
  *
  * Keyed on the pair rather than on either half. On the address alone, one
@@ -136,10 +172,12 @@ export class SignInLimiter {
    * written with its length in front of it because it is whatever was posted
    * rather than a name this server has: a separator on its own could be typed
    * into it, and two different pairs would then share one budget.
+   *
+   * The address is folded to the place it is counted as; see {@link placeOf}.
    */
   static #key(username: string, address: string): string {
     const name = normaliseUsername(username);
-    return `${name.length}:${name}:${address}`;
+    return `${name.length}:${name}:${placeOf(address)}`;
   }
 
   /**

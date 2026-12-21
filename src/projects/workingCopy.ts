@@ -24,10 +24,11 @@
  * within one process, so two snapshots of one project must never overlap; the
  * caller serialises them (see {@link commitSnapshot}).
  */
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
+import { forLog } from "../identity/audit.js";
 import type { LoreGlobals } from "../lore/call.js";
 import {
   cloneRepository,
@@ -41,6 +42,7 @@ import {
   syncRevision,
 } from "../lore/verbs.js";
 import { authorityWorkingCopyPath, repositoryUrl, type CheckoutOptions } from "./cache.js";
+import { reachesRepositoryState } from "../authority/filePath.js";
 import { listCheckedOutFiles } from "../authority/projectFiles.js";
 import { isProjectDocumentPath, isWholeFilePath, parseProjectFile, serializeProjectFile } from "../../studio-kernel/vendor/kernel.js";
 
@@ -240,6 +242,7 @@ async function snapshotOnce(
   const globals = globalsFor(copy.path, options);
   try {
     const changed: string[] = [];
+    const real: RealDirectories = new Set();
     let writing = false;
     const beforeWriting = async (): Promise<void> => {
       if (!writing) {
@@ -249,12 +252,14 @@ async function snapshotOnce(
     };
     for (const [relativePath, content] of files) {
       const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+      // Asked before the comparison below and not only before the write: seeing whether there is
+      // anything to write is a read, and what a link points at is not this project's to read.
+      const absolute = writable(copy.path, relativePath, real);
       const present = await readWorkingBytes(copy, relativePath);
       if (present !== undefined && (present.equals(bytes) || saysTheSame(relativePath, present, bytes))) {
         continue;
       }
       await beforeWriting();
-      const absolute = inside(copy.path, relativePath);
       await mkdir(dirname(absolute), { recursive: true });
       await writeFile(absolute, bytes);
       changed.push(relativePath);
@@ -263,7 +268,13 @@ async function snapshotOnce(
     // addressed by its digest, so one already on disk is the same file and is left alone; any other
     // file (`replace`) is written over whatever was there.
     for (const blob of blobs) {
-      const absolute = inside(copy.path, blob.path);
+      // Bytes a client sent, at a path that began as a client's: never into what the repository
+      // keeps for itself beside the project. Whoever built the list has asked already; this is
+      // the write, so it is asked here again.
+      if (reachesRepositoryState(blob.path)) {
+        throw new Error("not a path a file's bytes are written at: it is the repository's own");
+      }
+      const absolute = writable(copy.path, blob.path, real);
       if (blob.replace === true ? (await readWorkingBytes(copy, blob.path))?.equals(blob.bytes) === true : existsSync(absolute)) {
         continue;
       }
@@ -275,7 +286,7 @@ async function snapshotOnce(
     // A document the authority no longer holds - a deleted story - goes from the working copy too.
     for (const relativePath of options.removeMissing === true ? await documentsNotIn(copy, files, keep, blobs) : []) {
       await beforeWriting();
-      await rm(inside(copy.path, relativePath), { force: true });
+      await rm(writable(copy.path, relativePath, real), { force: true });
       changed.push(relativePath);
     }
     if (changed.length === 0) {
@@ -351,7 +362,8 @@ async function seedOnce(
       throw new RepositoryNotEmptyError();
     }
     await rm(readyMarker(copy.path), { force: true });
-    const changed = await write((relativePath) => inside(copy.path, relativePath));
+    const real: RealDirectories = new Set();
+    const changed = await write((relativePath) => writable(copy.path, relativePath, real));
     if (changed.length === 0) {
       await writeFile(readyMarker(copy.path), READY, "utf8");
       return { changed: [] };
@@ -419,11 +431,90 @@ export async function discardWorkingCopy(root: string, projectId: string): Promi
  * The paths come from Studio's kernel, but a path that climbed out of the
  * working copy would be a write anywhere on the server's disk, so it is
  * checked here rather than trusted.
+ *
+ * ⚠ This is a check of the text and of nothing else. It is enough for a path
+ * that is only named (to stage it) and not enough for one that is about to be
+ * written, read or removed: see {@link writable}.
  */
 function inside(root: string, relativePath: string): string {
   const absolute = join(root, relativePath);
   if (relativePath.startsWith("/") || relativePath.includes("\0") || !absolute.startsWith(root + sep)) {
     throw new Error(`not a path inside the project: ${relativePath}`);
+  }
+  return absolute;
+}
+
+/**
+ * The directories of one working copy already found to be real, during one
+ * snapshot or one first version.
+ *
+ * Only for the length of that one turn, in which nothing but this module
+ * writes to the working copy and what it makes is directories and files. It is
+ * what keeps a project of a hundred thousand assets from asking about `assets`
+ * a hundred thousand times.
+ */
+type RealDirectories = Set<string>;
+
+/**
+ * A project-relative path this server is about to write, as a place inside the
+ * working copy; or an error, when getting there would follow a link.
+ *
+ * {@link inside} reads the path as text. The operating system does not: it
+ * follows whatever is on the disk, and a working copy is a checkout of a
+ * repository its editors push to. If the version-control library checks a link
+ * entry out as a real link, a link committed at `editor` makes
+ * `editor/story/index.json` a file somewhere else, and `mkdir` and `writeFile`
+ * go there without a word, as this server's user. Whether the library does that
+ * is not something this server can be sure of from one version to the next, so
+ * it is not relied on either way.
+ *
+ * Every name on the way that already exists is looked at with `lstat`, which
+ * answers about the entry itself and not about what it points to, and a link
+ * anywhere among them is a refusal that names it: the directories, and the file
+ * as well, since writing to a link is writing to what it points at. A junction
+ * on Windows is reported as a link by the same call. A name that does not exist
+ * yet ends the walk, because nothing below it exists either and what is made
+ * there will be made by this module.
+ *
+ * Refused rather than repaired. Taking the link away and writing a real file in
+ * its place would work, and would also commit over something an editor
+ * committed on purpose; the error says where the link is, and removing it is a
+ * change to the project that belongs in the project's history.
+ *
+ * ⚠ Synchronous on purpose. A first version's writer is handed a plain function
+ * from a path to a place ({@link seedWorkingCopy}), so this has to be answerable
+ * without waiting. What it costs is an `lstat` or two between the awaits of
+ * writing a file, with every directory asked about once a turn.
+ */
+function writable(root: string, relativePath: string, real: RealDirectories): string {
+  const absolute = inside(root, relativePath);
+  const names = relative(root, absolute).split(sep);
+  let current = root;
+  for (const [index, name] of names.entries()) {
+    current = join(current, name);
+    if (real.has(current)) {
+      continue;
+    }
+    let found;
+    try {
+      found = lstatSync(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        // Nothing here, so nothing below it. `ENOTDIR` is a file where a directory was wanted,
+        // which is the write's own error to report.
+        return absolute;
+      }
+      throw error;
+    }
+    if (found.isSymbolicLink()) {
+      throw new Error(
+        `not written: ${forLog(names.slice(0, index + 1).join("/"))} in this project is a symbolic link, and nothing is written through one (${forLog(relativePath)})`,
+      );
+    }
+    if (found.isDirectory()) {
+      real.add(current);
+    }
   }
   return absolute;
 }

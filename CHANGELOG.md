@@ -1,5 +1,81 @@
 # Changelog
 
+## [1.1.4]
+
+A security review of everything since 0.1.0. What an operator or a member will
+notice is under Changes; `docs/security.md` has the rules and the reasons.
+
+**Back up before upgrading, with the server stopped.** The database moves to a
+new schema on the first start, and 1.1.3 does not open it afterwards: a backup
+is the only way back.
+
+### _Changes_
+
+- **A directory password is sent encrypted or not at all.** An `ldap://`
+  address is upgraded with StartTLS and its certificate checked before the
+  password is sent. A directory that offers neither is refused until
+  `sso.ldap_plaintext` is turned on.
+- **Single sign-on finds an account by its subject or a verified email, and by
+  nothing else.** A locked account is refused there as it is at the password
+  door, and an account made by single sign-on or the directory starts in no
+  project.
+- **A sign-in ends when it says it does.** A token exchanged for version
+  control no longer outlives the one presented, a repository token is not
+  accepted as a sign-in, and a refresh token works once. Studio renews a
+  browser sign-in by itself; one made with a password asks again after
+  `token.sign_in_lifetime_seconds`.
+- **Two-step sign-in and `security.allowed_networks` hold everywhere a token
+  is used**: approving a Studio sign-in or a device, both version-control
+  exchanges, Studio's settings and the file routes.
+- **Revoking an account's tokens, resetting its password or disabling it
+  deletes its API tokens.** Leaving a project, being disabled or being deleted
+  ends the share links, webhooks, asset locks and assignments the account had
+  there.
+- **Only an account that may delete a project takes it off the list through the
+  version-control server**, and only an operator brings back a repository the
+  store already holds or records one this server did not make.
+- **A server closed to collaboration serves an ordinary account its own account
+  and nothing else.** An API token that names its projects reaches only those.
+- **Viewers no longer write overlay records**, a comment is edited only while
+  its author may still write, and a live session's code is answered only to
+  members of its project. `projects.discover` leaves out the projects the
+  caller is in, and asking for access is paced.
+- **A project has at most 20 webhooks and there are at most 50 for every
+  project.** A webhook, a personal hook and a browser push are sent to the
+  address that was checked; one inside is refused unless
+  `webhooks.allow_private` is on.
+- **The listener holds a connection to limits**: 2,048 connections, 100
+  streams on one, ten seconds for the first byte, 256 KiB for a gRPC request.
+  Four project packages arrive at once, two from one account.
+- **A project document past 64 MiB is not read by the server.** It stays in the
+  project as it is.
+
+### _Fixes_
+
+- **One request could end the server.** A request target that could not be
+  parsed (`GET //[`), sent by anybody who could reach the port, threw outside
+  every handler. It is answered 400, and a fault in one request, upgrade or
+  call now ends that one.
+- **An edit could write a file anywhere in the server's copy of a project**,
+  the repository's own folder included, by naming a path in its transfer. The
+  bytes go to the path the edit addressed, and never through a symbolic link.
+- **An address inside could be reached through a webhook** by writing it as an
+  IPv6 address that carries it, or by a name that answered differently the
+  second time it was asked.
+- **An edit that named the prototype, or one id thousands of times, reached the
+  kernel.** Both are refused.
+- **A message that arrived in many pieces cost the square of its length to
+  read**, a mail relay's answer and a directory's had no ceiling, and a file
+  sent as an answer stayed open when the answer was cut short.
+- **A browser's push subscription could be taken over** by another account
+  that knew its address.
+- **A project's export handed its owner what members kept to themselves**:
+  private to-dos and activity, what each member had been told and was watching,
+  and the full address of every webhook. Each table now has a rule for what is
+  exported, and a table with no rule is left out.
+- **CI workflows name actions by commit and hold only the permissions they
+  use.**
+
 ## [1.1.3]
 
 **Back up before upgrading, with the server stopped.** The database moves to a

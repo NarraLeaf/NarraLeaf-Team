@@ -4,6 +4,8 @@ import {
   derivingAKey,
   MalformedPasswordHashError,
   OWASP_SCRYPT_PARAMETERS,
+  PASSWORD_CHECKS_WAITING,
+  PasswordChecksBusyError,
   ScryptPasswordHasher,
   type ScryptParameters,
 } from "../src/identity/passwords.js";
@@ -185,5 +187,41 @@ describe("how many key derivations run at once", () => {
     release[1]?.();
     await Promise.all(held);
     await expect(hashing).resolves.toMatch(/^scrypt\$/);
+  });
+
+  it("turns a password check away once enough are already waiting, and never a hash", async () => {
+    const hasher = new ScryptPasswordHasher(CHEAP);
+    const stored = await hasher.hash("a-strong-passphrase");
+    const release: Array<() => void> = [];
+    const held = [1, 2].map(() =>
+      derivingAKey(() => new Promise<void>((resolve) => release.push(resolve))),
+    );
+    await settle();
+
+    // Checks are what somebody who has presented nothing can ask for, as many
+    // as they like, and each one waited its turn however long the line was:
+    // a flood made an honest sign-in wait behind all of it. So the line has an
+    // end, and past it the answer is immediate.
+    const queued = Array.from({ length: PASSWORD_CHECKS_WAITING }, () => hasher.verify("a-strong-passphrase", stored));
+    await settle();
+    await expect(hasher.verify("a-strong-passphrase", stored)).rejects.toBeInstanceOf(PasswordChecksBusyError);
+
+    // A hash is asked for by somebody already let in: an operator making an
+    // account, a person with a reset link. It waits as it always did.
+    let hashed = false;
+    const hashing = hasher.hash("another-passphrase").then(() => {
+      hashed = true;
+    });
+    await settle();
+    expect(hashed).toBe(false);
+
+    release[0]?.();
+    release[1]?.();
+    await Promise.all(held);
+    // Everybody who was in the line is answered, and the line is open again.
+    expect(await Promise.all(queued)).toEqual(queued.map(() => true));
+    await hashing;
+    expect(hashed).toBe(true);
+    await expect(hasher.verify("a-strong-passphrase", stored)).resolves.toBe(true);
   });
 });

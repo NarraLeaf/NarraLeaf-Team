@@ -19,9 +19,11 @@ import { findUserById, type UserRecord } from "../identity/users.js";
 import { findProjectById } from "../projects/registry.js";
 import { readPolicy, PUBLIC_URL } from "../identity/policy.js";
 import type { TeamNotificationKind } from "../team/protocol.js";
+import { logBackground } from "./background.js";
+import { stillVisible } from "./notifications.js";
 import { categoriesOn, digestSettings, hookFormatOf, kindsOf } from "./prefs.js";
 import { plainAddress, sendMail, smtpSettings } from "./smtp.js";
-import { webhookAddressRefusal, webhookFetch, WEBHOOK_TIMEOUT_MS } from "./webhooks.js";
+import { chatMessage, postToWebhook } from "./webhooks.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A tick an hour, so a digest a few minutes early is still the one that is due. */
@@ -64,11 +66,13 @@ export function digestLines(database: DatabaseSync, accountId: string, since: nu
   const kinds = categoriesOn(database, accountId, "email").flatMap(kindsOf);
   if (kinds.length === 0) return { lines: [], total: 0 };
   const marks = kinds.map(() => "?").join(", ");
-  const where = `account_id = ? AND read_at IS NULL AND at > ? AND kind IN (${marks})`;
-  const total = integerColumn(database.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE ${where}`).get(accountId, since, ...kinds) as Row, "n");
+  // Only what the account may still read: a digest is mailed out of this server, to be kept.
+  const visible = stillVisible(database, accountId);
+  const where = `account_id = ? AND read_at IS NULL AND at > ? AND kind IN (${marks}) AND ${visible.clause}`;
+  const total = integerColumn(database.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE ${where}`).get(accountId, since, ...kinds, visible.value) as Row, "n");
   const rows = database
     .prepare(`SELECT kind, project_id, actor_id, summary, at FROM notifications WHERE ${where} ORDER BY at LIMIT ?`)
-    .all(accountId, since, ...kinds, DIGEST_LINES) as Row[];
+    .all(accountId, since, ...kinds, visible.value, DIGEST_LINES) as Row[];
   const lines = rows.map((row) => {
     const projectId = row["project_id"];
     const actorId = row["actor_id"];
@@ -110,35 +114,30 @@ export function composeDigest(database: DatabaseSync, user: UserRecord, since: n
   return { count: total, subject: `NarraLeaf Team：${total} 条未读通知`, text: body.join("\n") };
 }
 
-/** The body a personal hook is posted. */
+/**
+ * The body a personal hook is posted. The lines of a digest are other people's words, so they go
+ * as text and not as the service's markup: see `chatMessage`.
+ */
 function hookBody(url: string, text: string): string {
-  switch (hookFormatOf(url)) {
-    case "feishu":
-      return JSON.stringify({ msg_type: "text", content: { text } });
-    case "discord":
-      return JSON.stringify({ content: text.slice(0, 1900) });
-    case "slack":
-      return JSON.stringify({ text });
-  }
+  const format = hookFormatOf(url);
+  return JSON.stringify(chatMessage(format, format === "discord" ? text.slice(0, 1900) : text));
 }
 
 /** Post text to a personal hook. Answers the status, 0 for none; a refused address is 0 too. */
 export async function postToHook(database: DatabaseSync, url: string, text: string): Promise<{ status: number; error?: string }> {
-  const refusal = await webhookAddressRefusal(database, url);
-  if (refusal !== undefined) return { status: 0, error: refusal };
-  try {
-    const answer = await webhookFetch()(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "NarraLeaf-Team" },
-      body: hookBody(url, text),
-      redirect: "manual",
-      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
-    });
-    return { status: answer.status };
-  } catch (error) {
-    return { status: 0, error: error instanceof Error ? error.message : String(error) };
-  }
+  // Checked and posted as every webhook is. What a failed connection said used to come back
+  // word for word, and for an address somebody typed that is a description of whatever is
+  // listening there; it is one of two sentences now.
+  const outcome = await postToWebhook(database, url, {
+    headers: { "content-type": "application/json", "user-agent": "NarraLeaf-Team" },
+    body: hookBody(url, text),
+  });
+  const error = outcome.refusal ?? outcome.error;
+  return { status: outcome.status, ...(error === undefined ? {} : { error }) };
 }
+
+/** Said to the account when its digest could not be mailed; the reason is in the server's log. */
+const NOT_MAILED = "the digest could not be mailed; an operator of this server can see why in its log";
 
 export interface DigestOutcome {
   readonly count: number;
@@ -170,7 +169,10 @@ export async function sendDigest(database: DatabaseSync, user: UserRecord, now =
       mailed = true;
     } catch (error) {
       mailed = false;
-      errors.push(error instanceof Error ? error.message : String(error));
+      // What a relay says when it fails is its address, its greeting and what it thinks of the
+      // credentials: the operator's to read, in the log, and not the caller's.
+      logBackground(`the digest for ${user.username} could not be mailed`, error);
+      errors.push(NOT_MAILED);
     }
   }
   let hookStatus: number | undefined;

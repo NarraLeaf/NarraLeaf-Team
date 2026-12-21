@@ -39,7 +39,6 @@ import {
   NoSuchLiveSessionError,
   TooManyLiveSessionsError,
   WrongLiveCodeError,
-  type TeamPresence,
 } from "../presence.js";
 import {
   ANCHOR_FIELD_LIMIT,
@@ -48,6 +47,7 @@ import {
   TEAM_METHODS,
   type TeamLiveJoinRule,
   type TeamLiveMessage,
+  type TeamLiveSession,
 } from "../protocol.js";
 
 const ID_LIMIT = 128;
@@ -61,47 +61,72 @@ function project(context: MethodContext, params: Record<string, unknown>): strin
   return id;
 }
 
+/** What a room that is not there answers, and so what one the caller may not know about answers. */
+function noSuchRoom(): MethodError {
+  return new MethodError("not-found", "there is no live session of that id on this server");
+}
+
 /**
  * Refuse a viewer: what is said in a room is edits to the project's documents,
  * which the other members apply, and a viewer reads a project without changing
  * it. Watching a room — listing it, holding its topic — stays open to them.
+ *
+ * Somebody with no role at all is not a viewer, and is not told they are one:
+ * to them the project is not there, so neither is anything in it. {@link room}
+ * answers that first for every call that names a room; it is asked again here
+ * so that this function is safe to call on its own.
  */
 function refuseViewer(context: MethodContext, projectId: string): void {
-  if (projectRole(context.options.database, projectId, context.user) === "viewer") {
+  const role = projectRole(context.options.database, projectId, context.user);
+  if (role === undefined) {
+    throw noSuchRoom();
+  }
+  if (role === "viewer") {
     throw new MethodError("refused", "a viewer of this project may watch its live sessions and does not take part in them");
   }
 }
 
 /**
- * The room a call names, insisting it is open.
+ * The room a call names, insisting it is open and in a project the caller can see.
  *
  * Read before the caller's own instance is resolved, because **the room is what
  * says which project this call is about** - and the project is what an instance
  * is found by. A client naming a room it is not in still gets an honest "there
  * is no such room" rather than a complaint about announcing.
+ *
+ * A room in a project the caller has no role in is the same "no such room". A
+ * room's id travels further than its project does - somebody taken out of the
+ * project still remembers it - and any other answer about it, a refusal or a
+ * complaint about announcing, would say the room is there.
  */
-function room(presence: TeamPresence, id: string): { project: string } {
-  const session = presence.liveSession(id);
-  if (session === undefined) {
-    throw new MethodError("not-found", "there is no live session of that id on this server");
+function room(context: MethodContext, id: string): { project: string } {
+  const session = context.presence.liveSession(id);
+  if (session === undefined || !projectVisible(context, session.project)) {
+    throw noSuchRoom();
   }
   return session;
 }
 
 /**
- * The room one code belongs to, insisting there is one.
+ * The room one code belongs to, insisting there is one the caller may know of.
  *
  * ⚠ **The same answer a code that is simply wrong gets**, and that is deliberate:
  * "there is no room with those digits" and "there is a room and this is not its
  * code" are the same sentence to whoever typed them, and telling the two apart
  * would turn ten thousand guesses into a map of which rooms exist.
+ *
+ * For the same reason a room in a project the caller has no role in is a code
+ * nobody is using. The code is read aloud to somebody who is in the project
+ * and does not have it open; it was never a way into a project, and answered
+ * to any account it was a way to list every room on the server by counting to
+ * ten thousand.
  */
-function byCode(presence: TeamPresence, code: string): string {
-  const session = presence.liveByCode(code);
-  if (session === undefined) {
+function byCode(context: MethodContext, code: string): TeamLiveSession {
+  const session = context.presence.liveByCode(code);
+  if (session === undefined || !projectVisible(context, session.project)) {
     throw new MethodError("not-found", "there is no live session with that code on this server");
   }
-  return session.id;
+  return session;
 }
 
 /**
@@ -213,8 +238,8 @@ export function liveMethods(): TeamMethod[] {
         const code = optionalText(read, "code", ID_LIMIT);
         const id = code === undefined
           ? requiredText(read, "session", ID_LIMIT)
-          : byCode(context.presence, code);
-        const projectId = room(context.presence, id).project;
+          : byCode(context, code).id;
+        const projectId = room(context, id).project;
         refuseViewer(context, projectId);
         const instance = callingInstance(context, projectId);
         try {
@@ -234,7 +259,7 @@ export function liveMethods(): TeamMethod[] {
         if (rule === undefined) {
           throw new MethodError("bad-params", "live.rule needs a rule of open, code or request");
         }
-        const instance = callingInstance(context, room(context.presence, id).project);
+        const instance = callingInstance(context, room(context, id).project);
         let changed: boolean;
         try {
           changed = context.presence.setRule(instance.id, id, rule);
@@ -258,17 +283,16 @@ export function liveMethods(): TeamMethod[] {
       capability: "live",
       handle: (params: unknown, context: MethodContext) => {
         // ⚠ **No `callingInstance`, and that is the point of this method.** Somebody
-        // who was read four digits may not have the project - may never have had it -
-        // and every other live method resolves the caller by the project it is about.
-        // Without this they could not find out which project to go and get, so the
-        // one way in that does not need a list would need a list after all.
+        // who was read four digits may not have the project open - may never have
+        // opened it - and every other live method resolves the caller by the project
+        // it is about. Without this they could not find out which of their projects
+        // to go and open, so the one way in that does not need a list would need a
+        // list after all.
+        //
+        // What they do need is a role in that project: the room is answered whole,
+        // with its project, its document and who is in it. See `byCode`.
         const code = requiredText(paramsObject(params), "code", ID_LIMIT);
-        const session = context.presence.liveByCode(code);
-        if (session === undefined) {
-          // The same answer a code nobody is using gets - see `byCode`.
-          throw new MethodError("not-found", "there is no live session with that code on this server");
-        }
-        return { session };
+        return { session: byCode(context, code) };
       },
     },
     {
@@ -276,7 +300,7 @@ export function liveMethods(): TeamMethod[] {
       capability: "live",
       handle: (params: unknown, context: MethodContext) => {
         const id = requiredText(paramsObject(params), "session", ID_LIMIT);
-        const projectId = room(context.presence, id).project;
+        const projectId = room(context, id).project;
         refuseViewer(context, projectId);
         const instance = callingInstance(context, projectId);
         try {
@@ -298,7 +322,7 @@ export function liveMethods(): TeamMethod[] {
         if (typeof admit !== "boolean") {
           throw new MethodError("bad-params", "live.answerJoin needs admit to be true or false");
         }
-        const instance = callingInstance(context, room(context.presence, id).project);
+        const instance = callingInstance(context, room(context, id).project);
         let answered: boolean;
         try {
           answered = context.presence.answer(instance.id, id, asked, admit);
@@ -337,7 +361,7 @@ export function liveMethods(): TeamMethod[] {
       capability: "live",
       handle: (params: unknown, context: MethodContext) => {
         const id = requiredText(paramsObject(params), "session", ID_LIMIT);
-        const instance = callingInstance(context, room(context.presence, id).project);
+        const instance = callingInstance(context, room(context, id).project);
         let closed: boolean;
         try {
           closed = context.presence.close(instance.id, id);
@@ -356,7 +380,7 @@ export function liveMethods(): TeamMethod[] {
       handle: (params: unknown, context: MethodContext) => {
         const read = paramsObject(params);
         const id = requiredText(read, "session", ID_LIMIT);
-        const projectId = room(context.presence, id).project;
+        const projectId = room(context, id).project;
         // Asked again on every message rather than trusted from the join: a member
         // made a viewer since is taken out at the next recheck, and this covers the
         // moment in between.

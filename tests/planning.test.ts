@@ -11,7 +11,8 @@ import { createTodo, findTodo, TodoRefusal, todoView, updateTodo } from "../src/
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
-import { createUser, requireUser } from "../src/identity/users.js";
+import { setProjectCreators } from "../src/identity/settings.js";
+import { createUser, requireUser, setAdmin } from "../src/identity/users.js";
 import { findProjectMember, removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { planningMethods } from "../src/team/methods/planning.js";
@@ -153,6 +154,61 @@ describe("to-do priority", () => {
     // A change that does not name the priority keeps it.
     expect(updateTodo(database, user("ada"), urgent.id, { title: "fix the crash on load" }).priority).toBe(3);
     expect(updateTodo(database, user("ada"), urgent.id, { priority: 1 }).priority).toBe(1);
+  });
+});
+
+describe("a template and the owner's place", () => {
+  it("is never given by one: not saved into it, not copied from a project, not applied from an older one", async () => {
+    const { database, user, project } = await team();
+    const save = method(TEAM_METHODS.templatesSave);
+    const apply = method(TEAM_METHODS.templatesApply);
+    // Whoever keeps templates is not an owner of the projects they are applied to, and an owner
+    // is who decides everything about a project, its other owners included.
+    await expect(save({ name: "ours", body: { members: [{ username: "bob", template: "owner" }] } }, contextFor(database, "ada"))).rejects.toThrow(/owner/);
+
+    // A project with a second owner is copied without them.
+    setProjectMember(database, { projectId: project.id, userId: user("tess").id, role: "owner", addedBy: user("ada").id });
+    const copied = (await save({ name: "like harbour", fromProject: project.id }, contextFor(database, "ada")))["template"] as {
+      body: { members?: { username: string; template: string }[] };
+    };
+    expect(copied.body.members).toEqual([
+      { username: "bob", template: "editor" },
+      { username: "vee", template: "viewer" },
+    ]);
+
+    // One kept before this was refused is still there to read, and gives nobody the place.
+    database
+      .prepare("INSERT INTO project_templates (id, name, description, body, created_by, created_at, updated_at) VALUES ('old', 'from before', NULL, ?, ?, 1, 1)")
+      .run(JSON.stringify({ members: [{ username: "bob", template: "owner" }, { username: "nora", template: "writer" }] }), user("ada").id);
+    const applied = await apply({ project: project.id, template: "old" }, contextFor(database, "ada"));
+    expect(applied).toMatchObject({ members: ["nora"], skipped: ["@bob"] });
+    expect(findProjectMember(database, project.id, user("bob").id)?.role).toBe("editor");
+  });
+});
+
+describe("the list of templates", () => {
+  it("shows what is in one to whoever could use it, and its name to everybody else", async () => {
+    const { database, user, project } = await team();
+    const save = method(TEAM_METHODS.templatesSave);
+    const list = method(TEAM_METHODS.templatesList);
+    const body = { members: [{ username: "nora", template: "translator" }], todos: [{ title: "the ending nobody has been told about" }] };
+    await save({ name: "Short demo", description: "two weeks to a demo", body }, contextFor(database, "ada"));
+    setProjectCreators(database, "admins");
+    setAdmin(database, "tess", true);
+    const seen = async (name: string) => ((await list({}, contextFor(database, name)))["templates"] as { name: string; description?: string; body: unknown }[])[0];
+
+    // ada owns a project and so may apply one; tess may make projects. Either has to see what it would do.
+    expect(await seen("ada")).toMatchObject({ name: "Short demo", body });
+    expect(await seen("tess")).toMatchObject({ name: "Short demo", body });
+    // bob edits a project and vee reads one, and nora is in none: a template is who is on which
+    // team and what they are about to work on, and none of them is asked to do anything with it.
+    for (const name of ["bob", "vee", "nora"]) {
+      expect(await seen(name), name).toMatchObject({ name: "Short demo", description: "two weeks to a demo" });
+      expect((await seen(name))?.body, name).toEqual({});
+    }
+    // The place is asked now, not remembered.
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "owner", addedBy: user("ada").id });
+    expect(await seen("bob")).toMatchObject({ body });
   });
 });
 

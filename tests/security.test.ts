@@ -14,8 +14,23 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseArgs } from "../src/args.js";
-import { createBackup, exportProject, listBackups, PID_FILE, pruneBackups, restoreBackup, writePidFile } from "../src/backup.js";
+import {
+  createBackup,
+  exportProject,
+  listBackups,
+  PID_FILE,
+  PROJECT_EXPORT,
+  PROJECT_EXPORT_LEFT_OUT,
+  pruneBackups,
+  restoreBackup,
+  writePidFile,
+} from "../src/backup.js";
+import { recordActivity } from "../src/collab/activity.js";
 import { recordBuild, storageRoom, storageView } from "../src/collab/builds.js";
+import { notify } from "../src/collab/notifications.js";
+import { createTodo } from "../src/collab/todos.js";
+import { setWatch } from "../src/collab/watches.js";
+import { createWebhook, recordWebhookDelivery } from "../src/collab/webhooks.js";
 import { addComment, createThread, deleteComment, editComment } from "../src/comments/store.js";
 import { createApiToken, identifyApiToken, listApiTokens, revokeApiToken } from "../src/identity/apitokens.js";
 import { pageDecisions, recordDecision } from "../src/identity/audit.js";
@@ -23,8 +38,9 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { bindDnFor, bindRequest, bindResult, escapeDnValue } from "../src/identity/ldap.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
-import { BUILD_LIMIT_MB, REQUIRE_TWO_FACTOR, setPolicy, STORAGE_QUOTA_MB } from "../src/identity/policy.js";
+import { BUILD_LIMIT_MB, OIDC_CREATE, REQUIRE_TWO_FACTOR, setPolicy, STORAGE_QUOTA_MB } from "../src/identity/policy.js";
 import { createPasswordReset, resetTarget, usePasswordReset } from "../src/identity/resets.js";
+import { SignInLimiter } from "../src/identity/signin.js";
 import { externalAccount, usernameFrom } from "../src/identity/sso.js";
 import {
   base32Decode,
@@ -37,11 +53,33 @@ import {
   totpState,
   verifySecondFactor,
 } from "../src/identity/totp.js";
-import { createUser, requireUser } from "../src/identity/users.js";
+import {
+  createUser,
+  deleteUser,
+  disableUser,
+  enableUser,
+  lockUser,
+  requireUser,
+  revokeUserTokens,
+  unlockUser,
+} from "../src/identity/users.js";
+import { discoverableProjects, listAccessRequests, createAccessRequest } from "../src/collab/access.js";
+import {
+  editableAreas,
+  mayOpenRepository,
+  maySeeProject,
+  projectRole,
+  removeProjectMember,
+  repositoryProjectIds,
+  repositoryRefusalOf,
+  visibleProjectIds,
+} from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { extractTarGz, safeTarget, writeTarGzFile, type TarEntry } from "../src/tar.js";
+import { MethodError, type MethodContext } from "../src/team/methods.js";
+import { securityMethods } from "../src/team/methods/security.js";
 import { gateCall } from "../src/team/session.js";
-import { verifyIdToken } from "../src/web/consoleSecurity.js";
+import { oidcIdentity, verifyIdToken } from "../src/web/consoleSecurity.js";
 import { useTemporaryRoots } from "./temporary.js";
 
 const temporaryRoot = useTemporaryRoots("nlteam-security-");
@@ -108,6 +146,112 @@ describe("two-step sign-in", () => {
   });
 });
 
+describe("a second-step code asked of a session that is already signed in", () => {
+  /** A session of ada's, with two-step sign-in on, and the two methods that take a code. */
+  async function signedIn() {
+    const context = await team();
+    const { database } = context;
+    const secret = beginTotp(database, context.ada.id);
+    const recovery = confirmTotp(database, context.ada.id, totpCode(secret, Date.now() - 60_000), Date.now() - 60_000) ?? [];
+    const limiter = new SignInLimiter();
+    const call = (name: string, code: string, as = "ada"): unknown => {
+      const user = requireUser(database, as);
+      const found = securityMethods().find((candidate) => candidate.name === name);
+      if (found === undefined) throw new Error(`no method ${name}`);
+      return found.handle(
+        { code },
+        {
+          options: { database, signIns: limiter } as unknown as MethodContext["options"],
+          user,
+          account: { username: user.username, displayName: user.displayName } as unknown as MethodContext["account"],
+          publish: () => undefined,
+          connection: { id: "c", kernel: { agree: () => {}, forget: () => {}, agreed: () => true } },
+          presence: {} as MethodContext["presence"],
+        },
+      );
+    };
+    const refusals = (): string[] =>
+      pageDecisions(database, { limit: 50, allowed: false }).decisions.map((row) => row.detail);
+    return { ...context, secret, recovery, call, refusals };
+  }
+
+  /** A code that is certainly wrong now: six digits no step in the window shows. */
+  function wrongCode(secret: string): string {
+    const live = new Set([-30_000, 0, 30_000].map((offset) => totpCode(secret, Date.now() + offset)));
+    for (let guess = 0; ; guess += 1) {
+      const code = String(guess).padStart(6, "0");
+      if (!live.has(code)) return code;
+    }
+  }
+
+  for (const name of ["account.totp.disable", "account.totp.recovery"]) {
+    it(`${name} stops checking codes once enough of them have been wrong`, async () => {
+      const { database, ada, secret, call, refusals } = await signedIn();
+      const wrong = wrongCode(secret);
+
+      // Three of a million codes are right at any moment and a session can ask
+      // as fast as a socket carries frames, so what stops a guess landing is
+      // how many are looked at. The first few are only refused.
+      let held: unknown;
+      for (let attempt = 0; attempt < 8 && held === undefined; attempt += 1) {
+        try {
+          call(name, wrong);
+          throw new Error("a wrong code was accepted");
+        } catch (error) {
+          expect(error).toBeInstanceOf(MethodError);
+          if (/try again in/.test((error as MethodError).message)) held = error;
+        }
+      }
+      expect(held).toBeInstanceOf(MethodError);
+      expect((held as MethodError).code).toBe("refused");
+
+      // While it is held the right code is not looked at either, which is the
+      // point: it is the check that waits, not the answer.
+      expect(() => call(name, totpCode(secret))).toThrow(/try again in/);
+      expect(totpState(database, ada.id).enabled).toBe(true);
+
+      // Counted against the account as a wrong second step at the door is, and
+      // written where an operator will read it.
+      const row = database.prepare("SELECT failed_signins FROM users WHERE id = ?").get(ada.id);
+      expect(Number(row?.["failed_signins"])).toBeGreaterThanOrEqual(6);
+      expect(refusals().some((detail) => detail.includes("wrong code"))).toBe(true);
+      expect(refusals().some((detail) => detail.includes("too many wrong codes"))).toBe(true);
+    });
+  }
+
+  it("does not hold one account's codes against another, or a few slips against anybody", async () => {
+    const { database, ada, eve, secret, recovery, call } = await signedIn();
+    const eveSecret = beginTotp(database, eve.id);
+    confirmTotp(database, eve.id, totpCode(eveSecret, Date.now() - 60_000), Date.now() - 60_000);
+    const wrong = wrongCode(secret);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      expect(() => call("account.totp.disable", wrong)).toThrow(MethodError);
+    }
+
+    // Eve's session is not ada's, whatever ada's has been doing.
+    expect(call("account.totp.disable", totpCode(eveSecret), "eve")).toEqual({});
+    expect(totpState(database, eve.id).enabled).toBe(false);
+    expect(totpState(database, ada.id).enabled).toBe(true);
+    expect(recovery).toHaveLength(10);
+  });
+
+  it("forgets the wrong ones once a right one arrives", async () => {
+    const { secret, recovery, call } = await signedIn();
+    const wrong = wrongCode(secret);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(() => call("account.totp.recovery", wrong)).toThrow(/not right/);
+    }
+    // A recovery code, since the authenticator's code for this step may be the
+    // one that confirmed the factor a moment ago.
+    const fresh = call("account.totp.recovery", recovery[0] ?? "") as { recoveryCodes: string[] };
+    expect(fresh.recoveryCodes).toHaveLength(10);
+    // Four more slips are four, not eight: the earlier run was cleared.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(() => call("account.totp.recovery", wrong)).toThrow(/not right/);
+    }
+  });
+});
+
 /* -------------------------------------------------------------- API tokens */
 
 describe("API tokens", () => {
@@ -128,6 +272,56 @@ describe("API tokens", () => {
     expect(listApiTokens(database, ada.id).map((row) => row.name).sort()).toEqual(["ci", "export"]);
     expect(revokeApiToken(database, ada.id, forever.record.id)).toBe(true);
     expect(identifyApiToken(database, forever.token).kind).toBe("refused");
+  });
+});
+
+describe("cutting an account off", () => {
+  /** An account holding one API token that works. */
+  async function holding() {
+    const context = await team();
+    const { token } = createApiToken(context.database, context.eve.id, { name: "ci", write: true });
+    expect(identifyApiToken(context.database, token).kind).toBe("identified");
+    return { ...context, token };
+  }
+
+  it("takes its API tokens when its tokens are revoked", async () => {
+    const { database, eve, token } = await holding();
+    revokeUserTokens(database, "eve");
+    // The operation for a credential that has got out. A token somebody made
+    // while they had the account is exactly such a credential.
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("takes its API tokens when it is disabled, and does not hand them back when it is enabled", async () => {
+    const { database, eve, token } = await holding();
+    disableUser(database, "eve");
+    enableUser(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("takes its API tokens when its password is set from a reset link", async () => {
+    const { database, eve, ada, token } = await holding();
+    const link = createPasswordReset(database, eve.id, ada.id);
+    expect((await usePasswordReset(database, hasher, link.token, "a brand new long password")).kind).toBe("done");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("leaves everybody else's API tokens alone", async () => {
+    const { database, ada, token } = await holding();
+    const other = createApiToken(database, ada.id, { name: "export", write: false });
+    revokeUserTokens(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(identifyApiToken(database, other.token).kind).toBe("identified");
+  });
+
+  it("takes its API tokens when it is deleted", async () => {
+    const { database, eve, token } = await holding();
+    deleteUser(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
   });
 });
 
@@ -156,12 +350,115 @@ describe("gateCall", () => {
     expect(gateCall(database, ada, undefined, "todos.list", { project: project.id })).toBeUndefined();
   });
 
+  it("holds an API token to the second factor its account is required to have", async () => {
+    // The requirement was asked of every session but one opened with an API
+    // token, so a token made before the rule was turned on - or before the
+    // account's second factor was reset - went on working without one.
+    const { database, ada, project } = await team();
+    const limits = { write: true };
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id })).toBeUndefined();
+    setPolicy(database, REQUIRE_TWO_FACTOR, "on");
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id })).toMatch(/two-step/);
+    expect(gateCall(database, ada, limits, "topic.subscribe.list", undefined)).toMatch(/two-step/);
+    // What a token may never call is still said first: it cannot set a second factor up either.
+    expect(gateCall(database, ada, limits, "account.totp.begin", {})).toMatch(/management plane/);
+    const secret = beginTotp(database, ada.id);
+    confirmTotp(database, ada.id, totpCode(secret));
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id })).toBeUndefined();
+  });
+
+  it("finds an archived project however its id is written", async () => {
+    // The gate looked the reference up as it was written and the handler
+    // lowercases an id, so an id in capitals was a project to the handler and
+    // nothing to the gate: a write into an archived project.
+    const { database, ada, project } = await team();
+    database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), project.id);
+    expect(gateCall(database, ada, undefined, "todos.create", { project: project.id.toUpperCase() })).toMatch(/archived/);
+    expect(gateCall(database, ada, undefined, "todos.create", { project: "harbour" })).toMatch(/archived/);
+    // And a token's reach is asked of the project the reference names, the same way.
+    const limits = { projects: [project.id], write: false };
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id.toUpperCase() })).toBeUndefined();
+  });
+
+  it("says archived, or out of a token's reach, only of a project the account can see", async () => {
+    // Either sentence is said before the handler has asked whether the caller
+    // has any role in the project, so each told anybody who cared to name one
+    // that it is there - and of an archived one, that it is archived.
+    const { database, ada, eve, project, other } = await team();
+    removeProjectMember(database, project.id, eve.id);
+    database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), project.id);
+
+    for (const reference of [project.id, "harbour", newProjectId(), "no-such-project"]) {
+      expect({ reference, said: gateCall(database, eve, undefined, "todos.create", { project: reference }) }).toEqual({ reference, said: undefined });
+      expect({ reference, said: gateCall(database, eve, { projects: [other.id], write: true }, "todos.create", { project: reference }) }).toEqual({ reference, said: undefined });
+    }
+    // Somebody in the project is still told what is in the way.
+    expect(gateCall(database, ada, undefined, "todos.create", { project: project.id })).toMatch(/archived/);
+    expect(gateCall(database, ada, { projects: [other.id], write: true }, "todos.list", { project: project.id })).toMatch(/does not reach/);
+  });
+
   it("makes an archived project read-only but lets it be restored", async () => {
     const { database, ada, project } = await team();
     database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), project.id);
     expect(gateCall(database, ada, undefined, "todos.create", { project: project.id })).toMatch(/archived/);
     expect(gateCall(database, ada, undefined, "todos.list", { project: project.id })).toBeUndefined();
     expect(gateCall(database, ada, undefined, "projects.restore", { project: project.id })).toBeUndefined();
+  });
+});
+
+/* ------------------------------------------------------- a token's reach */
+
+describe("an API token that names its projects", () => {
+  it("has no role in any other project, whatever its account has, and is told of none", async () => {
+    // The token's list was asked about in one place, of one parameter called
+    // `project`. Anything that reached a project another way - a thread's id, a
+    // list across projects, a name - was answered by what the account may do.
+    const { database, ada, eve, project, other } = await team();
+    const scoped = { ...ada, reach: new Set([project.id]) };
+
+    expect(projectRole(database, project.id, scoped)).toBe("owner");
+    expect(projectRole(database, other.id, scoped)).toBeUndefined();
+    expect(maySeeProject(database, other.id, scoped)).toBe(false);
+    expect(editableAreas(database, other.id, scoped)).toEqual([]);
+    expect(mayOpenRepository(database, other.id, scoped)).toBe(false);
+    expect(repositoryRefusalOf(database, other.id, scoped)).toBe("no-role");
+    expect([...visibleProjectIds(database, scoped)]).toEqual([project.id]);
+    expect([...repositoryProjectIds(database, scoped)]).toEqual([project.id]);
+    // The account itself is as it was.
+    expect(projectRole(database, other.id, ada)).toBe("owner");
+    expect([...visibleProjectIds(database, ada)].sort()).toEqual([project.id, other.id].sort());
+
+    // An operator owns every project with or without a row, and an operator's token is kept to its list all the same.
+    const operator = { ...eve, groups: ["admin"] };
+    const scopedOperator = { ...operator, reach: new Set([project.id]) };
+    expect(projectRole(database, other.id, operator)).toBe("owner");
+    expect(projectRole(database, other.id, scopedOperator)).toBeUndefined();
+    expect(projectRole(database, project.id, scopedOperator)).toBe("owner");
+    expect([...visibleProjectIds(database, scopedOperator)]).toEqual([project.id]);
+    expect([...repositoryProjectIds(database, scopedOperator)]).toEqual([project.id]);
+  });
+
+  it("is offered no other project to join, and shown no request about one", async () => {
+    const { database, ada, eve, project, other } = await team();
+    removeProjectMember(database, project.id, eve.id);
+    removeProjectMember(database, other.id, eve.id);
+    createAccessRequest(database, eve, { kind: "project", projectId: project.id, role: "editor", areas: undefined });
+    createAccessRequest(database, eve, { kind: "project", projectId: other.id, role: "editor", areas: undefined });
+
+    // eve, whole: two projects to ask about, and her two requests.
+    expect(discoverableProjects(database, eve, 10).map((one) => one.name)).toEqual(["harbour", "lighthouse"]);
+    expect(listAccessRequests(database, eve, { all: false, limit: 10 }).mine).toHaveLength(2);
+    // A token of hers kept to one project: nothing to find, and only what is about that project.
+    const scopedEve = { ...eve, reach: new Set([project.id]) };
+    expect(discoverableProjects(database, scopedEve, 10)).toEqual([]);
+    expect(listAccessRequests(database, scopedEve, { all: false, limit: 10 }).mine.map((one) => one.projectId)).toEqual([project.id]);
+
+    // ada decides both; a token of hers kept to one decides that one's.
+    expect(listAccessRequests(database, ada, { all: false, limit: 10 }).toDecide).toHaveLength(2);
+    const scopedAda = { ...ada, reach: new Set([other.id]) };
+    expect(listAccessRequests(database, scopedAda, { all: false, limit: 10 }).toDecide.map((one) => one.projectId)).toEqual([other.id]);
+    const scopedOperator = { ...ada, groups: ["admin"], reach: new Set([other.id]) };
+    expect(listAccessRequests(database, scopedOperator, { all: false, limit: 10 }).toDecide.map((one) => one.projectId)).toEqual([other.id]);
   });
 });
 
@@ -362,6 +659,132 @@ describe("backups", () => {
     }
   });
 
+  /** A project's export, as the tables its project.json holds. */
+  async function exported(root: string, database: DatabaseSync, projectId: string): Promise<{ tables: Record<string, Array<Record<string, unknown>>>; text: string }> {
+    const archive = join(root, `${projectId}.tar.gz`);
+    const target = join(root, `${projectId}-export`);
+    await exportProject(root, database, projectId, createWriteStream(archive), 500);
+    await extractTarGz(archive, target);
+    const text = await readFile(join(target, "project.json"), "utf-8");
+    return { tables: (JSON.parse(text) as { tables: Record<string, Array<Record<string, unknown>>> }).tables, text };
+  }
+
+  it("leaves out of a project's export what is one account's alone", async () => {
+    // The export is its owner's to download, and it took every row that named the project: so an
+    // owner was handed the to-dos other members had kept private, which this server answers to
+    // their owner and nobody else, and what it had told each of them, and what each was watching.
+    const { root, database, ada, eve, project } = await team();
+    createTodo(database, eve, { title: "Eve's private errand", projectId: project.id }, 100);
+    createTodo(database, eve, { title: "Record the harbour bell", projectId: project.id, visibility: "project" }, 100);
+    recordActivity(database, { accountId: eve.id, projectId: project.id, kind: "todo-done", ref: "x", summary: "Eve's private errand", private: true });
+    recordActivity(database, { accountId: eve.id, projectId: project.id, kind: "thread", ref: "t1", summary: "a thread everybody saw" });
+    notify(database, [eve.id], { kind: "mention", projectId: project.id, ref: "t1", actorId: ada.id, summary: "a word for Eve alone" });
+    setWatch(database, eve.id, project.id, "scene:the-one-eve-watches", true);
+    database.prepare("INSERT INTO watch_touched (project_id, scope, account_id, at) VALUES (?, ?, ?, ?)").run(project.id, "scene:the-one-eve-watches", ada.id, 100);
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(tables["todos"]?.map((row) => row["title"])).toEqual(["Record the harbour bell"]);
+    expect(tables["activity"]?.map((row) => row["summary"])).toContain("a thread everybody saw");
+    expect(tables["activity"]?.every((row) => row["private"] === 0)).toBe(true);
+    expect(Object.keys(tables)).not.toEqual(expect.arrayContaining(["notifications"]));
+    expect(tables["notifications"]).toBeUndefined();
+    expect(tables["watches"]).toBeUndefined();
+    expect(tables["watch_touched"]).toBeUndefined();
+    for (const kept of ["private errand", "a word for Eve alone", "the-one-eve-watches"]) {
+      expect(text, kept).not.toContain(kept);
+    }
+    // What the project's members share is all still there.
+    expect(tables["project_members"]?.map((row) => row["user_id"]).sort()).toEqual([ada.id, eve.id].sort());
+  });
+
+  it("gives a webhook's address as where it is and not what opens it, and keeps to the project's own", async () => {
+    // A chat service's webhook address is the credential for posting to it: the token is its path.
+    const { root, database, ada, project } = await team();
+    const hook = createWebhook(database, ada, {
+      projectId: project.id,
+      url: "https://hooks.chat.example:8443/services/T000/the-token-in-the-path?key=and-in-the-query",
+      format: "json",
+      events: ["commit"],
+    });
+    // One an operator made for every project. Its deliveries name this project and are not this project's.
+    const everybodys = createWebhook(database, ada, { url: "https://ops.example/hook/the-operators-token", format: "json", events: ["commit"] });
+    const event = { type: "commit", projectId: project.id, summary: "ada committed: tidy chapter 3" } as const;
+    const delivered = recordWebhookDelivery(database, hook, event);
+    recordWebhookDelivery(database, everybodys, event);
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(tables["webhooks"]).toEqual([expect.objectContaining({ id: hook.id, url: "https://hooks.chat.example:8443" })]);
+    expect(tables["webhook_deliveries"]).toEqual([expect.objectContaining({ id: delivered.id, webhook_id: hook.id, summary: event.summary })]);
+    expect(Object.keys(tables["webhook_deliveries"]?.[0] ?? {})).not.toContain("signature");
+    for (const kept of ["the-token-in-the-path", "and-in-the-query", "the-operators-token", "ops.example", hook.secret, everybodys.secret, everybodys.id, delivered.signature]) {
+      expect(text, kept).not.toContain(kept);
+    }
+  });
+
+  it("exports no table that has not been given a rule, whatever it says it is about", async () => {
+    const { root, database, eve, project } = await team();
+    // Tomorrow's table, with the one column that used to be all it took.
+    database.exec("CREATE TABLE diaries (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, account_id TEXT NOT NULL, body TEXT NOT NULL) STRICT");
+    database.prepare("INSERT INTO diaries (project_id, account_id, body) VALUES (?, ?, ?)").run(project.id, eve.id, "what Eve wrote to herself");
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(tables["diaries"]).toBeUndefined();
+    expect(text).not.toContain("what Eve wrote to herself");
+  });
+
+  it("has decided about every table this server keeps, so that a new one is a question and not an export", async () => {
+    // When this fails a table has been added: give it a rule in PROJECT_EXPORT, or a reason in
+    // PROJECT_EXPORT_LEFT_OUT. Until then it is left out, which is the safe way round.
+    const { database } = await team();
+    const kept = (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((table) => table.name);
+
+    expect([...Object.keys(PROJECT_EXPORT), ...Object.keys(PROJECT_EXPORT_LEFT_OUT)].sort()).toEqual(kept.sort());
+    for (const reason of Object.values(PROJECT_EXPORT_LEFT_OUT)) {
+      expect(reason.length).toBeGreaterThan(10);
+    }
+  });
+
+  it("still exports everything a project's members share", async () => {
+    // A row in each table the export has a rule for, by the plainest means, so that a rule that
+    // selects nothing (a misspelt column, a clause that is never true) is seen here.
+    const { root, database, ada, eve, project } = await team();
+    createTodo(database, eve, { title: "Record the harbour bell", projectId: project.id, visibility: "project" }, 100);
+    recordActivity(database, { accountId: eve.id, projectId: project.id, kind: "thread", ref: "t1", summary: "a thread everybody saw" });
+    const { thread } = createThread(database, { projectId: project.id, anchor: { document: "story.json", element: "opening", revision: "v1" }, kind: "comment", createdBy: ada.id, body: "Opening", now: 100 });
+    const hook = createWebhook(database, ada, { projectId: project.id, url: "https://hooks.chat.example/x", format: "json", events: ["commit"] });
+    recordWebhookDelivery(database, hook, { type: "commit", projectId: project.id, summary: "ada committed" });
+    const insert = (table: string, row: Record<string, string | number | null>) =>
+      database.prepare(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`).run(...Object.values(row));
+    insert("overlay", { id: "o1", project_id: project.id, revision: "v1", kind: "mark", body: "{}", author_id: ada.id, created_at: 1, updated_at: 1 });
+    insert("reviews", { id: "r1", project_id: project.id, reviewer_id: eve.id, to_revision: "v1", title: "Chapter 3", status: "open", created_at: 1, updated_at: 1 });
+    insert("milestones", { id: "m1", project_id: project.id, name: "Demo", revision: "v1", created_at: 1 });
+    insert("doc_effects", { project_id: project.id, seq: 1, client_id: "c1", by_label: "ada", document: "story.json", op: "{}", at: 1 });
+    insert("doc_snapshots", { project_id: project.id, seq: 1, at: 1 });
+    insert("doc_versions", { project_id: project.id, revision: "v1", seq: 1, from_seq: 0, auto: 0, participants: "[]", at: 1 });
+    insert("chat_messages", { project_id: project.id, author_id: ada.id, body: "hello", at: 1 });
+    insert("access_requests", { kind: "project", project_id: project.id, user_id: eve.id, role: "editor", at: 1 });
+    insert("approvals", { project_id: project.id, target: "scene:1", status: "approved", at: 1 });
+    insert("approval_history", { project_id: project.id, target: "scene:1", status: "approved", at: 1 });
+    insert("asset_locks", { project_id: project.id, asset_id: "a1", holder_id: ada.id, at: 1, expires_at: 2 });
+    insert("attachments", { id: "p1", project_id: project.id, type: "png", size: 1, created_at: 1 });
+    insert("builds", { id: "b1", project_id: project.id, name: "Demo", file: "demo.zip", size: 1, sha256: "00", created_at: 1 });
+    insert("glossary", { id: "g1", project_id: project.id, term: "harbour", created_at: 1, updated_at: 1 });
+    insert("voice_lines", { project_id: project.id, locale: "en", line: "l1", status: "recorded", updated_at: 1 });
+    insert("reactions", { project_id: project.id, target_kind: "chat", target_id: "1", account_id: eve.id, emoji: "+1", at: 1 });
+    insert("share_links", { id: "s1", project_id: project.id, token_hash: "a-token-hash", label: "For the press", scope: "project", revision: "v1", created_at: 1 });
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(Object.keys(tables).sort()).toEqual(Object.keys(PROJECT_EXPORT).sort());
+    expect(tables["comments"]).toHaveLength(1);
+    expect(tables["threads"]).toEqual([database.prepare("SELECT * FROM threads WHERE id = ?").get(thread.id)]);
+    expect(tables["share_links"]).toEqual([expect.objectContaining({ id: "s1", label: "For the press" })]);
+    expect(text).not.toContain("a-token-hash");
+  });
+
   it("parses backup and restore on the command line", () => {
     expect(parseArgs(["backup", "--root", "/srv/team"])).toMatchObject({ kind: "backup", root: "/srv/team" });
     expect(parseArgs(["restore", "--root", "/srv/team", "b.tar.gz", "--force"])).toMatchObject({
@@ -439,15 +862,145 @@ describe("single sign-on", () => {
     expect(typeof (await verifyIdToken(jwt(base, stranger), expected, keys, now))).toBe("string");
   });
 
-  it("links an identity to an account by email or name, and makes none unless allowed", async () => {
+  it("links an identity to an account by an address the provider verified, and makes none unless allowed", async () => {
     const { database } = await team();
     database.prepare("UPDATE users SET email = ? WHERE username = ?").run("eve@example.com", "eve");
-    const byMail = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#1`, email: "EVE@example.com" });
+    const byMail = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#1`,
+      email: "EVE@example.com",
+      emailVerified: true,
+    });
     expect(byMail.kind === "matched" && byMail.user.username).toBe("eve");
     // Linked now: the same subject finds eve without an email.
     const again = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#1` });
     expect(again.kind === "matched" && again.user.username).toBe("eve");
     expect((await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#2`, username: "zed" })).kind).toBe("unknown");
     expect(usernameFrom("Zed.Smith@example.com")).toBe("zed.smith");
+  });
+
+  it("never takes a provider's word for a username, or for an address it has not verified", async () => {
+    const { database, ada } = await team();
+    database.prepare("UPDATE users SET email = ? WHERE username = ?").run("ada@example.com", "ada");
+    database.prepare("INSERT INTO user_groups (user_id, group_name) VALUES (?, 'admin')").run(ada.id);
+    const linked = (): number =>
+      Number(database.prepare("SELECT COUNT(*) AS n FROM sso_subjects").get()?.["n"]);
+
+    // `preferred_username` is whatever the person typed into their profile at
+    // the provider. Naming an operator there is not being that operator.
+    const byName = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#mallory`, username: "ada" });
+    expect(byName.kind).toBe("unknown");
+    // An address the provider did not vouch for, with and without saying so.
+    for (const emailVerified of [undefined, false]) {
+      const byMail = await externalAccount(database, {
+        provider: "oidc",
+        subject: `${ISSUER}#mallory`,
+        email: "ada@example.com",
+        ...(emailVerified === undefined ? {} : { emailVerified }),
+      });
+      expect(byMail.kind).toBe("unknown");
+    }
+    expect(linked()).toBe(0);
+
+    // Making accounts changes none of it: the name is taken, so none is made,
+    // and the one that holds it is still not handed over.
+    setPolicy(database, OIDC_CREATE, "on");
+    const made = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#mallory`,
+      username: "ada",
+      email: "ada@example.com",
+    });
+    expect(made.kind).toBe("unknown");
+    expect(linked()).toBe(0);
+  });
+
+  it("reads email_verified as true only when the id_token says exactly that", () => {
+    const claims = { sub: "u1", email: "ada@example.com", preferred_username: "ada", name: "Ada" };
+    expect(oidcIdentity(ISSUER, { ...claims, email_verified: true })).toEqual({
+      provider: "oidc",
+      subject: `${ISSUER}#u1`,
+      username: "ada",
+      email: "ada@example.com",
+      emailVerified: true,
+      displayName: "Ada",
+    });
+    expect(oidcIdentity(ISSUER, { ...claims, email_verified: "true" }).emailVerified).toBe(true);
+    // Absent is not verified: OpenID Connect makes the claim optional, and a
+    // provider that says nothing has vouched for nothing.
+    for (const value of [undefined, false, "false", "TRUE", 1, "yes", null, {}]) {
+      const read = oidcIdentity(ISSUER, value === undefined ? claims : { ...claims, email_verified: value });
+      expect(read.emailVerified).toBe(false);
+    }
+  });
+
+  it("still finds a directory's person by the name the directory checked", async () => {
+    const { database } = await team();
+    const first = await externalAccount(database, { provider: "ldap", subject: "eve", username: "eve" });
+    expect(first.kind === "matched" && first.user.username).toBe("eve");
+    expect(first.kind === "matched" && first.created).toBe(false);
+  });
+
+  it("refuses an account an operator has locked, for as long as the lock lasts", async () => {
+    const { database } = await team();
+    const eve = { provider: "oidc", subject: `${ISSUER}#eve` } as const;
+    database.prepare("UPDATE users SET email = ? WHERE username = ?").run("eve@example.com", "eve");
+    expect((await externalAccount(database, { ...eve, email: "eve@example.com", emailVerified: true })).kind).toBe("matched");
+
+    // A lock is about the door, and this is a door: the password one already
+    // refuses a locked account, and a provider's yes must not be a way round.
+    lockUser(database, "eve");
+    expect((await externalAccount(database, eve)).kind).toBe("disabled");
+    expect((await externalAccount(database, { provider: "ldap", subject: "eve", username: "eve" })).kind).toBe("disabled");
+
+    lockUser(database, "eve", Date.now() - 1);
+    expect((await externalAccount(database, eve)).kind).toBe("matched");
+    lockUser(database, "eve");
+    unlockUser(database, "eve");
+    expect((await externalAccount(database, eve)).kind).toBe("matched");
+  });
+
+  it("makes an account that is a member of nothing, where one an operator makes joins every project", async () => {
+    const { database } = await team();
+    const memberships = (userId: string): unknown[] =>
+      database.prepare("SELECT role FROM project_members WHERE user_id = ?").all(userId).map((row) => row["role"]);
+    setPolicy(database, OIDC_CREATE, "on");
+
+    // Anybody the provider or the directory will vouch for gets an account
+    // while that switch is on, so what one starts with is what a stranger gets.
+    const signedOn = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#zed`, username: "zed" });
+    const bound = await externalAccount(database, { provider: "ldap", subject: "yan", username: "yan" });
+    for (const outcome of [signedOn, bound]) {
+      expect(outcome.kind === "matched" && outcome.created).toBe(true);
+      expect(memberships(outcome.kind === "matched" ? outcome.user.id : "")).toEqual([]);
+    }
+
+    // project.default_access is untouched for an account somebody chose to make.
+    const made = await createUser(database, hasher, { username: "grace", password: PASSWORD });
+    expect(memberships(made.id)).toEqual(["editor", "editor"]);
+  });
+
+  it("does not record an address the provider has not verified on an account it makes", async () => {
+    const { database } = await team();
+    setPolicy(database, OIDC_CREATE, "on");
+    const made = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#zed`,
+      username: "zed",
+      email: "eve@example.com",
+    });
+    expect(made.kind === "matched" && made.created).toBe(true);
+    // Kept, it would be found later by the real owner of that address signing
+    // in with it verified, who would then be working inside zed's account.
+    expect(made.kind === "matched" && made.user.email).toBeUndefined();
+
+    const vouched = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#yan`,
+      username: "yan",
+      email: "yan@example.com",
+      emailVerified: true,
+    });
+    expect(vouched.kind === "matched" && vouched.user.email).toBe("yan@example.com");
   });
 });

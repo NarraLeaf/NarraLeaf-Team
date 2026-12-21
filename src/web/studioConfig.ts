@@ -17,6 +17,7 @@ import { studioConfigAccess } from "../identity/accountPolicy.js";
 import { recordDecision } from "../identity/audit.js";
 import { identifyCaller } from "../identity/bearer.js";
 import { deleteStudioConfig, readStudioConfig, studioConfigStatus, writeStudioConfig } from "../identity/studioConfig.js";
+import { SECOND_STEP_FIRST_MESSAGE, secondStepOwed } from "../identity/totp.js";
 import type { UserRecord } from "../identity/users.js";
 import { identifyWebSession, webSessionCookie } from "../identity/websessions.js";
 import { STUDIO_CONFIG_MAX_BYTES, STUDIO_CONFIG_PATH } from "../team/protocol.js";
@@ -85,6 +86,15 @@ async function handle(service: TeamService, request: IncomingMessage, response: 
   }
   const database = service.database;
   const user = who.user;
+  // Asked here as it is on the socket, of the cookie and of Studio's token
+  // alike. A token issued before two-step sign-in was asked for is still in
+  // Studio's hands, and this road took it without a word.
+  if (secondStepOwed(database, user)) {
+    request.resume();
+    recordDecision(database, { username: user.username, resource: "studio-config", allowed: false, detail: `studio settings ${method} refused: two-step sign-in is required and not set up` });
+    refuse(response, 403, SECOND_STEP_FIRST_MESSAGE);
+    return;
+  }
   const access = studioConfigAccess(database, user.id);
   if (access === "off" || (writing && access !== "on")) {
     request.resume();

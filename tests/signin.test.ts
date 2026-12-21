@@ -52,6 +52,55 @@ describe("how often one place may guess at one password", () => {
     expect(limiter.waitFor("bob", "198.51.100.7")).toBe(0);
   });
 
+  it("counts an IPv6 caller by its network, since it has the whole of one to knock from", () => {
+    const limiter = new SignInLimiter();
+
+    // A /64 is what one subscriber is handed, and every address in it is the
+    // same machine if it wants it to be. Counted by the address, each of its
+    // eighteen quintillion had five free guesses and a wait of its own.
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      limiter.refused("ada", `2001:db8:1:2::${(attempt + 1).toString(16)}`);
+    }
+
+    expect(limiter.waitFor("ada", "2001:db8:1:2:aaaa:bbbb:cccc:dddd")).toBeGreaterThan(0);
+    // The network next door is somebody else.
+    expect(limiter.waitFor("ada", "2001:db8:1:3::1")).toBe(0);
+    // And however the address was written, it is one address.
+    expect(limiter.waitFor("ada", "2001:DB8:1:2:0:0:0:9")).toBeGreaterThan(0);
+    expect(limiter.waitFor("ada", "2001:db8:1:2::9%eth0")).toBeGreaterThan(0);
+
+    limiter.accepted("ada", "2001:db8:1:2::ffff");
+    expect(limiter.waitFor("ada", "2001:db8:1:2::1")).toBe(0);
+  });
+
+  it("counts an IPv4 caller as one place, whichever way its address was reported", () => {
+    const limiter = new SignInLimiter();
+
+    // A listener on both families reports an IPv4 caller as an IPv6 address
+    // with the IPv4 one inside it. It is still that one address, and not a
+    // member of the network every such address would otherwise share.
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      limiter.refused("ada", attempt % 2 === 0 ? "198.51.100.7" : "::ffff:198.51.100.7");
+    }
+
+    expect(limiter.waitFor("ada", "198.51.100.7")).toBeGreaterThan(0);
+    expect(limiter.waitFor("ada", "::ffff:198.51.100.7")).toBeGreaterThan(0);
+    expect(limiter.waitFor("ada", "::ffff:c633:6407")).toBeGreaterThan(0);
+    expect(limiter.waitFor("ada", "::ffff:198.51.100.8")).toBe(0);
+    expect(limiter.waitFor("ada", "198.51.100.8")).toBe(0);
+  });
+
+  it("still counts a place that is not an address at all as itself", () => {
+    const limiter = new SignInLimiter();
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      limiter.refused("ada", "an unknown address");
+    }
+
+    expect(limiter.waitFor("ada", "an unknown address")).toBeGreaterThan(0);
+    expect(limiter.waitFor("ada", "a signed-in session")).toBe(0);
+  });
+
   it("counts one account however the name was capitalised", () => {
     const limiter = new SignInLimiter();
 

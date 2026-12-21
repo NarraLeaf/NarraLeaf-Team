@@ -5,12 +5,21 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { withTheWayOut } from "../src/project.js";
+import {
+  decodeRepositoryGetRequest,
+  encodeRepositoryResponse,
+  METHOD_REPOSITORY_GET,
+} from "../src/grpc/messages.js";
+import { GrpcServer } from "../src/grpc/server.js";
+import { GRPC_NOT_FOUND, GrpcStatusError } from "../src/grpc/status.js";
+import { bearerToken, identifyToken } from "../src/identity/bearer.js";
 import { identityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
-import { createUser, type UserRecord } from "../src/identity/users.js";
+import { ADMIN_ROLE, createUser, isOperator, type UserRecord } from "../src/identity/users.js";
+import { projectRole } from "../src/projects/members.js";
 import {
   makeOrAdoptProject,
   type ProjectCreationSource,
@@ -37,8 +46,12 @@ const CHEAP: ScryptParameters = { cost: 2 ** 12, blockSize: 8, parallelism: 1, k
 const hasher = new ScryptPasswordHasher(CHEAP);
 
 const open: DatabaseSync[] = [];
+const listening: GrpcServer[] = [];
 
-afterEach(() => {
+afterEach(async () => {
+  while (listening.length > 0) {
+    await listening.pop()?.close();
+  }
   while (open.length > 0) {
     open.pop()?.close();
   }
@@ -87,14 +100,14 @@ async function unusedPort(): Promise<number> {
  * beside it, the settings a token is minted from, and the port loreserver would
  * be on.
  */
-async function creationSource(): Promise<{
+async function creationSource(port?: number): Promise<{
   source: ProjectCreationSource;
   database: DatabaseSync;
 }> {
   const layout = identityLayout(await temporaryRoot());
   const connection = await openMigratedDatabase(layout.databasePath);
   open.push(connection);
-  const dataPort = await unusedPort();
+  const dataPort = port ?? (await unusedPort());
   return {
     database: connection,
     source: {
@@ -104,6 +117,50 @@ async function creationSource(): Promise<{
       dataPort,
     },
   };
+}
+
+/**
+ * A loreserver that answers the one question an adoption asks: is there a
+ * repository of this id in the store.
+ *
+ * `during` runs while the question is open, with the header it arrived under,
+ * which is where a test looks at what the asker could reach at that moment. The
+ * real loreserver asks Team whether the bearer may open the repository before it
+ * answers; this one does not, so what that check would have been told is what
+ * `during` is for.
+ */
+async function lookups(
+  held: ReadonlyMap<string, string>,
+  during?: (authorization: string | undefined, id: string) => void,
+): Promise<{ port: number; asked: string[] }> {
+  const asked: string[] = [];
+  const server = await GrpcServer.start({
+    port: 0,
+    methods: {
+      [METHOD_REPOSITORY_GET]: (call) => {
+        const query = decodeRepositoryGetRequest(call.message);
+        const id = query?.kind === "id" ? query.id : "";
+        asked.push(id);
+        during?.(call.authorization, id);
+        const name = held.get(id);
+        if (name === undefined) {
+          throw new GrpcStatusError(GRPC_NOT_FOUND, "Repository not found");
+        }
+        return encodeRepositoryResponse({
+          id,
+          name,
+          description: "",
+          defaultBranchId: newProjectId(),
+          defaultBranchName: "main",
+          creator: "somebody",
+          created: 1,
+          metadata: "",
+        });
+      },
+    },
+  });
+  listening.push(server);
+  return { port: server.port, asked };
 }
 
 describe("resource ids", () => {
@@ -206,7 +263,7 @@ describe("makeOrAdoptProject", () => {
     const { source, database } = await creationSource();
     const ada = await member(database, "ada");
 
-    const outcome = await makeOrAdoptProject(source, ada, { name: "harbour" });
+    const outcome = await makeOrAdoptProject(source, ada, { name: "harbour", mayBringBack: false });
 
     expect(outcome.kind).toBe("repository-refused");
     expect(listProjects(database)).toEqual([]);
@@ -236,10 +293,10 @@ describe("makeOrAdoptProject", () => {
     expect(withTheWayOut(refusal)).toBe(refusal);
   });
 
-  it("adopts a repository that already exists, and asks loreserver for nothing", async () => {
+  it("adopts a repository that already exists for somebody who may bring one back, and asks loreserver for nothing", async () => {
     // The same source, pointed at the same absent loreserver. This one succeeds,
-    // which is the whole assertion: an adoption cannot have made a call that
-    // would have failed.
+    // which is the whole assertion: an adoption by an operator, or from the
+    // storage root, cannot have made a call that would have failed.
     const { source, database } = await creationSource();
     const ada = await member(database, "ada");
     const existing = newProjectId();
@@ -247,6 +304,7 @@ describe("makeOrAdoptProject", () => {
     const outcome = await makeOrAdoptProject(source, ada, {
       name: "harbour",
       repositoryId: existing,
+      mayBringBack: true,
     });
 
     expect(outcome).toMatchObject({ kind: "made", adopted: true });
@@ -271,6 +329,7 @@ describe("makeOrAdoptProject", () => {
     const outcome = await makeOrAdoptProject(source, ada, {
       name: "harbour",
       repositoryId: existing.toUpperCase(),
+      mayBringBack: true,
     });
 
     expect(outcome).toMatchObject({ kind: "made", adopted: true });
@@ -282,7 +341,7 @@ describe("makeOrAdoptProject", () => {
     const ada = await member(database, "ada");
 
     expect(
-      await makeOrAdoptProject(source, ada, { name: "harbour", repositoryId: "not-hex" }),
+      await makeOrAdoptProject(source, ada, { name: "harbour", repositoryId: "not-hex", mayBringBack: false }),
     ).toEqual({ kind: "invalid-repository-id" });
     expect(listProjects(database)).toEqual([]);
   });
@@ -299,6 +358,7 @@ describe("makeOrAdoptProject", () => {
     const outcome = await makeOrAdoptProject(source, ada, {
       name: "lighthouse",
       repositoryId: existing,
+      mayBringBack: false,
     });
 
     expect(outcome).toEqual({ kind: "repository-taken", repositoryId: existing });
@@ -312,9 +372,113 @@ describe("makeOrAdoptProject", () => {
     const outcome = await makeOrAdoptProject(source, ada, {
       name: "a name with spaces",
       repositoryId: newProjectId(),
+      mayBringBack: false,
     });
 
     expect(outcome.kind).toBe("invalid-name");
+    expect(listProjects(database)).toEqual([]);
+  });
+});
+
+describe("adopting a repository as somebody who may not bring a project back", () => {
+  /** An operator for the server to ask as, and an ordinary account that asks. */
+  async function people(database: DatabaseSync): Promise<{ olga: UserRecord; mallory: UserRecord }> {
+    const olga = await createUser(database, hasher, {
+      username: "olga",
+      password: "a password nobody guesses",
+      groups: [ADMIN_ROLE],
+    });
+    return { olga, mallory: await member(database, "mallory") };
+  }
+
+  it("refuses a repository the store already holds, and never lets the asker near it", async () => {
+    // The takeover this closes: a project taken off the list leaves its
+    // repository in the store, and an id is all it used to take to become the
+    // owner of it. The question has to be asked of loreserver, which answers
+    // only about a repository that has a row - so what is looked at here is who
+    // could reach that row while the question was open.
+    const forgotten = newProjectId();
+    const seen: { asker: string | undefined; operator: boolean; role: string | undefined }[] = [];
+    let ask: ((authorization: string | undefined, id: string) => void) | undefined;
+    const lore = await lookups(new Map([[forgotten, "harbour"]]), (authorization, id) => ask?.(authorization, id));
+    const { source, database } = await creationSource(lore.port);
+    const { mallory } = await people(database);
+    ask = (authorization, id) => {
+      // What is sent to the store is a repository token, which is the only place one is good.
+      const bearer = identifyToken(database, source.keys, source.config, bearerToken(authorization), { accept: ["repository"] });
+      seen.push({
+        asker: bearer.kind === "identified" ? bearer.user.username : undefined,
+        operator: bearer.kind === "identified" && isOperator(bearer.user.groups),
+        role: projectRole(database, id, mallory),
+      });
+    };
+
+    const outcome = await makeOrAdoptProject(source, mallory, {
+      name: "mine-now",
+      repositoryId: forgotten,
+      mayBringBack: false,
+    });
+
+    expect(outcome).toEqual({ kind: "repository-held" });
+    expect(lore.asked).toEqual([forgotten]);
+    // Asked as an operator, and with the asker holding no role in the row the
+    // question needed: a token exchanged in that moment opens nothing.
+    expect(seen).toEqual([{ asker: "olga", operator: true, role: undefined }]);
+    expect(listProjects(database)).toEqual([]);
+    expect(database.prepare("SELECT COUNT(*) AS n FROM project_members").get()).toEqual({ n: 0 });
+  });
+
+  it("adopts a repository the store has never heard of, which is what publishing is", async () => {
+    // The ordinary case, and the one that must keep working for everybody: the
+    // repository is on the author's own disk and not yet in this server's store.
+    const lore = await lookups(new Map());
+    const { source, database } = await creationSource(lore.port);
+    const { mallory } = await people(database);
+    const local = newProjectId();
+
+    const outcome = await makeOrAdoptProject(source, mallory, {
+      name: "harbour",
+      repositoryId: local,
+      mayBringBack: false,
+    });
+
+    expect(outcome).toMatchObject({ kind: "made", adopted: true });
+    expect(lore.asked).toEqual([local]);
+    expect(listProjects(database).map((row) => row.id)).toEqual([local]);
+    // Its maker owns it, as the maker of any project does.
+    expect(projectRole(database, local, mallory)).toBe("owner");
+  });
+
+  it("refuses rather than adopts when loreserver cannot be asked", async () => {
+    // Nothing is listening. Not knowing is not the same as the store not having
+    // it, and adopting on a question that was never answered is the takeover
+    // with one more step.
+    const { source, database } = await creationSource();
+    const { mallory } = await people(database);
+
+    const outcome = await makeOrAdoptProject(source, mallory, {
+      name: "harbour",
+      repositoryId: newProjectId(),
+      mayBringBack: false,
+    });
+
+    expect(outcome.kind).toBe("repository-unchecked");
+    expect(listProjects(database)).toEqual([]);
+  });
+
+  it("refuses when there is no operator to ask as", async () => {
+    const lore = await lookups(new Map());
+    const { source, database } = await creationSource(lore.port);
+    const mallory = await member(database, "mallory");
+
+    const outcome = await makeOrAdoptProject(source, mallory, {
+      name: "harbour",
+      repositoryId: newProjectId(),
+      mayBringBack: false,
+    });
+
+    expect(outcome.kind).toBe("repository-unchecked");
+    expect(lore.asked).toEqual([]);
     expect(listProjects(database)).toEqual([]);
   });
 });

@@ -12,12 +12,23 @@ import { integerColumn, optionalTextColumn, textColumn, type Row } from "../iden
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { mayEditArea, maySeeProject } from "../projects/members.js";
 import type { TeamGlossaryEntry } from "../team/protocol.js";
+import { each, fitting, inOrder } from "./budget.js";
 
 /** How many terms one project keeps. */
 export const GLOSSARY_LIMIT = 5000;
 export const GLOSSARY_TERM_LIMIT = 200;
 export const GLOSSARY_TRANSLATION_LIMIT = 1000;
 export const GLOSSARY_LOCALES_LIMIT = 64;
+/**
+ * How long one term is with everything said about it: the term, its word in every language, and
+ * its note.
+ *
+ * Each of those has a limit of its own, and together they allowed a single term of some two
+ * hundred kilobytes — sixty-four languages of a thousand characters each — which five thousand
+ * terms made a gigabyte of. A term is a word and a translation is a word or a few, so sixteen
+ * kibibytes is a term with a paragraph in every language there is room for.
+ */
+export const GLOSSARY_ENTRY_BYTES = 16 * 1024;
 const LOCALE_TAG = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/;
 
 export class GlossaryRefusal extends Error {
@@ -84,7 +95,16 @@ function findEntry(database: DatabaseSync, id: string): GlossaryRecord | undefin
 
 export function listGlossary(database: DatabaseSync, viewer: UserRecord, projectId: string): GlossaryRecord[] {
   if (!maySeeProject(database, projectId, viewer)) throw new GlossaryRefusal("not-found", "there is no project of that id on this server");
-  return (database.prepare("SELECT * FROM glossary WHERE project_id = ? ORDER BY term COLLATE NOCASE").all(projectId) as Row[]).map(toRecord);
+  // Which terms fit is decided from the one changed last (./budget.ts says why any are left
+  // out); they are then read out in the order a glossary is read in.
+  const newest = database.prepare("SELECT * FROM glossary WHERE project_id = ? ORDER BY updated_at DESC, id").iterate(projectId) as Iterable<Row>;
+  const kept = fitting(each(newest, toRecord));
+  const byTerm = database.prepare("SELECT id FROM glossary WHERE project_id = ? ORDER BY term COLLATE NOCASE").iterate(projectId) as Iterable<Row>;
+  return inOrder(
+    kept,
+    (entry) => entry.id,
+    each(byTerm, (row) => textColumn(row, "id")),
+  );
 }
 
 function mayKeep(database: DatabaseSync, projectId: string, actor: UserRecord): void {
@@ -122,6 +142,9 @@ export function setGlossaryEntry(
   mayKeep(database, input.projectId, actor);
   const term = input.term.trim();
   if (term === "" || term.length > GLOSSARY_TERM_LIMIT) throw new GlossaryRefusal("bad-params", `a term is 1 to ${GLOSSARY_TERM_LIMIT} characters`);
+  if (Buffer.byteLength(term + JSON.stringify(input.translations) + (input.note ?? ""), "utf-8") > GLOSSARY_ENTRY_BYTES) {
+    throw new GlossaryRefusal("bad-params", `a term, its translations and its note come to at most ${GLOSSARY_ENTRY_BYTES / 1024} KiB together`);
+  }
   const clash = database.prepare("SELECT id FROM glossary WHERE project_id = ? AND term = ?").get(input.projectId, term) as Row | undefined;
   if (input.id === undefined) {
     if (clash !== undefined) throw new GlossaryRefusal("conflict", "this glossary already has that term");

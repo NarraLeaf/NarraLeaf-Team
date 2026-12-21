@@ -14,11 +14,13 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_PROJECT_FILE_BYTES,
   PROJECT_FILE_SCHEMA,
+  PROJECT_FILE_VALUE_BUDGET,
   readProjectFile,
   revisionSizes,
   type RevisionFile,
   type RevisionSource,
 } from "../src/projects/content.js";
+import { decodeMsgpack, MsgpackBudgetError } from "../src/projects/msgpack.js";
 import { encodeMsgpack, realProjectFile } from "./msgpack-fixture.js";
 
 /** A revision, and the paths that have been fetched from it. */
@@ -278,6 +280,42 @@ describe("a project file Team cannot read", () => {
     // orders of magnitude above it — so a file that meets the limit is not a
     // project file that grew, it is something else wearing the name.
     expect(realProjectFile().length * 1000).toBeLessThan(MAX_PROJECT_FILE_BYTES);
+  });
+
+  it("refuses a project file that is small on disk and enormous once decoded", async () => {
+    // The ceiling above is on bytes, and this file is inside it: one array of
+    // empty maps, a byte each, exactly as large as a project file may be. It
+    // was fetched rightly and then decoded into 4.19 million objects, 770 MiB
+    // of them, in more than half a second during which this server answered
+    // nobody, and the pass in src/projects/refresh.ts did it again a minute
+    // later. Any editor of any project could commit one.
+    const count = MAX_PROJECT_FILE_BYTES - 5;
+    const bomb = Buffer.alloc(MAX_PROJECT_FILE_BYTES, 0x80);
+    bomb.writeUInt8(0xdd, 0);
+    bomb.writeUInt32BE(count, 1);
+
+    const started = performance.now();
+    const reason = await refusalFor(revision({ "Harbour.nlproj": bomb }));
+    const elapsed = performance.now() - started;
+
+    expect(reason).toContain("Harbour.nlproj");
+    expect(reason).toContain(`more than ${PROJECT_FILE_VALUE_BUDGET.toLocaleString("en-US")} values`);
+    // Not a heap figure, which belongs to the collector. Undefended this took
+    // 580 ms where it was measured; refused, it is well under one, and 250 ms
+    // is room for a machine with other things to do.
+    expect(elapsed).toBeLessThan(250);
+  });
+
+  it("leaves room for a project file a thousand times as full as a real one", () => {
+    // The reasoning behind the value budget, put somewhere it can fail, as the
+    // ceiling's is above. Counted by spending exactly what the file holds: one
+    // value fewer and Studio's own file is refused.
+    const real = realProjectFile();
+    const values = 105;
+    expect(() => decodeMsgpack(real, values)).not.toThrow();
+    expect(() => decodeMsgpack(real, values - 1)).toThrow(MsgpackBudgetError);
+
+    expect(values * 900).toBeLessThan(PROJECT_FILE_VALUE_BUDGET);
   });
 
   it("does not fetch a story index too large to be one", async () => {

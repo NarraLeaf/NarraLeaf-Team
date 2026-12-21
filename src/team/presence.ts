@@ -479,11 +479,13 @@ export class TeamPresence {
    *
    * ⚠ **Not a secret, and deliberately short enough to read aloud.** Ten thousand
    * values is a number an account on this server could work through, and that is
-   * the accepted shape rather than an oversight: every account here already
-   * reaches every project, so what the code buys is not keeping people out - it is
-   * letting somebody in without having to know whose room it is or find it in a
-   * list. Making it longer, hashing it or expiring it would cost exactly that and
-   * buy nothing this server's own permissions do not already decide.
+   * the accepted shape rather than an oversight: what the code buys is not keeping
+   * people out - it is letting somebody in without having to know whose room it is
+   * or find it in a list. Who may be let in is decided where the code is used, by
+   * their role in the room's project (methods/live.ts), so working through the
+   * numbers finds only rooms the caller could have listed. Making it longer,
+   * hashing it or expiring it would cost exactly that and buy nothing this server's
+   * own permissions do not already decide.
    */
   private mintCode(): string {
     const taken = new Set([...this.sessions.values()].map((session) => session.code));
@@ -525,8 +527,10 @@ export class TeamPresence {
    *
    * Server-wide rather than per project, because that is what a code is for:
    * somebody types four digits without knowing whose room they are looking for, or
-   * even which project it is about. See {@link Presence.mintCode} for why that is
-   * safe to answer and what it is not.
+   * even which project it is about. **Not to be answered to a caller as it is**:
+   * this does not know who is asking, and a room is only ever told to somebody
+   * with a role in its project - methods/live.ts asks that of every answer made
+   * from this. See {@link Presence.mintCode} for what a code is and is not.
    */
   liveByCode(code: string): TeamLiveSession | undefined {
     const session = [...this.sessions.values()].find((each) => each.code === code);
