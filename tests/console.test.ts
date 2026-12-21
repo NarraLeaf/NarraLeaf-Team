@@ -17,6 +17,7 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import { OIDC_CLIENT_ID, OIDC_ISSUER, setPolicy } from "../src/identity/policy.js";
 import { SignInLimiter } from "../src/identity/signin.js";
 import { createUser, disableUser, requireUser, revokeUserTokens } from "../src/identity/users.js";
 import {
@@ -32,6 +33,7 @@ import type { TeamService } from "../src/team/service.js";
 import { GrpcServer } from "../src/grpc/server.js";
 import { ensureCertificates } from "../src/tls/authority.js";
 import { CONSOLE_CSP } from "../src/web/console.js";
+import { OIDC_CALLBACK_PATH, OIDC_START_PATH } from "../src/web/consoleSecurity.js";
 import { originIsOurs, sameOrigin } from "../src/web/origin.js";
 import { UpdateCheck } from "../src/updates.js";
 import { webHandler } from "../src/web/router.js";
@@ -69,7 +71,7 @@ interface Reply {
   readonly body: string;
 }
 
-async function harness(options: { built?: boolean; updates?: UpdateCheck } = {}) {
+async function harness(options: { built?: boolean; updates?: UpdateCheck; log?: (line: string) => void } = {}) {
   const root = await temporaryRoot();
   const layout = identityLayout(root);
   const database = await openMigratedDatabase(layout.databasePath);
@@ -84,6 +86,7 @@ async function harness(options: { built?: boolean; updates?: UpdateCheck } = {})
     healthPort: 1,
     signIns: new SignInLimiter(),
     ...(options.updates === undefined ? {} : { updates: options.updates }),
+    ...(options.log === undefined ? {} : { log: options.log }),
   };
   await createUser(database, hasher, { username: "ada", password: PASSWORD, displayName: "Ada" });
   await createUser(database, hasher, { username: "root", password: PASSWORD, displayName: "Root", groups: ["admin"] });
@@ -468,6 +471,107 @@ describe("the page a request says it came from", () => {
       await listener.close();
     }
   });
+});
+
+describe("single sign-on through a provider", () => {
+  /**
+   * A console whose provider is a listener in this process: enough of one to
+   * be discovered, which is all starting a sign-in asks of it.
+   */
+  async function withProvider() {
+    const lines: string[] = [];
+    const team = await harness({ log: (line) => lines.push(line) });
+    const provider = createServer((request, response) => {
+      const self = `http://${request.headers.host ?? ""}`;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          issuer: self,
+          authorization_endpoint: `${self}/authorize`,
+          token_endpoint: `${self}/token`,
+          jwks_uri: `${self}/keys`,
+        }),
+      );
+    });
+    servers.push(provider);
+    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
+    setPolicy(team.database, OIDC_ISSUER, `http://127.0.0.1:${(provider.address() as AddressInfo).port}`);
+    setPolicy(team.database, OIDC_CLIENT_ID, "team");
+
+    /** Start a sign-in as a browser would, and say what it was sent away with. */
+    const start = async (): Promise<{ state: string; cookie: string }> => {
+      const reply = await team.ask("GET", OIDC_START_PATH);
+      expect(reply.status).toBe(302);
+      const state = new URL(String(reply.headers["location"])).searchParams.get("state") ?? "";
+      return { state, cookie: String(reply.headers["set-cookie"]).split(";")[0] ?? "" };
+    };
+    /** Come back from the provider saying it refused, which needs no provider to say it. */
+    const comeBack = async (state: string, cookie: string, error = "access_denied"): Promise<string> => {
+      const reply = await team.ask(
+        "GET",
+        `${OIDC_CALLBACK_PATH}?state=${encodeURIComponent(state)}&error=${encodeURIComponent(error)}`,
+        { cookie },
+      );
+      expect(reply.status).toBe(302);
+      return String(reply.headers["location"]);
+    };
+    return { ...team, lines, start, comeBack };
+  }
+
+  it("keeps the state it is waiting on in a cookie only a secure page of this server can set", async () => {
+    const team = await withProvider();
+
+    const { state, cookie } = await team.start();
+
+    // The prefix is the browser's promise that nothing in the clear wrote it.
+    // The cookie is what ties the answer to the browser that asked, so one
+    // that a page on http:// could plant lets somebody finish their own
+    // sign-in in another person's browser.
+    expect(cookie).toBe(`__Secure-nlteam_oidc=${state}`);
+    expect(await team.comeBack(state, cookie)).toBe("/console/?sso=refused");
+
+    // The name it used to have is not read any more.
+    const again = await team.start();
+    expect(await team.comeBack(again.state, `nlteam_oidc=${again.state}`)).toBe("/console/?sso=expired");
+  });
+
+  it("writes what the provider said as one quoted line, however it was spelt", async () => {
+    const team = await withProvider();
+    const { state, cookie } = await team.start();
+    const forged = `nothing\nconsole: root signed in through oidc\u001b[2K${"x".repeat(2000)}`;
+
+    await team.comeBack(state, cookie, forged);
+
+    // `error` arrives in a URL anybody can compose once they have started a
+    // sign-in of their own, and the log is read as one event a line.
+    const written = team.lines.filter((line) => line.includes("oidc sign-in refused"));
+    expect(written).toHaveLength(1);
+    expect(written[0]).toContain('the provider said "nothing\\nconsole: root signed in through oidc\\u001b[2K');
+    expect(written[0]).not.toContain("\n");
+    expect(written[0]).not.toContain("\u001b");
+    expect(written[0]?.length).toBeLessThan(400);
+    expect(team.lines.some((line) => line.startsWith("console: root signed in"))).toBe(false);
+  });
+
+  it("lets go of the oldest sign-ins it is waiting on when there are too many, and of no others", async () => {
+    const team = await withProvider();
+
+    const first = await team.start();
+    const started: { state: string; cookie: string }[] = [];
+    for (let index = 0; index < 1001; index += 1) {
+      started.push(await team.start());
+    }
+
+    // Starting one costs nothing and asks nobody who they are. Forgetting
+    // every sign-in in flight when the count passed a thousand meant anybody
+    // could end everybody's, for as long as they kept asking.
+    const recent = started[started.length - 2]!;
+    expect(await team.comeBack(recent.state, recent.cookie)).toBe("/console/?sso=refused");
+    const middle = started[500]!;
+    expect(await team.comeBack(middle.state, middle.cookie)).toBe("/console/?sso=refused");
+    // The oldest is what made room.
+    expect(await team.comeBack(first.state, first.cookie)).toBe("/console/?sso=expired");
+  }, 60_000);
 });
 
 describe("the console's release notice", () => {

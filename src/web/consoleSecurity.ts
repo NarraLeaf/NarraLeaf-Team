@@ -43,7 +43,7 @@ export const OIDC_START_PATH = `${API_PREFIX}/sso/oidc/start`;
 export const OIDC_CALLBACK_PATH = `${API_PREFIX}/sso/oidc/callback`;
 const BACKUPS_PREFIX = `${API_PREFIX}/backups/`;
 const PROJECTS_PREFIX = `${API_PREFIX}/projects/`;
-const OIDC_COOKIE = "nlteam_oidc";
+const OIDC_COOKIE = "__Secure-nlteam_oidc";
 const OIDC_PENDING_MS = 10 * 60_000;
 const DISCOVERY_TTL_MS = 10 * 60_000;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -141,8 +141,36 @@ interface Pending {
   readonly at: number;
 }
 
+/**
+ * The sign-ins that have gone to the provider and not come back, by state.
+ *
+ * Starting one costs nothing and asks nobody who they are, so how many are
+ * kept is bounded, and how the bound is kept matters. When it is reached the
+ * oldest are let go, one for each that arrives. They used to be forgotten all
+ * at once, which let anybody who could reach this server end every sign-in in
+ * flight by asking a thousand times, and go on ending them for as long as
+ * they kept asking. Somebody asking that often still pushes out whoever has
+ * been at the provider's page longest, and no more than that.
+ */
 const pending = new Map<string, Pending>();
+const OIDC_PENDING_LIMIT = 1000;
+
+/** Keep one more, letting go of what has waited too long and then of the oldest while there are too many. */
+function remember(state: string, entry: Pending): void {
+  for (const [key, value] of pending) if (entry.at - value.at > OIDC_PENDING_MS) pending.delete(key);
+  // A Map hands its keys back in the order they were set, and a state is set
+  // once, so the first is the oldest.
+  while (pending.size >= OIDC_PENDING_LIMIT) {
+    const oldest = pending.keys().next();
+    if (oldest.done === true) break;
+    pending.delete(oldest.value);
+  }
+  pending.set(state, entry);
+}
+
 let discovered: { readonly issuer: string; readonly at: number; readonly value: Discovery } | undefined;
+/** How much of a provider's `error` is written to the log. The registered ones are a word or two. */
+const OIDC_ERROR_SHOWN = 120;
 let keySet: { readonly uri: string; readonly at: number; readonly keys: readonly (JsonWebKey & { kid?: string })[] } | undefined;
 
 function base64url(bytes: Buffer): string {
@@ -183,6 +211,17 @@ async function signingKeys(uri: string, refresh: boolean, now = Date.now()): Pro
   return keys;
 }
 
+/**
+ * The cookie that ties a provider's answer to the browser that asked.
+ *
+ * Named with `__Secure-`, which a browser lets only a page it reached over
+ * TLS set. Cookies are shared by every port and both schemes of a host, so
+ * without the prefix whoever can answer a plaintext request for this host can
+ * plant one, start a sign-in of their own, and have somebody else's browser
+ * finish it: that person is then signed in to the console as the attacker
+ * without knowing it. Not `__Host-`, which the session cookie has, because
+ * that forbids the narrower path this one is kept to.
+ */
 function oidcCookie(value: string, maxAge: number): string {
   return `${OIDC_COOKIE}=${value}; Path=${API_PREFIX}/sso/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
@@ -208,8 +247,6 @@ async function oidcStart(service: TeamService, request: IncomingMessage, respons
     return;
   }
   const now = Date.now();
-  for (const [key, value] of pending) if (now - value.at > OIDC_PENDING_MS) pending.delete(key);
-  if (pending.size > 1000) pending.clear();
   let config: Discovery;
   try {
     config = await discovery(issuer, now);
@@ -222,7 +259,7 @@ async function oidcStart(service: TeamService, request: IncomingMessage, respons
   const verifier = base64url(randomBytes(32));
   const nonce = base64url(randomBytes(16));
   const redirectUri = `${origin(service, request)}${OIDC_CALLBACK_PATH}`;
-  pending.set(state, { verifier, nonce, redirectUri, at: now });
+  remember(state, { verifier, nonce, redirectUri, at: now });
   const target = new URL(config.authorization_endpoint);
   target.searchParams.set("response_type", "code");
   target.searchParams.set("client_id", clientId);
@@ -332,8 +369,12 @@ async function oidcCallback(service: TeamService, request: IncomingMessage, resp
     fail("expired", "no sign-in of that state was started from this browser");
     return;
   }
-  if (query.get("error") !== null) {
-    fail("refused", `the provider said ${query.get("error") ?? ""}`);
+  const said = query.get("error");
+  if (said !== null) {
+    // Quoted and cut short. This is a parameter of a URL that anybody who has
+    // started a sign-in of their own can compose, and written as it arrived it
+    // could carry a line break and whatever log line they wanted to follow it.
+    fail("refused", `the provider said ${JSON.stringify(said.slice(0, OIDC_ERROR_SHOWN))}`);
     return;
   }
   const code = query.get("code") ?? "";
