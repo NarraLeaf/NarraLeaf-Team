@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.5]
 
 **Every server should upgrade.** On every earlier version an account of the
 server could delete a project's repository, with every version in it, by
