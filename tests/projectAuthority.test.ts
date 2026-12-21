@@ -270,6 +270,37 @@ describe("the project authority", () => {
     expect(server.serialize().has(otherPath)).toBe(false);
   });
 
+  it("does not bring a file into being under a name no disk should be given, whatever the verb", () => {
+    // A story is a file whose folder is the story's id, and the id is whatever
+    // the edit says. One called CON, or ending in a dot, is a version that
+    // cannot be written on Windows - and after it, no version can.
+    const server = project();
+    const create = (storyId: string) => server.submit({
+      clientId: `s-${storyId}`,
+      by: "mallory",
+      document: { doc: "story", storyId },
+      op: {
+        op: "create-story",
+        entry: { id: storyId, name: "Side", documentPath: `editor/story/stories/${storyId}/storydoc.json`, createdAt: NOW, updatedAt: NOW },
+        document: { ...story(), id: storyId, name: "Side" },
+      },
+    });
+    for (const storyId of ["CON", "nul.d", "a:b", "ends.", "ends ", ".git", "NODE_MODULES"]) {
+      expect({ storyId, answer: create(storyId) }).toMatchObject({ storyId, answer: { kind: "refusal", reason: "rejected" } });
+    }
+    expect(server.seq).toBe(0);
+    expect([...server.paths()].sort()).toEqual([LIBRARY, STORY_PATH].sort());
+    // The library was not left saying there is such a story either.
+    expect((server.file(LIBRARY) as { stories: unknown[] }).stories).toHaveLength(1);
+
+    // An edit to a file the project already has is not judged by that file's name.
+    const held = new ProjectAuthority({
+      files: new Map<string, unknown>([[LIBRARY, library()], ["editor/story/stories/CON/storydoc.json", { ...(story() as object), id: "CON" }]]),
+      clock: () => NOW,
+    });
+    expect(held.submit({ clientId: "e1", by: "alice", document: { doc: "story", storyId: "CON" }, op: insert("r1") })).toMatchObject({ kind: "effect" });
+  });
+
   it("takes a project's first story when it has no story library yet", () => {
     // A project nobody has written a story in has no editor/story/index.json.
     const server = new ProjectAuthority({ files: new Map<string, unknown>(), clock: () => NOW });

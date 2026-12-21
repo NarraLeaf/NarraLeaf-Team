@@ -32,6 +32,7 @@ import {
   type KernelOp,
   type KernelProjectView,
 } from "../../studio-kernel/vendor/kernel.js";
+import { fileNameFault } from "./filePath.js";
 import { unfitForKernel } from "./opShape.js";
 import { heldFileOf } from "./projectFiles.js";
 
@@ -477,6 +478,19 @@ export class ProjectAuthority {
     }
     if (!applied.changed) {
       return refuse("nothing-there");
+    }
+    // A file this edit brings into being, under whatever verb: a story is a file in a folder
+    // named by the story's id, and the id is whatever the edit said. Asked of what the kernel
+    // touched rather than of each verb, so that a verb this file has never heard of is asked too.
+    // Only of a file that was not there: an edit to one the project already holds is not refused
+    // for what somebody once called it. See ./filePath.ts.
+    for (const path of applied.touched) {
+      if (!this.#files.has(path) && work.view.get(path) !== undefined) {
+        const fault = fileNameFault(path);
+        if (fault !== undefined) {
+          return refuse("rejected", { detail: fault });
+        }
+      }
     }
 
     const effect: ProjectEffect = {
