@@ -30,7 +30,15 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { OIDC_CREATE, policySwitch } from "./policy.js";
 import { defaultPasswordHasher } from "./passwords.js";
-import { findUser, findUserById, insertUser, normaliseUsername, prepareUser, type UserRecord } from "./users.js";
+import {
+  findUser,
+  findUserById,
+  insertUser,
+  isLocked,
+  normaliseUsername,
+  prepareUser,
+  type UserRecord,
+} from "./users.js";
 
 export interface ExternalIdentity {
   readonly provider: "oidc" | "ldap";
@@ -74,6 +82,7 @@ function byEmail(database: DatabaseSync, email: string): UserRecord | undefined 
 export type ExternalOutcome =
   | { readonly kind: "matched"; readonly user: UserRecord; readonly created: boolean }
   | { readonly kind: "unknown" }
+  /** An account that may not sign in: disabled, locked, or one that belongs to a machine. */
   | { readonly kind: "disabled" };
 
 export async function externalAccount(
@@ -124,7 +133,10 @@ export async function externalAccount(
     created = true;
     if (user === undefined) return { kind: "unknown" };
   }
-  if (user.disabledAt !== undefined || user.isServiceAccount) {
+  // Locked is asked exactly as the password door asks it (`authenticate` in
+  // ./users.ts): a lock is on the account's sign-ins, whoever put it there,
+  // and a provider vouching for the person does not take it off.
+  if (user.disabledAt !== undefined || user.isServiceAccount || isLocked(user)) {
     return { kind: "disabled" };
   }
   database

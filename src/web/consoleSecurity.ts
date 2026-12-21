@@ -368,7 +368,7 @@ async function oidcCallback(service: TeamService, request: IncomingMessage, resp
   }
   const outcome = await externalAccount(database, oidcIdentity(issuer, claims));
   if (outcome.kind !== "matched") {
-    fail(outcome.kind === "disabled" ? "disabled" : "unknown", outcome.kind === "disabled" ? "that account is disabled" : "no account matches and none is made");
+    fail(outcome.kind === "disabled" ? "disabled" : "unknown", outcome.kind === "disabled" ? "that account is disabled, locked, or a service account" : "no account matches and none is made");
     return;
   }
   const agent = request.headers["user-agent"];

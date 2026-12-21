@@ -37,7 +37,7 @@ import {
   totpState,
   verifySecondFactor,
 } from "../src/identity/totp.js";
-import { createUser, requireUser } from "../src/identity/users.js";
+import { createUser, lockUser, requireUser, unlockUser } from "../src/identity/users.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { extractTarGz, safeTarget, writeTarGzFile, type TarEntry } from "../src/tar.js";
 import { gateCall } from "../src/team/session.js";
@@ -516,6 +516,25 @@ describe("single sign-on", () => {
     const first = await externalAccount(database, { provider: "ldap", subject: "eve", username: "eve" });
     expect(first.kind === "matched" && first.user.username).toBe("eve");
     expect(first.kind === "matched" && first.created).toBe(false);
+  });
+
+  it("refuses an account an operator has locked, for as long as the lock lasts", async () => {
+    const { database } = await team();
+    const eve = { provider: "oidc", subject: `${ISSUER}#eve` } as const;
+    database.prepare("UPDATE users SET email = ? WHERE username = ?").run("eve@example.com", "eve");
+    expect((await externalAccount(database, { ...eve, email: "eve@example.com", emailVerified: true })).kind).toBe("matched");
+
+    // A lock is about the door, and this is a door: the password one already
+    // refuses a locked account, and a provider's yes must not be a way round.
+    lockUser(database, "eve");
+    expect((await externalAccount(database, eve)).kind).toBe("disabled");
+    expect((await externalAccount(database, { provider: "ldap", subject: "eve", username: "eve" })).kind).toBe("disabled");
+
+    lockUser(database, "eve", Date.now() - 1);
+    expect((await externalAccount(database, eve)).kind).toBe("matched");
+    lockUser(database, "eve");
+    unlockUser(database, "eve");
+    expect((await externalAccount(database, eve)).kind).toBe("matched");
   });
 
   it("does not record an address the provider has not verified on an account it makes", async () => {
