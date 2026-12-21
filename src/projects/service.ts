@@ -59,6 +59,7 @@ import {
 } from "../grpc/messages.js";
 import { GrpcServer, type GrpcCall, type GrpcMethod } from "../grpc/server.js";
 import {
+  GRPC_INVALID_ARGUMENT,
   GRPC_PERMISSION_DENIED,
   GRPC_UNAUTHENTICATED,
   GrpcStatusError,
@@ -86,8 +87,8 @@ import { isOperator } from "../identity/users.js";
 import {
   createProject,
   findProject,
+  findProjectById,
   IMPORT_PREFIX,
-  forgetProject,
   listProjects,
   PROJECT_PERMISSIONS,
   projectIdFromResourceId,
@@ -239,7 +240,7 @@ function decided(context: AuthorizationContext, line: string, decision: NewDecis
  */
 function resourceName(context: AuthorizationContext, resourceId: string): string {
   const projectId = projectIdFromResourceId(resourceId);
-  const project = projectId === undefined ? undefined : findProject(context.database, projectId);
+  const project = projectId === undefined ? undefined : findProjectById(context.database, projectId);
   return forLog(project?.name ?? resourceId);
 }
 
@@ -435,7 +436,7 @@ async function checkUserPermission(
     // `identify` already answered the second — a disabled account or a stale
     // token never reaches here.
     const projectId = projectIdFromResourceId(resourceId);
-    const project = projectId === undefined ? undefined : findProject(context.database, projectId);
+    const project = projectId === undefined ? undefined : findProjectById(context.database, projectId);
     if (project === undefined) {
       denied.push({ resourceId, permission: [] });
       const why = "not a project on this server";
@@ -712,7 +713,7 @@ function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCal
   const granted: ResourceClaim[] = [];
   for (const resourceId of request.resourceIds) {
     const projectId = projectIdFromResourceId(resourceId);
-    const project = projectId === undefined ? undefined : findProject(context.database, projectId);
+    const project = projectId === undefined ? undefined : findProjectById(context.database, projectId);
     if (project === undefined) {
       const why = "not a project on this server";
       decided(
@@ -790,34 +791,68 @@ function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCal
   });
 }
 
+/** What every refused creation is told, whichever rule refused it. */
+const MAY_NOT_MAKE_REPOSITORY = "that account may not make this repository";
+
+/** What every refused deletion is told, whichever rule refused it. */
+const MAY_NOT_DELETE_REPOSITORY = "that account may not delete this repository";
+
+/** What a creation or a deletion is told when nobody this server knows is behind it. */
+const NOBODY_BEHIND_IT = "the token presented was not accepted";
+
 /**
- * `RebacApi/CreateResource`: loreserver saying a repository now exists.
+ * Who is behind a call that makes or deletes a repository.
  *
- * Usually this is a second telling of something Team caused: `nlteam project
- * create` recorded the project and then asked for the repository, so the row is
- * already there and there is nothing to do but say so.
+ * A sign-in, or the token this server mints for one call to loreserver. Not the
+ * token this server's own reader holds (`use: "reader"`): that one exists to
+ * read, lasts as long as a sign-in, and is handed to the version-control
+ * library, so what it can be made to do is kept to reading.
+ */
+async function identifyForLifecycle(
+  context: AuthorizationContext,
+  call: GrpcCall,
+): Promise<CallerIdentification> {
+  const token = bearerToken(call.authorization);
+  const taken = { accept: ["repository"] as const };
+  const identification = identifyToken(context.database, context.keys, context.config, token, taken);
+  if (identification.kind === "refused" && identification.reason === "unknown-key") {
+    await context.keys.reload();
+    return identifyToken(context.database, context.keys, context.config, token, taken);
+  }
+  return identification;
+}
+
+/**
+ * `RebacApi/CreateResource`: loreserver asking whether a repository may be
+ * made, before it stores anything of it.
  *
- * A repository Team has never heard of is a different matter, and it used to be
- * let be — which left it unreachable for ever. Nothing on this server reaches a
- * repository that is not one of its projects, so a repository with no row is
- * one nobody can open, including whoever just made it. loreserver forwards the
- * caller's own `authorization` header on this call, so there is somebody to
- * record it against.
+ * loreserver sends this ahead of its first write and makes nothing when the
+ * call is refused, so the answer given here is what decides a creation. This
+ * server used to read the call as news of something already done and answered
+ * OK whatever it found, which left the question unasked: any account could make
+ * a repository on the data port under any name and any id, the id of a project
+ * whose repository had gone included.
  *
- * It is recorded for an admin and for nobody else. This method is served on the
- * same listener every client reaches, and loreserver has no credential of its
- * own, so a call from loreserver and a call somebody made by hand with their
- * own token look the same from here. Recording for whoever asked therefore let
- * any account name the repository of a project that had been taken off the list
- * and become its owner, history and all, and let it make projects where only
- * some accounts may. Everything Studio and the console make arrives with its
- * row already written (above), so what is left is a repository made with a
- * version-control client directly, and putting a repository this server does
- * not list onto the list is an admin's act everywhere else too.
+ * Usually the call is about something Team caused. `nlteam project create`, a
+ * publish from Studio or a package import recorded the project and then asked
+ * loreserver for the repository with a token minted for whoever asked, so the
+ * row is already there and was made by the account the token names. That is
+ * the test: the account that made the row, or an admin. Anybody else naming the
+ * id of a row is making the repository of somebody else's project.
  *
- * The call is answered with OK whatever happens here. The repository exists by
- * the time this arrives; failing the call would report a creation that did
- * happen as one that failed, and would still leave the row unwritten.
+ * A repository Team has never heard of is made for an admin and for nobody
+ * else, and is recorded as a project when it is. Nothing on this server reaches
+ * a repository that is not one of its projects, so one made for anybody else
+ * would be a name taken and space used that nobody could open; and recording
+ * it for whoever asked let any account name the repository of a project that
+ * had been taken off the list and become its owner, history and all. Putting a
+ * repository this server does not list onto the list is an admin's act
+ * everywhere else too.
+ *
+ * This method is served on the same listener every client reaches, and
+ * loreserver has no credential of its own: it forwards the `authorization`
+ * header of whoever called it. A call somebody made by hand looks the same from
+ * here, and is held to the same rule.
  */
 async function createResource(
   context: AuthorizationContext,
@@ -825,42 +860,56 @@ async function createResource(
 ): Promise<Buffer> {
   const request = decodeCreateResourceRequest(call.message);
   const projectId = projectIdFromResourceId(request.resourceId);
-  // The callback proves a repository exists, even if the create RPC later
-  // fails. Permanently disarm the import's conditional cleanup first.
-  if (projectId !== undefined) {
-    context.database.prepare("UPDATE projects SET client_id = NULL WHERE id = ? AND client_id GLOB ?")
-      .run(projectId, `${IMPORT_PREFIX}*`);
-  }
-  const project = projectId === undefined ? undefined : findProject(context.database, projectId);
   // Both of these are whatever loreserver was told by whoever asked it for the
   // repository, so both are rendered once here and used from there.
   const about = `auth: create resource ${forLog(request.resourceId)} ` +
     `"${forLog(request.resourceName)}"`;
 
-  if (project !== undefined) {
-    context.log(`${about}: the project ${project.name}`);
-    return EMPTY_MESSAGE;
-  }
   if (projectId === undefined) {
-    context.log(`${about}: not a resource id this server can read`);
-    return EMPTY_MESSAGE;
+    context.log(`${about}: refused, not a resource id this server can read`);
+    throw new GrpcStatusError(GRPC_PERMISSION_DENIED, MAY_NOT_MAKE_REPOSITORY);
   }
 
-  const caller = await identify(context, call, undefined);
+  const caller = await identifyForLifecycle(context, call);
   if (caller.kind !== "identified") {
-    context.log(`${about}: not recorded, ${describeRefusal(caller.reason)}`);
+    const why = describeRefusal(caller.reason);
+    decided(context, `${about}: refused, ${why}`, {
+      username: UNIDENTIFIED_ACCOUNT,
+      resource: resourceName(context, request.resourceId),
+      allowed: false,
+      detail: `refused, ${why}`,
+    });
+    throw new GrpcStatusError(GRPC_UNAUTHENTICATED, NOBODY_BEHIND_IT);
+  }
+  const refuse = (why: string): GrpcStatusError => {
+    decided(context, `${about}: refused for ${caller.user.username}, ${why}`, {
+      username: caller.user.username,
+      resource: resourceName(context, request.resourceId),
+      allowed: false,
+      detail: `refused, ${why}`,
+    });
+    return new GrpcStatusError(GRPC_PERMISSION_DENIED, MAY_NOT_MAKE_REPOSITORY);
+  };
+
+  // Any row under this id, a package import's private reservation included:
+  // that one is kept off every list until its repository exists, and it is the
+  // very row this call is about.
+  const held = context.database.prepare("SELECT created_by FROM projects WHERE id = ?").get(projectId);
+  if (held !== undefined) {
+    if (held["created_by"] !== caller.user.id && !isOperator(caller.user.groups)) {
+      throw refuse("the project it would be the repository of was made by another account");
+    }
+    // From this answer on a repository may exist, whatever becomes of the
+    // create call afterwards, so an import's conditional cleanup must no longer
+    // take the row away.
+    context.database.prepare("UPDATE projects SET client_id = NULL WHERE id = ? AND client_id GLOB ?")
+      .run(projectId, `${IMPORT_PREFIX}*`);
+    context.log(`${about}: the project ${findProjectById(context.database, projectId)?.name ?? projectId}`);
     return EMPTY_MESSAGE;
   }
 
   if (!isOperator(caller.user.groups)) {
-    const why = "a repository this server did not make is put on its list by an admin";
-    decided(context, `${about}: not recorded for ${caller.user.username}, ${why}`, {
-      username: caller.user.username,
-      resource: resourceName(context, request.resourceId),
-      allowed: false,
-      detail: `not recorded, ${why}`,
-    });
-    return EMPTY_MESSAGE;
+    throw refuse("a repository this server did not ask for is made by an admin");
   }
 
   try {
@@ -871,16 +920,17 @@ async function createResource(
     });
     context.log(`${about}: recorded as ${recorded.name}, made by ${caller.user.username}`);
   } catch (error) {
-    // Said rather than thrown. A repository that exists and has no row is worth
-    // a person looking at, and the line is the only place they would see it.
+    // Refused rather than let through. A repository with no row is one nobody
+    // can open, and the answer here is what would have made it.
     //
     // The sentence is escaped as the name is: a name this server would not
     // accept is refused by quoting it, so what comes back here carries the text
     // that arrived.
     context.log(
-      `${about}: not recorded, ` +
+      `${about}: refused, it could not be recorded: ` +
         `${forLog(error instanceof Error ? error.message : String(error))}`,
     );
+    throw new GrpcStatusError(GRPC_INVALID_ARGUMENT, "this server could not record that repository as a project");
   }
   return EMPTY_MESSAGE;
 }
@@ -907,80 +957,89 @@ function availableProjectName(
 }
 
 /**
- * `RebacApi/DeleteResource`: loreserver saying a repository is gone.
+ * `RebacApi/DeleteResource`: loreserver asking whether a repository may be
+ * deleted, before it deletes anything of it.
+ *
+ * loreserver sends this ahead of the deletion and deletes nothing when the call
+ * is refused. On a server with an authorization service it is the whole of its
+ * test: it asks nothing else first. This server used to read the call as news
+ * of a deletion already done. It kept its own row when the account behind the
+ * call could not have deleted the project, and answered OK either way - so the
+ * row stayed, and the repository went with every version in it, for any account
+ * at all that named its id.
  *
  * What decides it is whether the account behind the call may delete this
  * project: the question `projects.delete` asks, answered by the same rule (an
  * owner, or an admin where `project.delete_by` says so). It has to be asked
  * here as well as there. This method is served on the listener every client
  * reaches, and loreserver has no credential of its own to tell its calls from
- * one somebody made by hand, so "an account is behind it" was the whole test
- * and any account, a viewer included, could take any project off the list with
- * its members, comments and threads. A deletion this server started arrives
- * carrying the token of whoever was allowed to start it, so it passes; and
- * `deleteForever` takes the row itself when this call did not.
+ * one somebody made by hand: it forwards the `authorization` header of whoever
+ * called it. A deletion this server started arrives carrying a token minted for
+ * whoever was allowed to start it, so it passes.
  *
- * The row only ever goes on somebody's behalf, and on the behalf of somebody
- * who may. Of the two ways to be wrong, the stale row is the safer: a project this
- * server holds a row for and loreserver has no repository for denies nobody
- * anything and is one command to take off, while a row dropped on a call from
- * nobody at all would take away everybody's access to a repository that may
- * still be there.
+ * A repository that is no project of this server is refused to everybody.
+ * `projects.delete` deletes one of those for an admin, and writes its row back
+ * before it asks loreserver (./delete.ts), so a deletion this server started
+ * always finds a row here. One that finds none was asked of loreserver
+ * directly, and nothing on this server says whose that repository is.
  *
- * A project that goes this way is as gone as one somebody forgot over the
+ * The project is looked up by its id and by nothing else. A project may be
+ * named anything a name may be, the id of another repository included, and a
+ * lookup that also took names answered for the repository with the role an
+ * account held in a project it had named after it.
+ *
+ * When the deletion is allowed the row goes here, ahead of the repository. A
+ * project that goes this way is as gone as one somebody forgot over the
  * protocol, so the same two things follow it: the disappearance is said out
  * loud through {@link AuthorizationContext.forgotten}, and the reading this
  * server held of the repository goes with it. Neither is reached for from
- * here — see that callback for why.
- *
- * Either way the call is answered with OK. The repository is already gone by
- * the time this arrives, and failing the call would only make loreserver report
- * a delete that did happen as a delete that failed.
+ * here - see that callback for why. Should loreserver then fail to delete, what
+ * is left is a repository on no list, which an admin deletes by its id.
  */
 async function deleteResource(context: AuthorizationContext, call: GrpcCall): Promise<Buffer> {
   const request = decodeDeleteResourceRequest(call.message);
   const projectId = projectIdFromResourceId(request.resourceId);
-  const project = projectId === undefined ? undefined : findProject(context.database, projectId);
-  const caller = await identify(context, call, undefined);
+  const project = projectId === undefined ? undefined : findProjectById(context.database, projectId);
+  const caller = await identifyForLifecycle(context, call);
   const who = caller.kind === "identified" ? caller.user.username : UNIDENTIFIED;
   // The id as it arrived, and the only part of this line that did.
   const asked = forLog(request.resourceId);
-
-  if (project === undefined) {
-    context.log(`auth: delete resource ${who} ${asked}: no project of this Team server`);
-    return EMPTY_MESSAGE;
-  }
-  if (caller.kind !== "identified") {
-    const why = describeRefusal(caller.reason);
-    decided(context, `auth: delete resource ${who} ${asked}: kept, ${why}`, {
-      username: UNIDENTIFIED_ACCOUNT,
-      resource: project.name,
+  const kept = (why: string): void => {
+    decided(context, `auth: delete resource ${who} ${asked}: refused, ${why}`, {
+      username: caller.kind === "identified" ? who : UNIDENTIFIED_ACCOUNT,
+      resource: project?.name ?? asked,
       allowed: false,
-      detail: `kept, ${why}`,
+      detail: `refused, ${why}`,
     });
-    return EMPTY_MESSAGE;
+  };
+
+  if (caller.kind !== "identified") {
+    kept(describeRefusal(caller.reason));
+    throw new GrpcStatusError(GRPC_UNAUTHENTICATED, NOBODY_BEHIND_IT);
+  }
+  if (project === undefined) {
+    kept("no project of this Team server");
+    throw new GrpcStatusError(GRPC_PERMISSION_DENIED, MAY_NOT_DELETE_REPOSITORY);
   }
 
   // The rule `mayRemoveProject` (./answers.ts) applies for `projects.delete`,
   // written out here because that module answers the protocol and this one
-  // must not come to depend on it.
+  // must not come to depend on it. A role is asked for under either setting:
+  // an account with none in this project has nothing to do with it.
   const role = projectRole(context.database, project.id, caller.user);
   const mayDelete =
-    storedProjectDeleters(context.database) === "admins" ? isOperator(caller.user.groups) : role === "owner";
+    role !== undefined &&
+    (storedProjectDeleters(context.database) === "admins" ? isOperator(caller.user.groups) : role === "owner");
   if (!mayDelete) {
-    const why = "that account may not delete this project";
-    decided(context, `auth: delete resource ${who} ${asked}: kept, ${why}`, {
-      username: who,
-      resource: project.name,
-      allowed: false,
-      detail: `kept, ${why}`,
-    });
-    return EMPTY_MESSAGE;
+    kept("that account may not delete this project");
+    throw new GrpcStatusError(GRPC_PERMISSION_DENIED, MAY_NOT_DELETE_REPOSITORY);
   }
 
   // Who is told it went, read before it goes: the member rows go with it.
   const audience = projectAudience(context.database, project.id);
-  forgetProject(context.database, project.id);
+  // By the id column alone, as it was found: `forgetProject` takes a name as
+  // well, and another project may be named after this one's repository.
+  context.database.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
   // Recorded after the project row is gone, and holding the name rather than a
   // reference to it: this is the one decision whose subject no longer exists by
   // the time anybody reads about it.

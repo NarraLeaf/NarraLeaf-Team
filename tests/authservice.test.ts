@@ -21,7 +21,9 @@ import type { GrpcServer } from "../src/grpc/server.js";
 import {
   decodeStatusMessage,
   GRPC_INVALID_ARGUMENT,
+  GRPC_PERMISSION_DENIED,
   GRPC_RESOURCE_EXHAUSTED,
+  GRPC_UNAUTHENTICATED,
   GRPC_UNIMPLEMENTED,
 } from "../src/grpc/status.js";
 import { listDecisions, type RecordedDecision } from "../src/identity/audit.js";
@@ -31,7 +33,7 @@ import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { PROJECT_DELETE_KEY, writeSetting } from "../src/identity/settings.js";
-import { mintToken } from "../src/identity/tokens.js";
+import { mintToken, type TokenPurpose } from "../src/identity/tokens.js";
 import {
   createUser,
   disableUser,
@@ -42,6 +44,8 @@ import {
 import {
   createProject,
   findProject,
+  findProjectById,
+  IMPORT_PREFIX,
   newProjectId,
   resourceIdOf,
 } from "../src/projects/registry.js";
@@ -89,7 +93,7 @@ interface Harness {
   readonly forgotten: string[];
   user(username: string, groups?: readonly string[]): Promise<UserRecord>;
   /** A token for `user`, as an `authorization` header value. */
-  bearer(user: UserRecord, options?: { readonly now?: Date }): string;
+  bearer(user: UserRecord, options?: { readonly now?: Date; readonly purpose?: TokenPurpose }): string;
   check(authorization: string | undefined, resourceIds: readonly string[]): Promise<string[]>;
   lookup(authorization: string | undefined): Promise<string[]>;
 }
@@ -623,8 +627,79 @@ describe("LookupUserPermissions", () => {
   });
 });
 
+describe("a project named after another repository", () => {
+  // A project may be named anything a name may be, and thirty-two hexadecimal
+  // characters is a name. Every question this service is asked names a
+  // repository by its id, so a lookup that also took names answered for that
+  // repository with the role somebody held in a project they had named after it.
+  it("opens nothing but its own repository", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const bob = await team.user("bob");
+    const hers = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    removeProjectMember(team.database, hers.id, bob.id);
+    // A repository on no list: a project taken off it, its history still there.
+    const leftover = newProjectId();
+
+    const afterHers = createProject(team.database, { id: newProjectId(), name: hers.id, createdBy: bob.id });
+    const afterLeftover = createProject(team.database, { id: newProjectId(), name: leftover, createdBy: bob.id });
+
+    expect(await team.check(team.bearer(bob), [resourceIdOf(hers.id)])).toEqual([]);
+    expect(await team.check(team.bearer(bob), [resourceIdOf(leftover)])).toEqual([]);
+    // His own two are his, under their own ids.
+    expect(await team.check(team.bearer(bob), [resourceIdOf(afterHers.id)])).toEqual([resourceIdOf(afterHers.id)]);
+    expect(await team.check(team.bearer(bob), [resourceIdOf(afterLeftover.id)])).toEqual([
+      resourceIdOf(afterLeftover.id),
+    ]);
+  });
+});
+
 describe("the resource lifecycle calls", () => {
-  it("records a repository loreserver says it created", async () => {
+  /** How a call ended: "ok", or the gRPC status it was refused with. */
+  const ending = async (
+    team: Harness,
+    path: string,
+    message: Uint8Array,
+    authorization: string | undefined,
+  ): Promise<"ok" | number> => {
+    try {
+      await unaryCall({
+        url: team.server.url,
+        path,
+        message,
+        ...(authorization === undefined ? {} : { authorization }),
+        timeoutMs: 5000,
+      });
+      return "ok";
+    } catch (error) {
+      if (error instanceof GrpcCallError) {
+        return error.status;
+      }
+      throw error;
+    }
+  };
+  /** loreserver asking whether `repositoryId` may be made, for whoever `authorization` names. */
+  const make = (team: Harness, repositoryId: string, name: string, authorization: string | undefined) =>
+    ending(
+      team,
+      METHOD_CREATE_RESOURCE,
+      encodeCreateResourceRequest({ resourceId: resourceIdOf(repositoryId), resourceName: name }),
+      authorization,
+    );
+  /** loreserver asking whether `repositoryId` may be deleted, for whoever `authorization` names. */
+  const remove = (team: Harness, repositoryId: string, authorization: string | undefined) =>
+    ending(
+      team,
+      METHOD_DELETE_RESOURCE,
+      encodeDeleteResourceRequest({ resourceId: resourceIdOf(repositoryId) }),
+      authorization,
+    );
+
+  // loreserver asks before it stores or deletes anything, and does neither when
+  // it is refused. So every "refused" below is a repository not made or not
+  // deleted, and every "ok" is one that is.
+
+  it("lets the account that made a project make its repository", async () => {
     const team = await harness();
     const ada = await team.user("ada");
     const project = createProject(team.database, {
@@ -633,103 +708,193 @@ describe("the resource lifecycle calls", () => {
       createdBy: ada.id,
     });
 
-    const reply = await unaryCall({
-      url: team.server.url,
-      path: METHOD_CREATE_RESOURCE,
-      message: encodeCreateResourceRequest({
-        resourceId: resourceIdOf(project.id),
-        resourceName: "harbour",
-      }),
-      timeoutMs: 5000,
-    });
-
-    // An empty message, which is what CreateResourceResponse is.
-    expect(reply).toHaveLength(0);
+    expect(await make(team, project.id, "harbour", team.bearer(ada, { purpose: "repository" }))).toBe("ok");
     expect(team.log.at(-1)).toContain("the project harbour");
     expect(findProject(team.database, project.id)).toBeDefined();
   });
 
-  it("forgets a project when an account of this server is behind the deletion", async () => {
+  it("makes no repository for a call nobody is behind", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+
+    expect(await make(team, project.id, "harbour", undefined)).toBe(GRPC_UNAUTHENTICATED);
+    expect(await make(team, newProjectId(), "lighthouse", undefined)).toBe(GRPC_UNAUTHENTICATED);
+    expect(findProject(team.database, "lighthouse")).toBeUndefined();
+  });
+
+  it("makes the repository of a project for whoever made the project, or an admin", async () => {
+    // A row with no repository behind it: one whose repository has gone, or one
+    // written a moment ago by a create that has not reached loreserver yet.
     const team = await harness();
     const ada = await team.user("ada");
     const bob = await team.user("bob");
-    const project = createProject(team.database, {
-      id: newProjectId(),
-      name: "harbour",
-      createdBy: ada.id,
-    });
-    const remove = async (authorization: string | undefined): Promise<void> => {
-      await unaryCall({
-        url: team.server.url,
-        path: METHOD_DELETE_RESOURCE,
-        message: encodeDeleteResourceRequest({ resourceId: resourceIdOf(project.id) }),
-        ...(authorization === undefined ? {} : { authorization }),
-        timeoutMs: 5000,
-      });
-    };
-
-    // Nobody is nobody, whoever else may be an account here.
-    await remove(undefined);
-    expect(findProject(team.database, project.id)).toBeDefined();
-
-    // Bob can open the project and cannot delete it over the protocol, so a
-    // call in his name does not take it off the list either: this method is
-    // served to anybody who can reach the port, not only to loreserver.
-    await remove(team.bearer(bob));
-    expect(findProject(team.database, project.id)).toBeDefined();
-    expect(team.log.at(-1)).toContain("kept");
-
-    // Ada owns it.
-    await remove(team.bearer(ada));
-    expect(findProject(team.database, project.id)).toBeUndefined();
-  });
-
-  it("forgets a project for an admin, and for nobody else once deleting is the admins' to do", async () => {
-    const team = await harness();
-    const ada = await team.user("ada");
     const root = await team.user("root", ["admin"]);
     const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
-    const remove = async (authorization: string): Promise<void> => {
-      await unaryCall({
-        url: team.server.url,
-        path: METHOD_DELETE_RESOURCE,
-        message: encodeDeleteResourceRequest({ resourceId: resourceIdOf(project.id) }),
-        authorization,
-        timeoutMs: 5000,
-      });
-    };
-    writeSetting(team.database, PROJECT_DELETE_KEY, "admins");
 
-    await remove(team.bearer(ada));
-    expect(findProject(team.database, project.id)).toBeDefined();
-
-    await remove(team.bearer(root));
-    expect(findProject(team.database, project.id)).toBeUndefined();
+    // Bob can open the project. The repository members would open is still not his to supply.
+    expect(await make(team, project.id, "harbour", team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
+    expect(team.log.at(-1)).toContain("refused for bob");
+    expect(await make(team, project.id, "harbour", team.bearer(root))).toBe("ok");
   });
 
-  it("records a repository this server did not make only for an admin", async () => {
+  it("makes a repository this server did not ask for only for an admin, and records it", async () => {
     // The door a project taken off the list could be walked back in through: the id of its
     // repository, a name, and any account's own token made that account its owner.
     const team = await harness();
     const bob = await team.user("bob");
     const root = await team.user("root", ["admin"]);
     const repositoryId = newProjectId();
-    const tell = async (authorization: string): Promise<void> => {
-      await unaryCall({
-        url: team.server.url,
-        path: METHOD_CREATE_RESOURCE,
-        message: encodeCreateResourceRequest({ resourceId: resourceIdOf(repositoryId), resourceName: "harbour" }),
-        authorization,
-        timeoutMs: 5000,
-      });
-    };
 
-    await tell(team.bearer(bob));
+    expect(await make(team, repositoryId, "harbour", team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
     expect(findProject(team.database, repositoryId)).toBeUndefined();
-    expect(team.log.at(-1)).toContain("not recorded");
+    expect(team.log.at(-1)).toContain("refused for bob");
 
-    await tell(team.bearer(root));
+    expect(await make(team, repositoryId, "harbour", team.bearer(root))).toBe("ok");
     expect(findProject(team.database, repositoryId)).toMatchObject({ name: "harbour", createdBy: root.id });
+  });
+
+  it("makes no repository it could not record as a project", async () => {
+    const team = await harness();
+    const root = await team.user("root", ["admin"]);
+    const repositoryId = newProjectId();
+
+    // Not a name this server gives a project, and so not one it can list.
+    expect(await make(team, repositoryId, "a name with spaces", team.bearer(root))).toBe(GRPC_INVALID_ARGUMENT);
+    expect(findProjectById(team.database, repositoryId)).toBeUndefined();
+  });
+
+  it("keeps a package import's reservation from everybody but the account importing", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const bob = await team.user("bob");
+    const reserved = newProjectId();
+    createProject(team.database, {
+      id: reserved,
+      name: "harbour",
+      createdBy: ada.id,
+      clientId: `${IMPORT_PREFIX}one`,
+      members: false,
+    });
+    const ticket = (): unknown =>
+      team.database.prepare("SELECT client_id FROM projects WHERE id = ?").get(reserved)?.["client_id"];
+
+    // Refused, and the import may still take its row back if it fails.
+    expect(await make(team, reserved, "harbour", team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
+    expect(ticket()).toBe(`${IMPORT_PREFIX}one`);
+    expect(await make(team, reserved, "harbour", undefined)).toBe(GRPC_UNAUTHENTICATED);
+    expect(ticket()).toBe(`${IMPORT_PREFIX}one`);
+
+    // Allowed, so a repository may exist from here on and the row stays whatever follows.
+    expect(await make(team, reserved, "harbour", team.bearer(ada, { purpose: "repository" }))).toBe("ok");
+    expect(ticket()).toBeNull();
+    expect(findProjectById(team.database, reserved)).toMatchObject({ name: "harbour" });
+  });
+
+  it("deletes a project's repository for an account that may delete the project, and for nobody else", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const bob = await team.user("bob");
+    const eve = await team.user("eve");
+    const project = createProject(team.database, {
+      id: newProjectId(),
+      name: "harbour",
+      createdBy: ada.id,
+    });
+    removeProjectMember(team.database, project.id, eve.id);
+
+    // Nobody is nobody, whoever else may be an account here.
+    expect(await remove(team, project.id, undefined)).toBe(GRPC_UNAUTHENTICATED);
+    expect(findProject(team.database, project.id)).toBeDefined();
+
+    // Bob can open the project and cannot delete it over the protocol, so
+    // loreserver is not told it may delete the repository in his name either.
+    expect(await remove(team, project.id, team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
+    expect(findProject(team.database, project.id)).toBeDefined();
+    expect(team.log.at(-1)).toContain("refused, that account may not delete this project");
+
+    // Eve has no role in it at all, and knows its id.
+    expect(await remove(team, project.id, team.bearer(eve))).toBe(GRPC_PERMISSION_DENIED);
+    expect(findProject(team.database, project.id)).toBeDefined();
+
+    // Every refusal is on the record, under the account it was refused to.
+    expect(
+      listDecisions(team.database)
+        .filter((decision) => !decision.allowed)
+        .map((decision) => decision.username)
+        .sort(),
+    ).toEqual(["bob", "eve", "unknown"]);
+
+    // Ada owns it: with a sign-in, or with the token this server mints for the one call.
+    expect(await remove(team, project.id, team.bearer(ada, { purpose: "repository" }))).toBe("ok");
+    expect(findProject(team.database, project.id)).toBeUndefined();
+  });
+
+  it("deletes for an admin, and for nobody else once deleting is the admins' to do", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const root = await team.user("root", ["admin"]);
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    writeSetting(team.database, PROJECT_DELETE_KEY, "admins");
+
+    expect(await remove(team, project.id, team.bearer(ada))).toBe(GRPC_PERMISSION_DENIED);
+    expect(findProject(team.database, project.id)).toBeDefined();
+
+    expect(await remove(team, project.id, team.bearer(root))).toBe("ok");
+    expect(findProject(team.database, project.id)).toBeUndefined();
+  });
+
+  it("deletes no repository that is not a project here, whoever asks", async () => {
+    // `projects.delete` deletes one of these for an admin and writes its row
+    // back first, so a deletion this server started never arrives without one.
+    const team = await harness();
+    const bob = await team.user("bob");
+    const root = await team.user("root", ["admin"]);
+    const leftover = newProjectId();
+
+    expect(await remove(team, leftover, team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
+    expect(await remove(team, leftover, team.bearer(root))).toBe(GRPC_PERMISSION_DENIED);
+    expect(team.log.at(-1)).toContain("no project of this Team server");
+  });
+
+  it("is not answered by a project that is merely named after the repository", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const bob = await team.user("bob");
+    const hers = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    removeProjectMember(team.database, hers.id, bob.id);
+    const leftover = newProjectId();
+    // Bob owns both of these, and neither is the repository it is named after.
+    const afterHers = createProject(team.database, { id: newProjectId(), name: hers.id, createdBy: bob.id });
+    const afterLeftover = createProject(team.database, { id: newProjectId(), name: leftover, createdBy: bob.id });
+
+    expect(await remove(team, hers.id, team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
+    expect(await remove(team, leftover, team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
+    expect(await make(team, leftover, "harbour-again", team.bearer(bob))).toBe(GRPC_PERMISSION_DENIED);
+    expect(findProjectById(team.database, hers.id)).toBeDefined();
+    expect(findProjectById(team.database, afterHers.id)).toBeDefined();
+    expect(findProjectById(team.database, afterLeftover.id)).toBeDefined();
+
+    // And hers going takes hers alone: his project of that name is another row.
+    expect(await remove(team, hers.id, team.bearer(ada))).toBe("ok");
+    expect(findProjectById(team.database, hers.id)).toBeUndefined();
+    expect(findProjectById(team.database, afterHers.id)).toMatchObject({ name: hers.id });
+  });
+
+  it("takes no token minted for this server's own reading", async () => {
+    // That token lasts as long as a sign-in and is handed to the version-control
+    // library, so what it can be made to do is kept to reading.
+    const team = await harness();
+    const ada = await team.user("ada");
+    const root = await team.user("root", ["admin"]);
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+
+    expect(await remove(team, project.id, team.bearer(ada, { purpose: "reader" }))).toBe(GRPC_UNAUTHENTICATED);
+    expect(findProject(team.database, project.id)).toBeDefined();
+    expect(await make(team, newProjectId(), "lighthouse", team.bearer(root, { purpose: "reader" }))).toBe(
+      GRPC_UNAUTHENTICATED,
+    );
+    expect(findProject(team.database, "lighthouse")).toBeUndefined();
   });
 
   it("says a project has gone once it has, and says nothing about one it kept", async () => {
@@ -744,27 +909,18 @@ describe("the resource lifecycle calls", () => {
       name: "harbour",
       createdBy: ada.id,
     });
-    const remove = async (authorization: string | undefined): Promise<void> => {
-      await unaryCall({
-        url: team.server.url,
-        path: METHOD_DELETE_RESOURCE,
-        message: encodeDeleteResourceRequest({ resourceId: resourceIdOf(project.id) }),
-        ...(authorization === undefined ? {} : { authorization }),
-        timeoutMs: 5000,
-      });
-    };
 
     // The row was kept, so there is nothing to say: an announcement here would
     // have every open Studio drop a project that is still on this server.
-    await remove(undefined);
+    expect(await remove(team, project.id, undefined)).toBe(GRPC_UNAUTHENTICATED);
     expect(team.forgotten).toEqual([]);
 
-    await remove(team.bearer(ada));
+    expect(await remove(team, project.id, team.bearer(ada))).toBe("ok");
     expect(team.forgotten).toEqual([project.id]);
 
-    // And a second delete of a project that has already gone says it again to
-    // nobody, because there is no longer a row to forget.
-    await remove(team.bearer(ada));
+    // And a second delete of a project that has already gone is refused and
+    // says it again to nobody, because there is no longer a row to forget.
+    expect(await remove(team, project.id, team.bearer(ada))).toBe(GRPC_PERMISSION_DENIED);
     expect(team.forgotten).toEqual([project.id]);
   });
 });

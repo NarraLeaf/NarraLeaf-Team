@@ -73,12 +73,21 @@ threads and comments hanging off that row. Nobody can open the project
 afterwards, because a repository with no row is not one of this server's
 projects.
 
-The version-control server tells Team when a repository is made or deleted, on
-the listener every client reaches and with no credential of its own, so the same
-two calls can be made by hand by anybody with a token. They are held to the
-rules the protocol has: a deletion takes the row only for an account that may
-delete the project, and a repository this server did not make is put on its list
-only for an operator.
+The version-control server asks Team before it makes a repository and before it
+deletes one, and does neither when Team refuses. It asks on the listener every
+client reaches and with no credential of its own, passing on the authorization
+of whoever called it, so the same two calls can be made by hand by anybody with
+a token. They are held to the rules the protocol has. A repository is deleted
+only for an account that may delete the project. The repository of a project is
+made only for the account that made the project, or an operator. A repository
+this server did not ask for is made, and put on its list, only for an operator;
+and one that is no project of this server is deleted for nobody this way, since
+`projects.delete` is how an operator deletes it.
+
+Every question the version-control server asks names a repository by its id,
+and it is answered from the id alone. A project may be given any name a name may
+be, the id of another repository included, and holds nothing of that repository
+by it.
 
 It is recovered with `nlteam project create <name> --repository <id>` against the
 repository that never moved. See
@@ -497,10 +506,11 @@ whose token has not yet expired, because these two calls do not come back to ask
 
 There is no point at which Team could intercept it. Team is not a data-plane
 proxy: every byte between Studio and the version-control server goes direct, and
-the only calls Team makes are `RepositoryCreate` and `RepositoryGet`. The
-version-control server decides for itself which of its own methods put a question
-to the authorization service, and for these two it puts none. This is a property
-of the storage a deployment runs.
+the only calls Team makes are `RepositoryCreate`, `RepositoryGet` and
+`RepositoryDelete`. The version-control server decides for itself which of its
+own methods put a question to the authorization service, and for these two it
+puts none. This is a property of the storage a deployment runs: the
+version-control server asks about both from 0.9.0 on, and Team runs 0.8.6.
 
 Two things narrow it.
 
