@@ -21,6 +21,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 
+import { settleDeparture } from "../collab/departure.js";
 import { integerColumn, textColumn, type Row } from "../identity/database.js";
 import { storedProjectAccess } from "../identity/settings.js";
 import { isOperator, type UserRecord } from "../identity/users.js";
@@ -320,6 +321,7 @@ export function setProjectMember(
       Date.now(),
       areas === undefined ? null : JSON.stringify(areas),
     );
+  settleDeparture(database, input.userId, input.projectId);
   const member = findProjectMember(database, input.projectId, input.userId);
   if (member === undefined) {
     throw new Error(`the member row for ${input.userId} in ${input.projectId} was not written`);
@@ -341,6 +343,7 @@ export function removeProjectMember(database: DatabaseSync, projectId: string, u
   const result = database
     .prepare("DELETE FROM project_members WHERE project_id = ? AND user_id = ?")
     .run(projectId, userId);
+  settleDeparture(database, userId, projectId);
   return Number(result.changes) > 0;
 }
 

@@ -16,10 +16,11 @@ import {
   recordCommits,
   recordEdit,
 } from "../src/collab/activity.js";
+import { createMilestone, listMilestones } from "../src/collab/milestones.js";
 import { listNotifications, markRead, mentionsIn, notify } from "../src/collab/notifications.js";
-import { createTodo, listTodos, TodoRefusal, updateTodo } from "../src/collab/todos.js";
+import { createTodo, deleteTodo, findTodo, listTodos, maySeeTodo, TodoRefusal, updateTodo } from "../src/collab/todos.js";
 import { identityConfig } from "../src/identity/config.js";
-import { openMigratedDatabase } from "../src/identity/database.js";
+import { migrate, openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
@@ -27,6 +28,9 @@ import { createUser, requireUser } from "../src/identity/users.js";
 import { createWebSession, WEB_SESSION_COOKIE } from "../src/identity/websessions.js";
 import { removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
+import { collabMethods } from "../src/team/methods/collab.js";
+import type { MethodContext } from "../src/team/methods.js";
+import { TEAM_METHODS } from "../src/team/protocol.js";
 import { judgeTopic } from "../src/team/topics.js";
 import type { TeamService } from "../src/team/service.js";
 import { webHandler } from "../src/web/router.js";
@@ -62,6 +66,37 @@ async function team() {
   removeProjectMember(database, project.id, user("nora").id);
   return { root, database, user, project };
 }
+
+/** What a handler announced, and to whom, where it narrowed that. */
+interface Told {
+  readonly topic: string;
+  readonly payload: unknown;
+  readonly audience?: ReadonlySet<string>;
+}
+
+function contextFor(database: DatabaseSync, name: string, told: Told[] = []): MethodContext {
+  const user = requireUser(database, name);
+  return {
+    options: { database } as unknown as MethodContext["options"],
+    user,
+    account: { username: user.username, displayName: user.displayName } as unknown as MethodContext["account"],
+    publish: (topic, payload, audience) => told.push({ topic, payload, ...(audience === undefined ? {} : { audience }) }),
+    connection: { id: "c", kernel: { agree: () => {}, forget: () => {}, agreed: () => true } },
+    presence: {} as MethodContext["presence"],
+  };
+}
+
+function method(name: string) {
+  const found = collabMethods().find((candidate) => candidate.name === name);
+  if (found === undefined) throw new Error(`no method ${name}`);
+  return (params: unknown, context: MethodContext) => Promise.resolve().then(() => found.handle(params, context)) as Promise<Record<string, unknown>>;
+}
+
+/**
+ * The migration that clears the dates an older build stored out of range. Renumber it here when
+ * the migration is renumbered: everything from it onwards is replayed below.
+ */
+const DATE_REPAIR_MIGRATION = 34;
 
 describe("activity", () => {
   it("leaves out the versions a team project's server wrote, which are under the server's own account", async () => {
@@ -192,6 +227,165 @@ describe("to-dos", () => {
 
     const given = createTodo(database, user("ada"), { title: "look at it", projectId: project.id, visibility: "project", assigneeId: user("bob").id });
     expect(updateTodo(database, user("bob"), given.id, { status: "done" }).status).toBe("done");
+  });
+});
+
+describe("a project's to-do, and its maker who now only reads the project", () => {
+  it("is read by them and changed by them no more: not retitled, given away, taken back or deleted", async () => {
+    const { database, user, project } = await team();
+    const todo = createTodo(database, user("bob"), { title: "draw the harbour", projectId: project.id, visibility: "project" });
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "viewer" });
+    const refused = (attempt: () => unknown) => {
+      try {
+        attempt();
+      } catch (error) {
+        return (error as TodoRefusal).code;
+      }
+      return "done";
+    };
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { title: "renamed" }))).toBe("refused");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { assigneeId: user("ada").id }))).toBe("refused");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { status: "done" }))).toBe("refused");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { visibility: "private" }))).toBe("refused");
+    expect(refused(() => deleteTodo(database, user("bob"), todo.id))).toBe("refused");
+    expect(findTodo(database, todo.id)).toMatchObject({ title: "draw the harbour", status: "open", visibility: "project" });
+    expect(listTodos(database, user("bob"), { projectId: project.id, includeDone: false }).map((each) => each.id)).toEqual([todo.id]);
+
+    // Given to them, they move it along like any assignee; and an owner of the project tidies it.
+    updateTodo(database, user("ada"), todo.id, { assigneeId: user("bob").id });
+    expect(updateTodo(database, user("bob"), todo.id, { status: "doing" }).status).toBe("doing");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { status: "done", title: "and renamed" }))).toBe("refused");
+
+    // As somebody who writes in the project again, it is theirs to change again.
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "reviewer" });
+    expect(updateTodo(database, user("bob"), todo.id, { title: "draw the harbour at night" }).title).toBe("draw the harbour at night");
+    expect(deleteTodo(database, user("bob"), todo.id)?.id).toBe(todo.id);
+  });
+});
+
+describe("a project's to-do, and somebody who is no longer in the project", () => {
+  /**
+   * Bob made a to-do the project sees and was given another; ada, who owns the project, has
+   * written in both since. Then bob is taken out. The second is given back to him underneath,
+   * as a server upgraded to this build holds it: assignments made before departures were
+   * settled are still on their rows.
+   */
+  async function afterBobLeft() {
+    const made = await team();
+    const { database, user, project } = made;
+    const his = createTodo(database, user("bob"), { title: "bob's idea", projectId: project.id, visibility: "project" });
+    const given = createTodo(database, user("ada"), { title: "for bob", projectId: project.id, visibility: "project", assigneeId: user("bob").id });
+    const note = createTodo(database, user("bob"), { title: "bob's own note", projectId: project.id });
+    updateTodo(database, user("ada"), his.id, { body: "the launch date, which is not public" });
+    removeProjectMember(database, project.id, user("bob").id);
+    database.prepare("UPDATE todos SET assignee_id = ? WHERE id = ?").run(user("bob").id, given.id);
+    return { ...made, his, given, note };
+  }
+
+  it("is not read by them: not listed, not seen, whether they made it or were given it", async () => {
+    const { database, user, his, given, note } = await afterBobLeft();
+    expect(maySeeTodo(database, findTodo(database, his.id)!, user("bob"))).toBe(false);
+    expect(maySeeTodo(database, findTodo(database, given.id)!, user("bob"))).toBe(false);
+    // What stays his is what was only ever his: a note nobody else could read or write.
+    expect(listTodos(database, user("bob"), { includeDone: true }).map((todo) => todo.id)).toEqual([note.id]);
+    expect(maySeeTodo(database, findTodo(database, his.id)!, user("ada"))).toBe(true);
+  });
+
+  it("is not changed, moved out or deleted by them", async () => {
+    const { database, user, his, given } = await afterBobLeft();
+    const code = (attempt: () => unknown) => {
+      try {
+        attempt();
+      } catch (error) {
+        return (error as TodoRefusal).code;
+      }
+      return "done";
+    };
+    // Taking it out of the project would take what ada wrote since with it.
+    expect(code(() => updateTodo(database, user("bob"), his.id, { projectId: null, visibility: "private" }))).toBe("not-found");
+    expect(code(() => updateTodo(database, user("bob"), his.id, { title: "mine again" }))).toBe("not-found");
+    expect(code(() => updateTodo(database, user("bob"), given.id, { status: "done" }))).toBe("not-found");
+    expect(deleteTodo(database, user("bob"), his.id)).toBeUndefined();
+    expect(findTodo(database, his.id)).toMatchObject({ title: "bob's idea", visibility: "project", body: "the launch date, which is not public" });
+    // Nor handed back to them by somebody tidying the board.
+    expect(code(() => updateTodo(database, user("ada"), his.id, { visibility: "private" }))).toBe("refused");
+    expect(findTodo(database, his.id)?.visibility).toBe("project");
+  });
+
+  it("is not told to them when somebody changes it, or when it goes", async () => {
+    const { database, user, project, his, given } = await afterBobLeft();
+    const told: Told[] = [];
+    await method(TEAM_METHODS.todosUpdate)({ todo: his.id, title: "renamed by ada" }, contextFor(database, "ada", told));
+    await method(TEAM_METHODS.todosUpdate)({ todo: given.id, body: "more that is not public" }, contextFor(database, "ada", told));
+    await method(TEAM_METHODS.todosDelete)({ todo: given.id }, contextFor(database, "ada", told));
+    const bobs = `account:${user("bob").id}/todos`;
+    expect(told.filter((event) => event.topic === bobs || event.audience?.has(user("bob").id) === true)).toEqual([]);
+    // The project still hears, and so does ada on her own topic.
+    expect(told.filter((event) => event.topic === `project:${project.id}/todos`)).toHaveLength(3);
+    expect(told.some((event) => event.topic === `account:${user("ada").id}/todos`)).toBe(true);
+  });
+
+  it("is still told to a member who can no longer see it, as having gone and nothing more", async () => {
+    const { database, user, project } = await team();
+    const todo = createTodo(database, user("ada"), { title: "for bob", projectId: project.id, visibility: "project", assigneeId: user("bob").id });
+    const told: Told[] = [];
+    await method(TEAM_METHODS.todosUpdate)({ todo: todo.id, assignee: null, visibility: "private" }, contextFor(database, "ada", told));
+    expect(told.filter((event) => event.topic === `account:${user("bob").id}/todos`).map((event) => event.payload)).toEqual([
+      { kind: "todo-removed", todo: todo.id },
+    ]);
+  });
+});
+
+describe("a to-do's due date", () => {
+  it("is a whole number of milliseconds a date can hold, and anything else is refused before it is stored", async () => {
+    const { database, user, project } = await team();
+    const create = method(TEAM_METHODS.todosCreate);
+    const update = method(TEAM_METHODS.todosUpdate);
+    const kept = createTodo(database, user("ada"), { title: "kept", projectId: project.id, visibility: "project", dueAt: 8.64e15 });
+    for (const dueAt of [-1e16, 1e16, 2 ** 53, 8.64e15 + 2, 1.5, Number.MAX_VALUE]) {
+      await expect(create({ title: "x", dueAt }, contextFor(database, "ada"))).rejects.toMatchObject({ code: "bad-params" });
+      await expect(update({ todo: kept.id, dueAt }, contextFor(database, "ada"))).rejects.toMatchObject({ code: "bad-params" });
+      // And underneath, for a caller that is not a session: a template being applied, a test.
+      expect(() => createTodo(database, user("ada"), { title: "x", dueAt })).toThrow(TodoRefusal);
+      expect(() => updateTodo(database, user("ada"), kept.id, { dueAt })).toThrow(TodoRefusal);
+    }
+    // Nothing was written on the way to being refused, and the list every member reads still reads.
+    expect(listTodos(database, user("bob"), { projectId: project.id, includeDone: true }).map((todo) => [todo.title, todo.dueAt])).toEqual([
+      ["kept", 8.64e15],
+    ]);
+    const made = await create({ title: "before the epoch", dueAt: -86_400_000 }, contextFor(database, "ada"));
+    expect(made["todo"]).toMatchObject({ dueAt: -86_400_000 });
+    expect((await update({ todo: kept.id, dueAt: null }, contextFor(database, "ada")))["todo"]).not.toHaveProperty("dueAt");
+  });
+
+  it("is cleared by a migration where an older build stored one no read can hand back", async () => {
+    const { database, user, project } = await team();
+    const todo = createTodo(database, user("ada"), { title: "poisoned", projectId: project.id, visibility: "project", dueAt: 5 });
+    const fine = createTodo(database, user("ada"), { title: "fine", projectId: project.id, visibility: "project", dueAt: 7 });
+    const milestone = createMilestone(database, user("ada"), { projectId: project.id, name: "Demo", revision: "r1", dueAt: 9 });
+    createMilestone(database, user("ada"), { projectId: project.id, name: "Fest", revision: "r2", dueAt: 11 });
+    // As `todos.create {dueAt: -1e16}` left it before the check: the column takes it, and no read gives it back.
+    database.prepare("UPDATE todos SET due_at = ? WHERE id = ?").run(-1e16, todo.id);
+    database.prepare("UPDATE milestones SET due_at = ? WHERE id = ?").run(1e16, milestone.id);
+    expect(() => listTodos(database, user("bob"), { projectId: project.id, includeDone: true })).toThrow(/too large/);
+    expect(() => listMilestones(database, user("bob"), project.id)).toThrow(/too large/);
+    expect(() => updateTodo(database, user("ada"), todo.id, { dueAt: null })).toThrow(/too large/);
+
+    database.prepare("DELETE FROM schema_version WHERE version >= ?").run(DATE_REPAIR_MIGRATION);
+    migrate(database);
+
+    expect(new Map(listTodos(database, user("bob"), { projectId: project.id, includeDone: true }).map((each) => [each.id, each.dueAt]))).toEqual(
+      new Map([
+        [todo.id, undefined],
+        [fine.id, 7],
+      ]),
+    );
+    expect(new Map(listMilestones(database, user("bob"), project.id).map((each) => [each.name, each.dueAt]))).toEqual(
+      new Map([
+        ["Demo", undefined],
+        ["Fest", 11],
+      ]),
+    );
   });
 });
 

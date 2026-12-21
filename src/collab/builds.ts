@@ -8,7 +8,7 @@
  *
  * Who may do what:
  *   - a build is uploaded and changed by an owner or an editor, and removed by
- *     an owner or whoever uploaded it;
+ *     an owner or by whoever uploaded it, while they may still upload one;
  *   - a picture is put down by any member who may comment (everybody but a
  *     viewer), and taken away by whoever put it there or an owner.
  */
@@ -22,6 +22,7 @@ import { BUILD_LIMIT_MB, policyNumber, STORAGE_QUOTA_MB } from "../identity/poli
 import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import type { TeamAttachment, TeamBuild } from "../team/protocol.js";
+import { each, fitting } from "./budget.js";
 
 export class BuildRefusal extends Error {
   constructor(
@@ -148,7 +149,9 @@ export function cleanFileName(name: string | undefined, fallback: string): strin
 
 export function listBuilds(database: DatabaseSync, viewer: UserRecord, projectId: string): BuildRecord[] {
   if (!maySeeProject(database, projectId, viewer)) throw new BuildRefusal("not-found", "there is no project of that id on this server");
-  return (database.prepare("SELECT * FROM builds WHERE project_id = ? ORDER BY created_at DESC").all(projectId) as Row[]).map(toBuild);
+  // Cut at what one answer carries, the build uploaded last first: see ./budget.ts.
+  const rows = database.prepare("SELECT * FROM builds WHERE project_id = ? ORDER BY created_at DESC, id").iterate(projectId) as Iterable<Row>;
+  return fitting(each(rows, toBuild));
 }
 
 export function findBuild(database: DatabaseSync, id: string): BuildRecord | undefined {
@@ -255,8 +258,10 @@ export async function deleteBuild(database: DatabaseSync, root: string, actor: U
     throw new BuildRefusal("not-found", "there is no build of that id");
   }
   const owner = projectRole(database, build.projectId, actor) === "owner" || isOperator(actor.groups);
-  if (!owner && build.uploadedBy !== actor.id) {
-    throw new BuildRefusal("refused", "an owner, or whoever uploaded it, removes a build");
+  // Having uploaded it is not a right that outlasts being somebody who uploads: a build is what
+  // the whole project plays, and a member made a viewer does not take it away.
+  if (!owner && !(build.uploadedBy === actor.id && mayUploadBuild(database, build.projectId, actor))) {
+    throw new BuildRefusal("refused", "an owner, or whoever uploaded it while they may still upload, removes a build");
   }
   database.prepare("DELETE FROM builds WHERE id = ?").run(id);
   await rm(join(buildsDir(root, build.projectId), build.id), { force: true });
@@ -287,6 +292,13 @@ export function findAttachment(database: DatabaseSync, id: string): AttachmentRe
   return row === undefined ? undefined : toAttachment(row);
 }
 
+/**
+ * Take a picture away: whoever put it there, or an owner.
+ *
+ * Whoever put it there may do so whatever their role has become, for as long as they can see
+ * the project: it is the picture beside their own comment, and taking one's own words back is
+ * something a viewer who once wrote them may still do.
+ */
 export async function deleteAttachment(database: DatabaseSync, root: string, actor: UserRecord, id: string): Promise<AttachmentRecord> {
   const attachment = findAttachment(database, id);
   if (attachment === undefined || !maySeeProject(database, attachment.projectId, actor)) {

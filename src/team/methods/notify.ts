@@ -11,6 +11,7 @@
  * Every answer is the caller's own: nobody reads or changes another account's settings here.
  */
 import { postToHook, sendDigest } from "../../collab/digest.js";
+import { Pace } from "../../collab/pace.js";
 import { PrefsRefusal, readPrefs, writePrefs, type PrefsChange } from "../../collab/prefs.js";
 import { PushRefusal, pushToAccount, subscribe, unsubscribe, vapidKeys } from "../../collab/push.js";
 import { isReaction, REACTION_TARGETS_LIMIT, reactionsOnMany, targetInProject, toggleReaction, type ReactionTarget } from "../../collab/reactions.js";
@@ -37,6 +38,18 @@ import {
 const ID_LIMIT = 128;
 const URL_LIMIT = 2048;
 const KEY_LIMIT = 256;
+
+/**
+ * How often one account asks for its digest now: this many at once, and then one every five
+ * minutes.
+ *
+ * Each is a letter sent through the operator's relay to an address the account chose, and a post
+ * to a hook it chose, with nothing between one and the next: a loop of them was this server
+ * mailing somebody as fast as its relay allowed. Three is trying it, changing a setting and
+ * trying it again.
+ */
+export const DIGEST_NOW_BURST = 3;
+const digestPace = new Pace(DIGEST_NOW_BURST, 1 / 300);
 
 function projectRef(context: MethodContext, reference: string): string {
   const project = findProject(context.options.database, reference);
@@ -145,6 +158,9 @@ export function notifyMethods(): TeamMethod[] {
       handle: async (params: unknown, context: MethodContext) => {
         // Everything unread from the last day or week, whether or not a digest is due.
         const read = paramsObject(params);
+        if (!digestPace.take(context.user.id)) {
+          throw new MethodError("unavailable", "a digest was sent to you a moment ago; wait a few minutes before asking for another");
+        }
         const since = Date.now() - (read["period"] === "weekly" ? 7 : 1) * 24 * 60 * 60 * 1000;
         const outcome = await sendDigest(context.options.database, currentUser(context), Date.now(), since);
         return outcome;

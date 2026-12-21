@@ -24,6 +24,7 @@ import { integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, t
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { findProjectById } from "../projects/registry.js";
 import { isPrivateAddress, parseIp, policySwitch, WEBHOOKS_ALLOW_PRIVATE } from "../identity/policy.js";
+import { detached } from "./background.js";
 import {
   TEAM_WEBHOOK_EVENTS,
   TEAM_WEBHOOK_FORMATS,
@@ -155,17 +156,45 @@ export function deleteWebhook(database: DatabaseSync, id: string): boolean {
   return Number(database.prepare("DELETE FROM webhooks WHERE id = ?").run(id).changes) > 0;
 }
 
+/**
+ * Text as a chat service's incoming webhook takes it: said, and not obeyed.
+ *
+ * What this server posts is mostly somebody's words — a commit message, the first line of a
+ * thread, the name a guest typed on a share link — and each of these services reads some
+ * characters in a message as orders rather than as text. A commit message of `<!channel>`
+ * notified a whole Slack workspace; `<https://evil.example|sign in again>` put a link under
+ * words of the writer's choosing, in a message that arrives under this server's name;
+ * `@everyone` did the first of those on Discord and `<at user_id="all">` on Feishu.
+ *
+ *  - **Slack** reads `<...>` as a mention or a link and `&...;` as an entity. Its own rule for
+ *    text that is only text is to escape exactly `&`, `<` and `>`, and that is what is done.
+ *  - **Discord** is told to notify nobody (`allowed_mentions`), which is its own switch for it
+ *    and leaves the text as written.
+ *  - **Feishu** reads `<at ...>` as a mention and has no escape for it, so the `<` that would
+ *    open one is written as its full-width twin: the line reads the same and names nobody.
+ *
+ * `text` is the whole line, this server's own words included. None of those words contains a
+ * character these rules touch, so nothing of the server's is changed by going through here.
+ */
+export function chatMessage(format: "slack" | "discord" | "feishu", text: string): Record<string, unknown> {
+  switch (format) {
+    case "slack":
+      return { text: text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") };
+    case "discord":
+      return { content: text.slice(0, 2000), allowed_mentions: { parse: [] } };
+    case "feishu":
+      return { msg_type: "text", content: { text: text.replace(/<(?=\s*\/?\s*at\b)/giu, "＜") } };
+  }
+}
+
 /** The body for one webhook, and its signature. */
 export function webhookBody(hook: Pick<WebhookRecord, "format" | "secret">, event: WebhookEvent, projectName: string, at: number): { body: string; signature: string } {
   const line = `[${projectName}] ${event.summary}`;
+  // A receiver of plain JSON is handed data: what it shows of it, and how, is its own to decide.
   const payload =
-    hook.format === "slack"
-      ? { text: line }
-      : hook.format === "discord"
-        ? { content: line.slice(0, 2000) }
-        : hook.format === "feishu"
-          ? { msg_type: "text", content: { text: line } }
-          : { event: event.type, project: { id: event.projectId, name: projectName }, summary: event.summary, actor: event.actor, ref: event.ref, at };
+    hook.format === "json"
+      ? { event: event.type, project: { id: event.projectId, name: projectName }, summary: event.summary, actor: event.actor, ref: event.ref, at }
+      : chatMessage(hook.format, line);
   const body = JSON.stringify(payload);
   return { body, signature: `sha256=${createHmac("sha256", hook.secret).update(body).digest("hex")}` };
 }
@@ -386,17 +415,25 @@ export function webhookFetch(): WebhookFetch {
 
 const retryTimers = new Map<number, NodeJS.Timeout>();
 
-/** Try a delivery, and keep trying on the schedule while it fails. */
+/**
+ * Try a delivery, and keep trying on the schedule while it fails.
+ *
+ * Nobody waits for it, and a retry is started by a timer with nobody to tell at all, so what
+ * goes wrong here is logged and goes no further: see ./background.ts.
+ */
 export function sendDelivery(database: DatabaseSync, deliveryId: number): void {
-  void attemptDelivery(database, deliveryId, fetchForEvents === undefined ? {} : { fetchImpl: fetchForEvents }).then(() => {
-    let next: WebhookDeliveryRecord | undefined;
-    try {
-      next = findWebhookDelivery(database, deliveryId);
-    } catch {
-      return;
-    }
-    if (next?.nextAt !== undefined) scheduleDelivery(database, next.id, next.nextAt);
-  });
+  detached(
+    attemptDelivery(database, deliveryId, fetchForEvents === undefined ? {} : { fetchImpl: fetchForEvents }).then(() => {
+      let next: WebhookDeliveryRecord | undefined;
+      try {
+        next = findWebhookDelivery(database, deliveryId);
+      } catch {
+        return;
+      }
+      if (next?.nextAt !== undefined) scheduleDelivery(database, next.id, next.nextAt);
+    }),
+    "a webhook delivery",
+  );
 }
 
 function scheduleDelivery(database: DatabaseSync, deliveryId: number, at: number): void {
