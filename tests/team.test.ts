@@ -90,6 +90,7 @@ import {
   type AuthorizeRequest,
 } from "../src/identity/oauth.js";
 import { createHash } from "node:crypto";
+import { ACCESS_ASKS_PER_HOUR } from "../src/collab/access.js";
 import {
   createProject,
   forgetProject,
@@ -6269,6 +6270,32 @@ describe("permission templates and asking for access", () => {
     expect((await nora.value(TEAM_METHODS.accessRequestsList))["mine"]).toHaveLength(1);
     // Its owner is still answered.
     expect(((await ada.value(TEAM_METHODS.accessRequestsList, { project }))["toDecide"] as unknown[]).length).toBe(1);
+  });
+
+  it("lets an account ask about a project a few times an hour, and tells it to wait after that", async () => {
+    // Each ask replaces the last and tells the project's owners and every
+    // operator again, on their topics and in their notifications: unbounded,
+    // any account could keep all of them busy for as long as it liked.
+    const { ada, project, team } = await withTwo();
+    setProjectAccess(team.database, "none");
+    await account(team.database, "nora");
+    const nora = await team.connect(team.tokenFor("nora"));
+    await ada.send("subscribe", { topic: TOPIC_PROJECTS });
+
+    for (let asks = 0; asks < ACCESS_ASKS_PER_HOUR; asks += 1) {
+      await nora.value(TEAM_METHODS.accessRequestsCreate, { project, message: `asking ${asks}` });
+    }
+    const refused = await nora.call(TEAM_METHODS.accessRequestsCreate, { project, message: "and again" });
+    expect(refused.code).toBe("refused");
+    expect(refused.message).toMatch(/wait \d+ minutes?/);
+
+    // Nothing was written and nobody was told for the one that was refused.
+    await ada.value(TEAM_METHODS.serverPing, {});
+    expect(ada.events.filter((event) => (event.payload as { kind?: string }).kind === "access-request")).toHaveLength(ACCESS_ASKS_PER_HOUR);
+    const mine = (await nora.value(TEAM_METHODS.accessRequestsList))["mine"] as { message?: string }[];
+    expect(mine.map((request) => request.message)).toEqual([`asking ${ACCESS_ASKS_PER_HOUR - 1}`]);
+    // An ask that was refused for what it asked did not count towards the bound, and neither does withdrawing.
+    expect((await ada.call(TEAM_METHODS.accessRequestsCreate, { project })).code).toBe("conflict");
   });
 
   it("lets a newcomer find a project, ask to join it, and be let in by its owner", async () => {

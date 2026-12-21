@@ -16,6 +16,7 @@ import {
   recordCommits,
   recordEdit,
 } from "../src/collab/activity.js";
+import { ACCESS_ASKS_PER_ACCOUNT_PER_HOUR, ACCESS_ASKS_PER_HOUR, AccessAskLimiter } from "../src/collab/access.js";
 import { listNotifications, markRead, mentionsIn, notify } from "../src/collab/notifications.js";
 import { createTodo, listTodos, TodoRefusal, updateTodo } from "../src/collab/todos.js";
 import { identityConfig } from "../src/identity/config.js";
@@ -124,6 +125,44 @@ describe("activity", () => {
     const east = activityHeatmap(database, user("ada"), { accountId: user("ada").id, tzOffsetMinutes: -480, days: 30, now: at + 1000 });
     expect(utc).toEqual([{ day: "2026-11-13", count: 1 }]);
     expect(east).toEqual([{ day: "2026-11-14", count: 1 }]);
+  });
+});
+
+describe("how often an account may ask for access", () => {
+  const HOUR = 60 * 60_000;
+
+  it("is a few times an hour about one thing, and then a wait that ends", () => {
+    const limiter = new AccessAskLimiter();
+    for (let asks = 0; asks < ACCESS_ASKS_PER_HOUR; asks += 1) {
+      expect(limiter.waitFor("nora", "p1", 1000 + asks)).toBe(0);
+      limiter.note("nora", "p1", 1000 + asks);
+    }
+    // The wait is until the oldest of them is an hour old.
+    expect(limiter.waitFor("nora", "p1", 2000)).toBe(HOUR - 1000);
+    // About another project, or from another account, nothing has been asked.
+    expect(limiter.waitFor("nora", "p2", 2000)).toBe(0);
+    expect(limiter.waitFor("omar", "p1", 2000)).toBe(0);
+    expect(limiter.waitFor("nora", "p1", 1000 + HOUR)).toBe(0);
+  });
+
+  it("is bounded across everything one account asks about, too", () => {
+    const limiter = new AccessAskLimiter();
+    for (let asks = 0; asks < ACCESS_ASKS_PER_ACCOUNT_PER_HOUR; asks += 1) {
+      expect(limiter.waitFor("nora", `p${asks}`, 0)).toBe(0);
+      limiter.note("nora", `p${asks}`, 0);
+    }
+    expect(limiter.waitFor("nora", "one-more", 1)).toBe(HOUR - 1);
+    expect(limiter.waitFor("omar", "one-more", 1)).toBe(0);
+  });
+
+  it("forgets what is over an hour old, so it holds no more than an hour of asking", () => {
+    const limiter = new AccessAskLimiter();
+    for (let account = 0; account < 500; account += 1) {
+      limiter.note(`a${account}`, "p1", 0);
+    }
+    expect(limiter.size).toBe(500);
+    limiter.note("late", "p1", HOUR + 1);
+    expect(limiter.size).toBe(1);
   });
 });
 

@@ -190,6 +190,84 @@ export function boundedText(value: string | undefined, field: string): string | 
   return text;
 }
 
+/**
+ * How many times in an hour one account may ask about one thing - one project, or leave to make
+ * projects.
+ *
+ * Asking is the one thing an account with no role anywhere can do that lands in front of other
+ * people: every ask is announced to the project's owners and to every operator, and written into
+ * their notifications. A pending request is replaced by the next, so nothing in the table bounds
+ * it. Five is more than somebody correcting what they asked for needs, and few enough that the
+ * people who decide are not kept busy by one account.
+ */
+export const ACCESS_ASKS_PER_HOUR = 5;
+
+/**
+ * And how many in an hour across everything one account asks about, since each project's owners
+ * are different people and one ask each is still a notice to every one of them.
+ */
+export const ACCESS_ASKS_PER_ACCOUNT_PER_HOUR = 20;
+
+const ASK_WINDOW_MS = 60 * 60_000;
+
+/**
+ * How recently each account asked, and about what: enough to hold it to
+ * {@link ACCESS_ASKS_PER_HOUR} and {@link ACCESS_ASKS_PER_ACCOUNT_PER_HOUR}.
+ *
+ * In memory, and an hour of it. A restart forgets it, which costs one more hour's allowance to
+ * whoever was at the bound; the rows could not say instead, because a repeated ask replaces its
+ * row rather than adding one.
+ */
+export class AccessAskLimiter {
+  /** When each account asked, oldest first, with what about. */
+  readonly #asks = new Map<string, Array<{ subject: string; at: number }>>();
+
+  /** How long an account has to wait before asking about a subject, in milliseconds: zero for "ask". */
+  waitFor(userId: string, subject: string, now: number): number {
+    const recent = (this.#asks.get(userId) ?? []).filter((ask) => now - ask.at < ASK_WINDOW_MS);
+    const about = recent.filter((ask) => ask.subject === subject);
+    // The wait ends when the oldest ask that counts is an hour old.
+    const held = about.length >= ACCESS_ASKS_PER_HOUR
+      ? about[about.length - ACCESS_ASKS_PER_HOUR]
+      : recent.length >= ACCESS_ASKS_PER_ACCOUNT_PER_HOUR
+        ? recent[recent.length - ACCESS_ASKS_PER_ACCOUNT_PER_HOUR]
+        : undefined;
+    return held === undefined ? 0 : held.at + ASK_WINDOW_MS - now;
+  }
+
+  /** An ask was written. */
+  note(userId: string, subject: string, now: number): void {
+    // Everything over an hour old goes, for every account, each time: what is held is bounded by
+    // what was asked in an hour, and each of those was a row written and people told.
+    for (const [account, asks] of this.#asks) {
+      const recent = asks.filter((ask) => now - ask.at < ASK_WINDOW_MS);
+      if (recent.length === 0) this.#asks.delete(account);
+      else if (recent.length !== asks.length) this.#asks.set(account, recent);
+    }
+    const mine = this.#asks.get(userId) ?? [];
+    mine.push({ subject, at: now });
+    this.#asks.set(userId, mine);
+  }
+
+  /** How many accounts are remembered. */
+  get size(): number {
+    return this.#asks.size;
+  }
+}
+
+/** One limiter for each database, which is to say for each server: a test brings up several in one process. */
+const LIMITERS = new WeakMap<DatabaseSync, AccessAskLimiter>();
+
+/** The limiter that goes with a server's database. */
+export function accessAskLimiter(database: DatabaseSync): AccessAskLimiter {
+  let limiter = LIMITERS.get(database);
+  if (limiter === undefined) {
+    limiter = new AccessAskLimiter();
+    LIMITERS.set(database, limiter);
+  }
+  return limiter;
+}
+
 export type AccessAsk =
   | {
       readonly kind: "project";
