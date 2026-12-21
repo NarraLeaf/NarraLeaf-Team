@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
+import { settleDeparture } from "../collab/departure.js";
 import {
   booleanColumn,
   inTransaction,
@@ -595,6 +596,7 @@ export function disableUser(database: DatabaseSync, username: string): UserRecor
         "tokens_invalidated_at = ? WHERE id = ?",
     )
     .run(now, now, user.id);
+  settleDeparture(database, user.id);
   return requireUser(database, user.username);
 }
 
@@ -699,6 +701,7 @@ export function deleteUser(database: DatabaseSync, username: string): UserRecord
           "password_hash = ?, failed_signins = 0, locked_until = NULL WHERE id = ?",
       )
       .run(now, now, now, NO_PASSWORD, user.id);
+    settleDeparture(database, user.id);
   });
   return requireUser(database, user.username);
 }
@@ -805,6 +808,7 @@ export function setAdmin(
     database
       .prepare("DELETE FROM user_groups WHERE user_id = ? AND group_name = ?")
       .run(user.id, ADMIN_ROLE);
+    settleDeparture(database, user.id);
   }
   return requireUser(database, user.username);
 }
