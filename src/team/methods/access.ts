@@ -16,6 +16,7 @@ import {
   discoverableProjects,
   findAccessRequest,
   listAccessRequests,
+  accessAskLimiter,
   mayDecide,
   requesterSees,
   settleAccessRequest,
@@ -24,7 +25,7 @@ import {
 import { notify } from "../../collab/notifications.js";
 import { adminUserBody } from "../../identity/answers.js";
 import { findUserById, setProjectCreator } from "../../identity/users.js";
-import { findProjectMember, setProjectMember } from "../../projects/members.js";
+import { findProjectMember, projectRole, setProjectMember } from "../../projects/members.js";
 import { findProject } from "../../projects/registry.js";
 import { projectMemberBody } from "../../projects/answers.js";
 import { boundedCount, flag, MethodError, oneOf, optionalText, paramsObject, requiredText, type MethodContext, type TeamMethod } from "../methods.js";
@@ -104,7 +105,11 @@ export function accessMethods(): TeamMethod[] {
         const projectRef = optionalText(read, "project", ID_LIMIT);
         const database = context.options.database;
         const project = projectRef === undefined ? undefined : findProject(database, projectRef);
-        if (projectRef !== undefined && project === undefined) {
+        // Narrowed to a project, this is a question about that project, so it is answered as
+        // every such question is: to somebody with a role in it. To anybody else the project is
+        // not there - whether it is or not, by id or by name - and an empty list would have said
+        // that it is. Their own request for it, if they made one, is in their own list unnarrowed.
+        if (projectRef !== undefined && (project === undefined || projectRole(database, project.id, context.user) === undefined)) {
           throw new MethodError("not-found", "there is no project of that id on this server");
         }
         const lists = listAccessRequests(database, context.user, {
@@ -126,12 +131,28 @@ export function accessMethods(): TeamMethod[] {
         const kind = oneOf(read, "kind", TEAM_ACCESS_REQUEST_KINDS, "project");
         const message = optionalText(read, "message", TEXT_LIMIT);
         const database = context.options.database;
+        const limiter = accessAskLimiter(database);
+        const now = Date.now();
+        // What is being asked about, as the limiter counts it: the project, however it was named
+        // (its id and its name are one project, and count as one), or leave to make projects.
+        const projectRef = kind === "creator" ? undefined : requiredText(read, "project", ID_LIMIT);
+        const subject = projectRef === undefined
+          ? "creator"
+          : `project:${findProject(database, projectRef)?.id ?? projectRef.toLowerCase()}`;
+        const wait = limiter.waitFor(context.user.id, subject, now);
+        if (wait > 0) {
+          const minutes = Math.max(1, Math.ceil(wait / 60_000));
+          throw new MethodError(
+            "refused",
+            `you have asked several times in the last hour, and each one is put in front of the people who decide: wait ${minutes} ${minutes === 1 ? "minute" : "minutes"} before asking again`,
+          );
+        }
         let record: AccessRecord;
         try {
           if (kind === "creator") {
             record = createAccessRequest(database, context.user, { kind, ...(message === undefined ? {} : { message }) });
           } else {
-            const projectId = requiredText(read, "project", ID_LIMIT);
+            const projectId = projectRef as string;
             const grant = grantParam(read, "editor");
             record = createAccessRequest(database, context.user, {
               kind,
@@ -145,6 +166,8 @@ export function accessMethods(): TeamMethod[] {
         } catch (error) {
           refused(error);
         }
+        // Counted once it is written: an ask refused for what it asked told nobody anything.
+        limiter.note(context.user.id, subject, now);
         const request = accessView(database, record);
         announce(context, record, request);
         tellAccounts(

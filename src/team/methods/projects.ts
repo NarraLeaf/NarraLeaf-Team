@@ -88,6 +88,26 @@ const TEMPLATE_LIMIT = 64;
 /** The most a client id may be. Long enough for a UUID and a word, short of a payload. */
 const CLIENT_ID_LIMIT = 128;
 
+/**
+ * What somebody is told who names, for a new project, a repository this server
+ * already has that is not theirs to take.
+ *
+ * It says whose act bringing a project back is, and nothing about the
+ * repository beyond that: the caller knew its id, and is told neither what it
+ * is called nor that there is anything in it.
+ */
+const REPOSITORY_NOT_YOURS =
+  "a repository of that id is already on this server; if it belongs to a project that was taken off " +
+  "the list, bringing that project back is done by this server's operators";
+
+/**
+ * What `projects.delete` answers anybody but an operator who names a repository by its id and is
+ * not answered about a project they can see: the id is, as far as they are told, on nobody's
+ * list. One sentence for a repository that really is on no list, an id that names nothing, and a
+ * project they have no role in, so that the three cannot be told apart.
+ */
+const LEFTOVER_IS_THE_OPERATORS = "a repository that is on no project's list is deleted by this server's operators";
+
 /** How many revisions a page of history holds when it is not asked for a number. */
 const DEFAULT_HISTORY_LIMIT = 20;
 
@@ -467,6 +487,11 @@ export function projectMethods(): TeamMethod[] {
           throw new MethodError("not-found", "there is no template of that id");
         }
 
+        // Bringing back a project that was taken off the list is an operator's
+        // act. Asked once, here, and handed on: it decides whether an adoption
+        // is checked against loreserver's store and what a conflict may say.
+        const operator = isOperator(context.user.groups);
+
         // The one call that makes or adopts a project: it writes the row before it
         // asks loreserver and rolls the row back if loreserver refuses, adopts
         // rather than creates when a repository id is given, and hands back the row
@@ -476,6 +501,7 @@ export function projectMethods(): TeamMethod[] {
           ...(description === undefined ? {} : { description }),
           ...(repositoryId === undefined ? {} : { repositoryId }),
           ...(clientId === undefined ? {} : { clientId }),
+          mayBringBack: operator,
         });
 
         switch (result.kind) {
@@ -487,17 +513,42 @@ export function projectMethods(): TeamMethod[] {
           case "invalid-name":
             throw new MethodError("bad-params", result.message);
           case "repository-taken":
+            // To somebody with no role in that project it is not a project they can be told of:
+            // they are answered what a repository on nobody's list answers them, which is all
+            // that this id is to them - taken, and not theirs to record.
+            if (!projectVisible(context, result.repositoryId)) {
+              throw new MethodError("conflict", REPOSITORY_NOT_YOURS);
+            }
             throw new MethodError(
               "conflict",
               `the repository ${result.repositoryId} is already a project on this server`,
+            );
+          case "repository-held":
+            throw new MethodError("conflict", REPOSITORY_NOT_YOURS);
+          case "repository-unchecked":
+            // Not adopted, because nothing said the repository was nobody's. The
+            // reason is loreserver's own, or this server's about asking it, and
+            // goes to the operator's log as every other server's refusal does.
+            throw new MethodError(
+              "unavailable",
+              `this server could not ask whether that repository is already in its store, so it was not recorded: ${result.message}`,
             );
           case "name-taken":
             throw new MethodError("conflict", result.message);
           case "name-held":
             // A repository by this name is in loreserver's store and on nobody's
-            // list. The id is said in this server's own words, in parentheses,
-            // so that the console can offer the two ways out: record it again
-            // (`repositoryId`), or delete it for good (`projects.delete`).
+            // list. For an operator the id is said in this server's own words,
+            // in parentheses, so that the console can offer the two ways out:
+            // record it again (`repositoryId`), or delete it for good
+            // (`projects.delete`). Both are an operator's, so nobody else is
+            // handed the id: it names a repository they have no place in.
+            if (!operator) {
+              throw new MethodError(
+                "conflict",
+                `the name ${name} is still held on this server by a project that was taken off its list; ` +
+                  "an operator can bring that project back, or delete it for good to free the name",
+              );
+            }
             throw new MethodError(
               "conflict",
               result.repositoryId === undefined
@@ -591,19 +642,40 @@ export function projectMethods(): TeamMethod[] {
         const repositoryId = optionalText(read, "repositoryId", ID_LIMIT);
         const database = context.options.database;
         const target = deletionTarget(database, { name, ...(repositoryId === undefined ? {} : { repositoryId }) });
+        // What naming nothing answers this caller. By name alone, that there is no such project.
+        // With a repository id it is the answer an id on nobody's list gets, since that is what
+        // an id naming nothing looks like from here: an operator is told there is no such
+        // repository once loreserver has been asked, and anybody else that a repository on no
+        // list is the operators' to delete.
+        //
+        // ⚠ Every answer below about a project the caller has no role in has to be this one.
+        // With an id in hand there were three that were not: the project's name, given its id;
+        // that a name was a project's, given any id; and "no project called that" for the pair,
+        // which an id naming nothing never answers.
+        const nothingThere = (): MethodError =>
+          repositoryId === undefined || isOperator(context.user.groups)
+            ? new MethodError("not-found", `there is no project called ${name} on this server`)
+            : new MethodError("refused", LEFTOVER_IS_THE_OPERATORS);
         switch (target.kind) {
           case "invalid-repository-id":
             throw new MethodError("bad-params", "a repository id is thirty-two hexadecimal characters");
           case "not-found":
-            throw new MethodError("not-found", `there is no project called ${name} on this server`);
+            throw nothingThere();
           case "name-mismatch":
+            // The id is a project's, under another name: said only to somebody who can see it.
+            if (repositoryId === undefined || !projectVisible(context, repositoryId.toLowerCase())) {
+              throw nothingThere();
+            }
             throw new MethodError("bad-params", `that repository is called ${target.actual}, not ${name}`);
           case "name-taken":
+            if (!projectVisible(context, target.project.id)) {
+              throw nothingThere();
+            }
             throw new MethodError("conflict", `${name} is a project on this server's list, under another repository`);
           case "project":
             // A project the caller cannot see is, to them, not there.
             if (!projectVisible(context, target.project.id)) {
-              throw new MethodError("not-found", `there is no project called ${name} on this server`);
+              throw nothingThere();
             }
             // Whoever may take it off the list may delete it: the owners, or the
             // operators alone where `project.delete_by` says so.
@@ -619,7 +691,7 @@ export function projectMethods(): TeamMethod[] {
           case "leftover":
             // Nobody owns a repository that is on no list, so the operators decide.
             if (!isOperator(context.user.groups)) {
-              throw new MethodError("refused", "a repository that is on no project's list is deleted by this server's operators");
+              throw new MethodError("refused", LEFTOVER_IS_THE_OPERATORS);
             }
             break;
         }

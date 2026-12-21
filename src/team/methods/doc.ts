@@ -21,6 +21,8 @@ import { emitWebhookEvent } from "../../collab/webhooks.js";
 import { versionRoles } from "../../authority/versions.js";
 import type { DocIntent } from "../../authority/manager.js";
 import { ProjectAuthority } from "../../authority/projectAuthority.js";
+import { unfitForKernel } from "../../authority/opShape.js";
+import { fileAliasFault, fileCollisionFault, fileNameFault } from "../../authority/filePath.js";
 import {
   isProjectDocumentPath,
   isTeamFilePath,
@@ -31,6 +33,7 @@ import {
 import { lockedAgainst } from "../../collab/locks.js";
 import { notifyWatchers, touchScenes } from "../../collab/watches.js";
 import { findUserById } from "../../identity/users.js";
+import { MAXIMUM_RAW_BYTES } from "../../web/files.js";
 import {
   boundedCount,
   MethodError,
@@ -55,6 +58,12 @@ const DEFAULT_EFFECTS = 500;
 const MAXIMUM_EFFECTS = 5000;
 /** One chunk of a base file, before base64: comfortably inside a page. */
 const BASE_CHUNK_BYTES = 512 * 1024;
+/**
+ * What a revision is named by, as the console's file route holds it to (src/web/files.ts): the id
+ * Lore gives one, or `head` for the newest this server has read. Asked here because the name is
+ * handed on to whatever opens the checkout, and nothing a client writes should be.
+ */
+const REVISION_ID = /^[A-Za-z0-9]{8,128}$/;
 
 export function docMethods(): TeamMethod[] {
   return [
@@ -198,6 +207,9 @@ export function docMethods(): TeamMethod[] {
         const read = paramsObject(params);
         const projectId = visibleProject(context, read);
         const revision = requiredText(read, "revision", ANCHOR_FIELD_LIMIT);
+        if (revision !== "head" && !REVISION_ID.test(revision)) {
+          throw new MethodError("bad-params", "revision has to be a revision id, or head");
+        }
         const path = optionalText(read, "path", ANCHOR_FIELD_LIMIT);
         const offset = read["offset"] ?? 0;
         if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
@@ -207,17 +219,33 @@ export function docMethods(): TeamMethod[] {
         if (reader === undefined) {
           throw new MethodError("unavailable", "this server reads no repositories");
         }
+        // Asked before anything is opened, let alone read: whether a path is one this method
+        // serves is a question about the path.
+        if (path !== undefined && !servedFromVersion(path)) {
+          throw new MethodError("not-found", "that version has no such document");
+        }
         const answer = await reader(projectId, revision, async (tree) => {
           if (path === undefined) {
             return {
               revision: tree.revision,
               files: tree.files
-                .filter((file) => isProjectDocumentPath(file.path) || isTeamFilePath(file.path))
+                .filter((file) => servedFromVersion(file.path))
                 .map((file) => ({ path: file.path, size: file.size })),
             };
           }
+          // The file is read whole to hand out one chunk of it, and it is read again for the
+          // next. The version's own list says how large it is before any of that, so a file
+          // nobody is handed in one piece anywhere on this server (the console's limit, the one
+          // its file route answers 413 past) is not read here half a megabyte at a time either.
+          const entry = tree.files.find((file) => file.path === path);
+          if (entry === undefined) {
+            throw new MethodError("not-found", "that version has no such document");
+          }
+          if (entry.size > MAXIMUM_RAW_BYTES) {
+            throw new MethodError("refused", "that file is larger than this server reads out of a version; it is in the project's repository");
+          }
           const bytes = await tree.read(path);
-          if (bytes === undefined || !(isProjectDocumentPath(path) || isTeamFilePath(path))) {
+          if (bytes === undefined) {
             throw new MethodError("not-found", "that version has no such document");
           }
           const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + BASE_CHUNK_BYTES));
@@ -256,8 +284,37 @@ export function docMethods(): TeamMethod[] {
         if (basedOn !== undefined && (typeof basedOn !== "number" || !Number.isInteger(basedOn) || basedOn < 0)) {
           throw new MethodError("bad-params", "basedOn has to be a whole number, zero or more");
         }
+        // Before anything reads the edit for what it means: what the kernel does not ask of an
+        // operation - that no id in it names the prototype, that a list names a row once - is
+        // asked here, and the sentence says which. See src/authority/opShape.ts.
+        const unfit = unfitForKernel(document, op, derived);
+        if (unfit !== undefined) {
+          throw new MethodError("bad-params", unfit);
+        }
+        // A whole file is held at the path the sender wrote, and that path becomes a file on this
+        // server's disk and in every clone. What a disk makes of it is asked here, before the
+        // kernel is, which asks only about the letters. See src/authority/filePath.ts.
+        const written = fileWrittenBy(document as Record<string, unknown>, op as Record<string, unknown>);
+        if (written !== undefined) {
+          const fault = fileNameFault(written.path) ?? fileAliasFault(written.path as string) ?? transferFault(written.content);
+          if (fault !== undefined) {
+            throw new MethodError("bad-params", fault);
+          }
+        }
+        const bytes = assetBytesFault(op as Record<string, unknown>);
+        if (bytes !== undefined) {
+          throw new MethodError("bad-params", bytes);
+        }
         requireArea(context, projectId, areaOfEdit(document as DocIntent["document"]));
         requireUnlocked(context, projectId, document as DocIntent["document"], op as DocIntent["op"]);
+        if (written !== undefined) {
+          // After the area is settled, since this answer is about which files the project has.
+          const taken = await authoritiesOf(context).takenPaths(projectId);
+          const collision = taken === undefined ? undefined : fileCollisionFault(written.path as string, taken);
+          if (collision !== undefined) {
+            throw new MethodError("conflict", collision);
+          }
+        }
         const intent: DocIntent = {
           clientId,
           accountId: context.user.id,
@@ -466,6 +523,129 @@ function requireUnlocked(context: MethodContext, projectId: string, document: Do
     "refused",
     `${holder?.displayName || holder?.username || "somebody"} holds asset ${held.assetId} until ${new Date(held.expiresAt).toISOString()}`,
   );
+}
+
+/**
+ * The whole file an edit puts, by the path it is addressed at, or undefined for an edit that puts
+ * none.
+ *
+ * Taking a file away is not putting one: it is never refused for what the file is called, because
+ * that is how a file with a name no disk should have leaves a project that already has one.
+ */
+function fileWrittenBy(
+  document: Record<string, unknown>,
+  op: Record<string, unknown>,
+): { path: unknown; content: unknown } | undefined {
+  if (document["doc"] !== "file" || op["op"] !== "put-file" || op["content"] === null) {
+    return undefined;
+  }
+  return { path: document["path"], content: op["content"] };
+}
+
+/** What a whole file's transfer says of itself, and all it may say. */
+const TRANSFER_FIELDS: ReadonlySet<string> = new Set(["transferId", "digest", "size"]);
+
+/**
+ * Why the transfer a whole file is put as may not be taken, or undefined - for a file put as text
+ * too, which has none.
+ *
+ * A transfer is its id, its digest and its size. Anything else in it is not something Studio
+ * sends, and one field in particular was read: the kernel hands a transfer back with the file's
+ * path in front of it, so a `path` of the transfer's own replaced the file's, and the bytes went
+ * there. Where bytes are written no longer reads the transfer for a path at all
+ * (src/authority/manager.ts); this keeps such an edit out of the log, where every later reader
+ * of it would have to know the same thing.
+ */
+function transferFault(content: unknown): string | undefined {
+  const blob = typeof content === "object" && content !== null ? (content as { blob?: unknown }).blob : undefined;
+  if (typeof blob !== "object" || blob === null) {
+    // Not a transfer, or not one the kernel will take: it says so itself.
+    return undefined;
+  }
+  return Object.keys(blob).every((key) => TRANSFER_FIELDS.has(key))
+    ? undefined
+    : "a file's transfer names its id, its digest and its size, and nothing else";
+}
+
+/** Whether a path is one `doc.files` serves out of a version: a document, or a file a team project shares. */
+function servedFromVersion(path: string): boolean {
+  try {
+    return isProjectDocumentPath(path) || isTeamFilePath(path);
+  } catch {
+    // The kernel throws at what it cannot read as a path at all, which is not a path served.
+    return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Why an edit that makes assets, or replaces the content of one, may not be taken for what it
+ * says of their bytes - or undefined, for those and for every other edit.
+ *
+ * The kernel applies these two verbs reading only the records, and reads `bytes` afterwards, for
+ * the transfers the edit names, without asking that there is one: `bytes.from` of nothing. That
+ * read is made of every effect in the log whenever the project is opened, so an asset made with
+ * no `bytes` was, once logged, a project that could not be opened. The authority no longer falls
+ * over it (src/authority/manager.ts); here it is kept out of the log.
+ *
+ * What is asked is what the kernel goes on to read: that `bytes` says where it comes `from`, and
+ * that a transfer lists parts which each name a transfer, its digest, its size, and the file of
+ * the asset it is - null for the asset's own. Another `from` is taken as it is: the kernel reads
+ * no more of it, and Studio may have a source this build has not heard of.
+ */
+function assetBytesFault(op: Record<string, unknown>): string | undefined {
+  if (op["op"] === "replace-asset-content") {
+    return bytesFault(op["bytes"]);
+  }
+  if (op["op"] !== "create-assets") {
+    return undefined;
+  }
+  const creates = op["creates"];
+  if (!Array.isArray(creates)) {
+    return "create-assets lists the assets it makes";
+  }
+  for (const create of creates) {
+    if (!isRecord(create) || !isRecord(create["record"])) {
+      return "each asset is made with its record";
+    }
+    const fault = bytesFault(create["bytes"]);
+    if (fault !== undefined) {
+      return fault;
+    }
+  }
+  return undefined;
+}
+
+function bytesFault(bytes: unknown): string | undefined {
+  if (!isRecord(bytes) || typeof bytes["from"] !== "string") {
+    return "an asset's bytes say where they come from";
+  }
+  if (bytes["from"] !== "transfer") {
+    return undefined;
+  }
+  const parts = bytes["parts"];
+  if (!Array.isArray(parts)) {
+    return "bytes that come from a transfer list its parts";
+  }
+  for (const part of parts) {
+    const size = isRecord(part) ? part["size"] : undefined;
+    if (
+      !isRecord(part)
+      || typeof part["transferId"] !== "string"
+      || part["transferId"] === ""
+      || typeof part["digest"] !== "string"
+      || typeof size !== "number"
+      || !Number.isInteger(size)
+      || size < 0
+      || !(part["path"] === null || part["path"] === undefined || typeof part["path"] === "string")
+    ) {
+      return "each part of a transfer names the transfer, its digest, its size, and the file of the asset it is";
+    }
+  }
+  return undefined;
 }
 
 function areaOfEdit(document: DocIntent["document"]): ProjectArea | undefined {

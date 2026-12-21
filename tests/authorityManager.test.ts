@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ProjectAuthorities,
@@ -9,9 +9,10 @@ import {
   type OwedBytesKeeper,
   type SnapshotBlob,
 } from "../src/authority/manager.js";
+import { appendEffect } from "../src/authority/store.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { identityLayout } from "../src/identity/layout.js";
-import { parseStoryDocument, storyDocumentPath } from "../studio-kernel/vendor/kernel.js";
+import { applyProjectOp, parseStoryDocument, storyDocumentPath, type KernelProjectView } from "../studio-kernel/vendor/kernel.js";
 import { useTemporaryRoots } from "./temporary.js";
 
 const temporaryRoot = useTemporaryRoots("nlteam-authority-");
@@ -118,9 +119,10 @@ function authorities(
   repository: FakeRepository,
   events: DocTopicEvent[] = [],
   clock = { now: 0 },
-  bytes: { blobs?: Map<string, Buffer>; keeper?: OwedBytesKeeper } = {},
+  bytes: { blobs?: Map<string, Buffer>; keeper?: OwedBytesKeeper; log?: (line: string) => void } = {},
 ) {
   return new ProjectAuthorities({
+    ...(bytes.log === undefined ? {} : { log: bytes.log }),
     database: db,
     open: async () => repository.documentsAt(),
     openAt: async (_project, revision) => repository.documentsAt(revision),
@@ -150,6 +152,299 @@ function rowsOf(repository: FakeRepository): string[] {
   const document = JSON.parse(repository.revisions.at(-1)!.text) as { scenes: Record<string, { rootBlockIds: string[] }> };
   return document.scenes[SCENE]!.rootBlockIds;
 }
+
+/** What `Object.prototype` holds before any test here has run, less the accessor these tests are about. */
+const PROTOTYPE_KEYS = Object.getOwnPropertyNames(Object.prototype).filter((key) => key !== "__proto__");
+
+/** Whatever a test managed to put on `Object.prototype`. Taken off again after each, so a failure stays one failure. */
+function addedToPrototype(): string[] {
+  return Object.getOwnPropertyNames(Object.prototype).filter((key) => key !== "__proto__" && !PROTOTYPE_KEYS.includes(key));
+}
+
+afterEach(() => {
+  for (const key of addedToPrototype()) {
+    delete (Object.prototype as Record<string, unknown>)[key];
+  }
+});
+
+describe("an edit that names the prototype, at the authorities", () => {
+  const poisoned = JSON.parse('{"op":"rename-scene","sceneId":"__proto__","name":"polluted"}') as { op: string };
+
+  it("is not applied again when it is already in the log, and the project still opens and takes edits", async () => {
+    // Stored by a build that did not refuse it, as an attacker's would have been
+    // before this was checked: one before the last version, one after it.
+    const db = await database();
+    const repository = new FakeRepository();
+    const first = authorities(db, repository);
+    await first.intent(PROJECT, insert("a"));
+    appendEffect(db, PROJECT, { seq: 2, clientId: "evil-1", accountId: "u1", by: "Mallory", document: DOCUMENT, op: poisoned, at: 1 });
+    await first.snapshot(PROJECT);
+    appendEffect(db, PROJECT, { seq: 3, clientId: "evil-2", accountId: "u1", by: "Mallory", document: DOCUMENT, op: poisoned, at: 2 });
+
+    const lines: string[] = [];
+    const second = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    expect(await second.load(PROJECT)).toBe(true);
+
+    expect(addedToPrototype()).toEqual([]);
+    expect(({} as { name?: unknown }).name).toBeUndefined();
+    expect(lines.filter((line) => line.includes("did not apply logged edit"))).toHaveLength(2);
+    // The seq has moved past both, so the next edit does not collide with either.
+    expect(await second.intent(PROJECT, insert("b"))).toMatchObject({ kind: "effect", effect: { seq: 4 } });
+    await second.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["a", "b"]);
+  });
+
+  it("finds no prototype behind a key once the authorities exist, whatever is handed to the kernel", async () => {
+    // The second fence, tried against the applier itself with nothing in front
+    // of it: the lookup the kernel makes for the scene called `__proto__` now
+    // finds what it finds for any id that names nothing.
+    authorities(await database(), new FakeRepository());
+    expect(Object.getOwnPropertyDescriptor(Object.prototype, "__proto__")).toBeUndefined();
+
+    const files = new Map<string, unknown>([[storyDocumentPath(STORY), story()]]);
+    const view: KernelProjectView = {
+      get: (path) => files.get(path),
+      set: (path, value) => void files.set(path, value),
+      delete: (path) => void files.delete(path),
+    };
+    const applied = applyProjectOp(view, DOCUMENT, structuredClone(poisoned), { now: NOW });
+
+    expect(applied.changed).toBe(false);
+    expect(addedToPrototype()).toEqual([]);
+    expect(({} as { name?: unknown }).name).toBeUndefined();
+  });
+});
+
+describe("whose resend an edit is", () => {
+  const as = (accountId: string, id: string, clientId: string) => ({ ...insert(id, clientId), accountId, by: accountId });
+
+  async function twoAccounts(): Promise<DatabaseSync> {
+    const db = await database();
+    db.prepare("INSERT INTO users (id, username, display_name, password_hash, created_at) VALUES ('u2', 'mallory', 'Mallory', 'x', 1)").run();
+    return db;
+  }
+
+  it("is answered with its first effect only to the account that sent it", async () => {
+    const db = await twoAccounts();
+    const repository = new FakeRepository();
+    const first = authorities(db, repository);
+    const applied = await first.intent(PROJECT, as("u1", "a", "guessable-1"));
+
+    // After a restart too, where the log is all there is to answer from.
+    const second = authorities(db, repository);
+    expect(await second.intent(PROJECT, as("u1", "a", "guessable-1"))).toEqual(applied);
+    const other = await second.intent(PROJECT, as("u2", "b", "guessable-1"));
+    expect(other).toMatchObject({ kind: "refusal", clientId: "guessable-1" });
+    // Not the first account's effect handed to the second as its own answer.
+    expect(other).not.toMatchObject({ kind: "effect" });
+  });
+
+  it("does not answer somebody's edit with the one another account sent under the id it guessed", async () => {
+    // The attack: mallory sends an edit under the id ada's Studio will mint
+    // next. ada's edit then used to be answered with mallory's effect - told it
+    // had landed - and was never applied.
+    const db = await twoAccounts();
+    const repository = new FakeRepository();
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    await server.intent(PROJECT, as("u2", "planted", "ada-next"));
+
+    const answer = await server.intent(PROJECT, as("u1", "real", "ada-next"));
+
+    expect(answer).toMatchObject({ kind: "refusal", clientId: "ada-next", reason: "rejected" });
+    expect(lines.some((line) => line.includes("another account"))).toBe(true);
+    // Under an id of its own the same edit lands, and only then is it in the project.
+    expect(await server.intent(PROJECT, as("u1", "real", "ada-next-2"))).toMatchObject({ kind: "effect", effect: { accountId: "u1" } });
+    await server.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["planted", "real"]);
+  });
+});
+
+describe("where the bytes of a whole file are written", () => {
+  const DIGEST = "b".repeat(64);
+  // A zero byte, so that what is held is held as bytes and not read as text.
+  const BYTES = Buffer.from([0, 2, 3]);
+  const file = (path: string, blob: Record<string, unknown>) => ({
+    document: { doc: "file", path },
+    op: { op: "put-file", content: { blob } },
+  });
+
+  it("is the path the edit addressed, whatever the transfer says of itself", async () => {
+    // The kernel hands back the transfer with the file's path in front of it,
+    // so a path written into the transfer came out on top: the edit was held
+    // to the rules for icon.png and its bytes were written somewhere else -
+    // into the repository's own folder, if that is what it said.
+    const db = await database();
+    const repository = new FakeRepository();
+    const server = authorities(db, repository, [], { now: 0 }, { blobs: new Map([["t1", BYTES]]) });
+    const answer = await server.intent(PROJECT, {
+      clientId: "f1",
+      accountId: "u1",
+      by: "Mallory",
+      ...file("icon.png", { transferId: "t1", digest: DIGEST, size: 3, path: ".lore/hooks/post-sync" }),
+      basedOn: 0,
+    });
+    expect(answer).toMatchObject({ kind: "effect" });
+
+    await server.bytesArrived(PROJECT, "t1");
+    await server.snapshot(PROJECT);
+
+    expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes: BYTES, replace: true }]);
+    expect((await server.base(PROJECT))?.files.get("icon.png")).toEqual(BYTES);
+  });
+
+  it("is never a place an edit already in the log planted, and the project still opens and saves", async () => {
+    const db = await database();
+    const repository = new FakeRepository();
+    // Written by a build that did not ask: a transfer that names its own place,
+    // and a file addressed straight at what the repository keeps for itself.
+    appendEffect(db, PROJECT, {
+      seq: 1, clientId: "old-1", accountId: "u1", by: "Mallory", at: 1,
+      ...file("icon.png", { transferId: "t1", digest: DIGEST, size: 3, path: ".git/hooks/pre-commit" }),
+    });
+    appendEffect(db, PROJECT, {
+      seq: 2, clientId: "old-2", accountId: "u1", by: "Mallory", at: 2,
+      ...file(".lore/hooks/post-sync", { transferId: "t2", digest: DIGEST, size: 3 }),
+    });
+    appendEffect(db, PROJECT, {
+      seq: 3, clientId: "old-3", accountId: "u1", by: "Mallory", at: 3,
+      ...file("a//b.png", { transferId: "t3", digest: DIGEST, size: 3 }),
+    });
+
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, {
+      blobs: new Map([["t1", BYTES], ["t2", BYTES], ["t3", BYTES]]),
+      log: (line) => lines.push(line),
+    });
+    expect(await server.load(PROJECT)).toBe(true);
+    await server.snapshot(PROJECT);
+
+    expect((repository.blobs.at(-1) ?? []).map((blob) => blob.path)).toEqual(["icon.png"]);
+    expect(lines.filter((line) => line.includes("owes no bytes"))).toHaveLength(2);
+    // And the project goes on being edited and saved.
+    expect(await server.intent(PROJECT, insert("a"))).toMatchObject({ kind: "effect", effect: { seq: 4 } });
+    await server.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["a"]);
+  });
+});
+
+describe("an edit that names its bytes badly", () => {
+  const ASSET = "ab12cd34-0000-4000-8000-000000000001";
+  const ASSETS = { doc: "assets", assetType: "image" };
+  /** What the kernel reads for transfers and does not check: an asset made with no word about its bytes. */
+  const NO_BYTES = { op: "create-assets", assetType: "image", creates: [{ record: { id: ASSET, name: "bg" } }] };
+
+  it("does not stop a project opening when one is already in the log", async () => {
+    // The kernel reads `create.bytes.from` of every asset an edit makes, and
+    // throws where there is no `bytes`. That read happens for every effect in
+    // the log each time a project is opened, so one such effect was a project
+    // nobody could open again.
+    const db = await database();
+    const repository = new FakeRepository();
+    appendEffect(db, PROJECT, { seq: 1, clientId: "old-1", accountId: "u1", by: "Mallory", document: ASSETS, op: NO_BYTES, at: 1 });
+    appendEffect(db, PROJECT, {
+      seq: 2, clientId: "old-2", accountId: "u1", by: "Mallory", at: 2,
+      document: ASSETS,
+      op: { op: "replace-asset-content", assetType: "image", assetId: ASSET, record: { id: ASSET, name: "bg2" } },
+    });
+
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    expect(await server.load(PROJECT)).toBe(true);
+
+    expect(lines.filter((line) => line.includes("could not be read for the bytes it owes"))).toHaveLength(2);
+    expect(await server.intent(PROJECT, insert("a"))).toMatchObject({ kind: "effect", effect: { seq: 3 } });
+    await server.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["a"]);
+  });
+
+  it("is answered, published and owes nothing when one gets as far as the authorities", async () => {
+    // The read also happened after the edit was written to the log and before
+    // anybody was told: the sender got an error for an edit that had landed,
+    // and everybody following the project missed a seq.
+    const db = await database();
+    const events: DocTopicEvent[] = [];
+    const lines: string[] = [];
+    const server = authorities(db, new FakeRepository(), events, { now: 0 }, { log: (line) => lines.push(line) });
+
+    const answer = await server.intent(PROJECT, { clientId: "n1", accountId: "u1", by: "Mallory", document: ASSETS, op: NO_BYTES });
+
+    expect(answer).toMatchObject({ kind: "effect", effect: { seq: 1 } });
+    expect(events).toMatchObject([{ kind: "doc-effect", effect: { seq: 1 } }]);
+    expect(lines.some((line) => line.includes("could not be read for the bytes it owes"))).toBe(true);
+    expect(server.status()[0]?.owedFiles).toBe(0);
+  });
+});
+
+describe("the authorities' own timer", () => {
+  it("logs what a pass could not do and goes on, rather than taking the process with it", async () => {
+    // The pass runs on a timer with nothing awaiting it, and tidying a
+    // project's log is a write that can fail - a locked database, a full disk.
+    // Unawaited and uncaught, that was an unhandled rejection: this server has
+    // no handler for one, so it was the server going down every fifteen seconds
+    // until somebody found out why.
+    const db = await database();
+    const repository = new FakeRepository();
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    await server.intent(PROJECT, insert("a"));
+    await server.snapshot(PROJECT);
+    // Tidying reads and writes the log; with the table gone, it throws.
+    db.exec("ALTER TABLE doc_effects RENAME TO doc_effects_elsewhere");
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown): void => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      server.start(5);
+      await vi.waitFor(() => expect(lines.some((line) => line.includes("doc_effects"))).toBe(true), { timeout: 2000 });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    } finally {
+      await server.stop().catch(() => undefined);
+      process.off("unhandledRejection", note);
+      db.exec("ALTER TABLE doc_effects_elsewhere RENAME TO doc_effects");
+    }
+    expect(unhandled).toEqual([]);
+    // And a pass called for directly does not reject either: one project's trouble is not the next one's.
+    db.exec("ALTER TABLE doc_effects RENAME TO doc_effects_elsewhere");
+    await expect(server.tick()).resolves.toBeUndefined();
+    db.exec("ALTER TABLE doc_effects_elsewhere RENAME TO doc_effects");
+  });
+});
+
+describe("the ids the authorities mint for themselves", () => {
+  it("cannot be taken by an edit, so a restore is never refused its own step in the log", async () => {
+    // A restore is written to the log under an id made of the project and the
+    // seq it will have. The log holds an id once, so an editor who sent an edit
+    // under the next one left every restore failing on a constraint.
+    const db = await database();
+    const repository = new FakeRepository();
+    const server = authorities(db, repository);
+    await server.intent(PROJECT, insert("a"));
+    await server.snapshot(PROJECT, "First");
+
+    const planted = await server.intent(PROJECT, insert("b", `restore:${PROJECT}:3`));
+    expect(planted).toMatchObject({ kind: "refusal", reason: "rejected" });
+
+    await server.intent(PROJECT, insert("c"));
+    const restored = await server.restore(PROJECT, "r1", { accountId: "u1", by: "Ada" });
+    expect(restored.seq).toBe(3);
+  });
+
+  it("does not take the marker of a restore from an edit either", async () => {
+    // The log is read for that marker when a project is opened, and the project
+    // is opened at the revision it names. The kernel does not know it as an
+    // operation, which is the whole of what keeps an editor from writing one.
+    const db = await database();
+    const server = authorities(db, new FakeRepository());
+    const answer = await server.intent(PROJECT, {
+      ...insert("a"),
+      document: { doc: "file", path: "notes.txt" },
+      op: { op: "restore-revision", revision: "r0" },
+    });
+    expect(answer).toMatchObject({ kind: "refusal" });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+  });
+});
 
 describe("the project authorities", () => {
   it("applies an edit, logs it, and tells every Studio on the project", async () => {
@@ -429,6 +724,13 @@ describe("the project authorities", () => {
         "assets/content/ab/12/cd34000040008000000000000001",
         "assets/content/cd/34/ef56000040008000000000000002/textures/skin.png",
       ]);
+      // Where those bytes went is a path of the project that is taken, though the authority holds
+      // no file there: it is what a new file's path is compared with.
+      expect(await live.takenPaths(PROJECT)).toEqual(expect.arrayContaining([
+        "assets/assets.metadata.image.json",
+        "assets/content/ab/12/cd34000040008000000000000001",
+        "assets/content/cd/34/ef56000040008000000000000002",
+      ]));
     });
 
     it("keeps a file's bytes once they arrive, so a restart before the next version does not lose them", async () => {

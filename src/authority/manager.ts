@@ -18,7 +18,16 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 
-import { ASSET_CONTENT_ROOT, assetBytesOf, fileBytesOf, type KernelDocument, type KernelOp } from "../../studio-kernel/vendor/kernel.js";
+import {
+  ASSET_CONTENT_ROOT,
+  assetBytesOf,
+  fileBytesOf,
+  isTeamFilePath,
+  type KernelDocument,
+  type KernelOp,
+} from "../../studio-kernel/vendor/kernel.js";
+import { reachesRepositoryState } from "./filePath.js";
+import { removePrototypeAccessor, unfitForKernel } from "./opShape.js";
 import type { LoadedProject } from "./projectFiles.js";
 import { ProjectAuthority, type HeldFileNote, type ProjectEffect, type ProjectRefusalReason } from "./projectAuthority.js";
 import {
@@ -166,6 +175,16 @@ export interface DocBase {
 
 const RESTORE_OP = "restore-revision";
 
+/**
+ * What the client id of a restore begins with.
+ *
+ * A restore is written to the log by this server, under an id it makes from the project and the
+ * seq the restore will have. The log holds a client id once for a project, so the ids that begin
+ * like this are this server's to mint and nobody else's: an edit sent under one is refused, or
+ * whoever sent it would have decided which restore fails on the constraint.
+ */
+const RESTORE_CLIENT_PREFIX = "restore:";
+
 const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LEGACY_ID = /^[0-9a-f]{64}$/i;
 
@@ -215,22 +234,48 @@ interface OwedTransfer {
   kept: boolean;
 }
 
-/** Every transfer an operation names, with where its bytes go. */
-function owedBy(document: KernelDocument, op: KernelOp): OwedTransfer[] {
+/**
+ * Every transfer an operation names, with where its bytes go. `dropped` is told, in a few words,
+ * of a transfer that is named and will not be written.
+ *
+ * ❗ **A whole file's bytes go to the path the edit addressed, and to nowhere the transfer says.**
+ * The kernel hands the transfer back as `{ path: document.path, ...blob }`, so a `path` written
+ * into the transfer itself comes out on top of the file's own. Read from there, the edit was held
+ * to every rule for the file it addressed - its area, its name, who holds it - while its bytes
+ * were written wherever the sender liked inside the working copy, the repository's own folder
+ * included. So the path is taken from the document and the transfer is asked only for its id.
+ *
+ * And the path is asked about again here, whatever was asked when the edit arrived: this is also
+ * read out of the log, which may hold an edit from a build that asked less, and an edit the
+ * kernel refuses on replay is still passed through here for its transfers.
+ */
+function owedBy(document: KernelDocument, op: KernelOp, dropped: (why: string) => void): OwedTransfer[] {
   const owed: OwedTransfer[] = assetBytesOf(op).flatMap((part) => {
-    const path = assetContentPath(part.assetId, part.path);
+    const path = typeof part.transferId === "string" && typeof part.assetId === "string" && (part.path === null || typeof part.path === "string")
+      ? assetContentPath(part.assetId, part.path)
+      : undefined;
     return path === undefined ? [] : [{ transferId: part.transferId, path, replace: false, kept: false }];
   });
   const file = fileBytesOf(document, op);
   if (file !== undefined) {
-    owed.push({
-      transferId: file.transferId,
-      path: file.path,
-      replace: !file.path.startsWith(`${ASSET_CONTENT_ROOT}/`),
-      kept: false,
-    });
+    const path = (document as { path?: unknown }).path;
+    if (typeof file.transferId !== "string" || typeof path !== "string" || !sharedAsFile(path)) {
+      dropped("the file it addresses is not one a team project shares");
+    } else {
+      owed.push({ transferId: file.transferId, path, replace: !path.startsWith(`${ASSET_CONTENT_ROOT}/`), kept: false });
+    }
   }
   return owed;
+}
+
+/** Whether bytes may be written at a path: the kernel shares it as a file, and it is not the repository's own. */
+function sharedAsFile(path: string): boolean {
+  try {
+    return isTeamFilePath(path) && !reachesRepositoryState(path);
+  } catch {
+    // The kernel throws at a path it cannot read as one at all (an empty part, a drive letter).
+    return false;
+  }
 }
 
 export class ProjectAuthorities {
@@ -244,6 +289,9 @@ export class ProjectAuthorities {
 
   constructor(options: ProjectAuthoritiesOptions) {
     this.#options = options;
+    // Here because this is made once, as the server comes up, before any edit can arrive: from
+    // then on an id that names the prototype names nothing. See ./opShape.ts.
+    removePrototypeAccessor();
   }
 
   #retainMs(): number {
@@ -257,7 +305,12 @@ export class ProjectAuthorities {
 
   start(everyMs = 15_000): void {
     this.#timer ??= setInterval(() => {
-      void this.tick();
+      // Nothing awaits a pass, so whatever one rejects with is caught here or nowhere: and
+      // nowhere, in a process with no handler for an unhandled rejection, is the server going
+      // down - again on the next pass, for as long as the cause lasts.
+      this.tick().catch((error: unknown) => {
+        this.#options.log?.(`authority: a pass over the loaded projects failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
     }, everyMs);
     this.#timer.unref();
   }
@@ -336,6 +389,23 @@ export class ProjectAuthorities {
     return { seq: loaded.authority.seq, revision: loaded.base.revision, files };
   }
 
+  /**
+   * Every path of the project that is taken, as far as this server knows: the files the authority
+   * holds, and the folder each asset's bytes are kept in, which the authority does not hold but a
+   * version does. What a new file's path is compared with before it is allowed. Undefined for no
+   * such project.
+   */
+  async takenPaths(projectId: string): Promise<readonly string[] | undefined> {
+    const loaded = await this.#ensure(projectId);
+    if (loaded === undefined) return undefined;
+    const taken = [...loaded.authority.paths()];
+    for (const id of loaded.authority.assetIds()) {
+      const content = assetContentPath(id);
+      if (content !== undefined) taken.push(content);
+    }
+    return taken;
+  }
+
   /** Documents the authority could not read when it loaded the project. */
   unreadable(projectId: string): LoadedProject["unreadable"] {
     return this.#loaded.get(projectId)?.unreadable ?? [];
@@ -355,15 +425,41 @@ export class ProjectAuthorities {
   }
 
   async intent(projectId: string, intent: DocIntent): Promise<DocAnswer> {
+    if (intent.clientId.startsWith(RESTORE_CLIENT_PREFIX)) {
+      return {
+        kind: "refusal",
+        clientId: intent.clientId,
+        reason: "rejected",
+        detail: "a client id may not begin with restore:, which this server keeps for the restores it records",
+      };
+    }
     // A resend of something already applied - perhaps before a restart - gets the first effect.
+    // The same account's resend, and nobody else's: a client id is minted by a Studio, so one
+    // account can send an edit under the id another is about to use, and an answer found by the
+    // id alone told that other account its edit had landed when it was never applied.
     const earlier = this.#options.database
-      .prepare("SELECT seq FROM doc_effects WHERE project_id = ? AND client_id = ?")
-      .get(projectId, intent.clientId) as { seq: number } | undefined;
-    if (earlier !== undefined) {
+      .prepare("SELECT seq, account_id FROM doc_effects WHERE project_id = ? AND client_id = ?")
+      .get(projectId, intent.clientId) as { seq: number; account_id: string | null } | undefined;
+    if (earlier !== undefined && earlier.account_id === intent.accountId) {
       const found = effectsAfter(this.#options.database, projectId, earlier.seq - 1, { limit: 1 }).effects[0];
       if (found !== undefined) {
         return { kind: "effect", effect: toDocEffect(found) };
       }
+    }
+    if (earlier !== undefined) {
+      // The id is in the log under another account (or one since deleted). The log holds a
+      // client id once for a project, so this edit cannot be written under it: refused, which
+      // its author sees, rather than answered with an edit that is not theirs. Under an id of
+      // its own it lands.
+      this.#options.log?.(
+        `authority: ${projectId} refused an edit from ${intent.accountId}: its client id is in the log under another account`,
+      );
+      return {
+        kind: "refusal",
+        clientId: intent.clientId,
+        reason: "rejected",
+        detail: "that client id is already used by another edit in this project; send the edit under a new one",
+      };
     }
 
     const loaded = await this.#ensure(projectId);
@@ -387,6 +483,7 @@ export class ProjectAuthorities {
     try {
       answer = loaded.authority.submit({
         clientId: intent.clientId,
+        accountId: intent.accountId,
         by: intent.by,
         document: intent.document,
         op: intent.op,
@@ -406,7 +503,7 @@ export class ProjectAuthorities {
       };
     }
     loaded.lastEdit = this.#now();
-    for (const owed of owedBy(intent.document, intent.op)) {
+    for (const owed of this.#owedBy(projectId, answer.seq, intent.document, intent.op)) {
       loaded.owedBytes.set(owed.transferId, owed);
       // Perhaps already here: a file is sent before the edit that names it.
       void this.bytesArrived(projectId, owed.transferId);
@@ -590,7 +687,7 @@ export class ProjectAuthorities {
     const seq = loaded.authority.seq + 1;
     appendEffect(this.#options.database, projectId, {
       seq,
-      clientId: `restore:${projectId}:${seq}`,
+      clientId: `${RESTORE_CLIENT_PREFIX}${projectId}:${seq}`,
       accountId: who.accountId,
       by: who.by,
       document: { doc: "project" },
@@ -633,7 +730,17 @@ export class ProjectAuthorities {
         });
         continue;
       }
-      pruneEffects(this.#options.database, projectId, loaded.snapshotSeq, now - this.#retainMs());
+      try {
+        pruneEffects(this.#options.database, projectId, loaded.snapshotSeq, now - this.#retainMs());
+      } catch (error) {
+        // Tidying is two writes and a read of the database, and any of them can fail. One
+        // project's log not being tidied this time is not a reason to leave the projects after
+        // it unsaved: it is tried again on the next pass, and said each time it fails.
+        this.#options.log?.(
+          `authority: ${projectId} could not have its log (doc_effects) tidied: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
+      }
       if (!unsaved && now - loaded.lastTouch >= unload && !this.#snapshotting.has(projectId)) {
         this.#loaded.delete(projectId);
       }
@@ -696,6 +803,17 @@ export class ProjectAuthorities {
         entry.authority.raiseFloor(effect.seq);
         continue;
       }
+      const unfit = unfitForKernel(document, op, effect.derived);
+      if (unfit !== undefined) {
+        // Stored by a build that did not refuse it. It is not applied again and nothing it names
+        // is read for transfers; the seq moves past it and the files it wrote stay marked, which
+        // is all `noteWritten` does with an edit like this one.
+        this.#options.log?.(
+          `authority: ${projectId} did not apply logged edit ${effect.seq} from ${effect.accountId ?? "an unknown account"}: ${unfit}`,
+        );
+        entry.authority.noteWritten(document, op, effect.seq, effect.touched ?? []);
+        continue;
+      }
       if (effect.seq <= replayFrom) {
         entry.authority.noteWritten(document, op, effect.seq, effect.touched ?? []);
         continue;
@@ -711,7 +829,7 @@ export class ProjectAuthorities {
       });
       if (!applied) skipped += 1;
       // Files an unsnapshotted operation named are still owed to the next version.
-      for (const owed of owedBy(document, op)) {
+      for (const owed of this.#owedBy(projectId, effect.seq, document, op)) {
         entry.owedBytes.set(owed.transferId, owed);
       }
     }
@@ -720,6 +838,30 @@ export class ProjectAuthorities {
     }
     this.#loaded.set(projectId, entry);
     return entry;
+  }
+
+  /**
+   * The transfers one edit names ({@link owedBy}), with a line in the log for each that will not
+   * be written.
+   *
+   * ❗ **Never throws.** The kernel reads an edit for its transfers without asking whether the edit
+   * is the shape it expects - an asset made with no `bytes` is `undefined.from` - and this is
+   * called for every effect in the log each time a project is opened, and after an edit has been
+   * written to the log and before anybody is told of it. A throw at the first was a project that
+   * could not be opened again; at the second, an edit that landed and was answered as an error.
+   * An edit that cannot be read for its transfers owes none.
+   */
+  #owedBy(projectId: string, seq: number, document: KernelDocument, op: KernelOp): OwedTransfer[] {
+    try {
+      return owedBy(document, op, (why) => {
+        this.#options.log?.(`authority: ${projectId} edit ${seq} owes no bytes for its file: ${why}`);
+      });
+    } catch (error) {
+      this.#options.log?.(
+        `authority: ${projectId} edit ${seq} could not be read for the bytes it owes, and owes none: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
   }
 
   #authorityFrom(projectId: string, entry: Loaded, files: ReadonlyMap<string, unknown>, seq: number): ProjectAuthority {

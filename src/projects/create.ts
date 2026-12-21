@@ -6,9 +6,10 @@
  * of orderings to keep right.
  */
 import { mintToken } from "../identity/tokens.js";
-import type { UserRecord } from "../identity/users.js";
+import { ADMIN_ROLE, findUserById, isOperator, type UserRecord } from "../identity/users.js";
 import { TEAM_METHODS } from "../team/protocol.js";
 import { mintingConfig, type TeamService } from "../team/service.js";
+import { seedProjectMembers } from "./members.js";
 import {
   createProject,
   findProjectById,
@@ -19,8 +20,9 @@ import {
   newProjectId,
   type ProjectRecord,
 } from "./registry.js";
-import { loreserverUrl, repositoryCreate } from "./repository.js";
+import { loreserverUrl, repositoryCreate, repositoryGet } from "./repository.js";
 import { GrpcCallError } from "../grpc/client.js";
+import { GRPC_NOT_FOUND } from "../grpc/status.js";
 
 /** gRPC's ALREADY_EXISTS, the status loreserver refuses a taken name with. */
 const ALREADY_EXISTS = 6;
@@ -69,6 +71,19 @@ export type ProjectCreation =
   | { readonly kind: "repeat"; readonly project: ProjectRecord }
   | { readonly kind: "invalid-repository-id" }
   | { readonly kind: "repository-taken"; readonly repositoryId: string }
+  /**
+   * The repository named is already in loreserver's store, on nobody's list,
+   * and the caller is not somebody who may bring it back. Nothing was recorded.
+   * It carries nothing about the repository on purpose: the caller knew the id
+   * and is owed no more than that it was not theirs to take.
+   */
+  | { readonly kind: "repository-held" }
+  /**
+   * Whether the repository named is already in loreserver's store could not be
+   * found out, so it was not adopted. Nothing was recorded. The message is why
+   * the question went unanswered.
+   */
+  | { readonly kind: "repository-unchecked"; readonly message: string }
   /** The name is not one a project may carry. */
   | { readonly kind: "invalid-name"; readonly message: string }
   /** The name is already in use on this server. */
@@ -91,6 +106,19 @@ export interface ProjectCreationRequest {
   readonly repositoryId?: string;
   /** What the client called this write, so a repeat of it is not a second project. */
   readonly clientId?: string;
+  /**
+   * Whether the caller may record again a repository this server's store
+   * already holds: an operator over the protocol, and whoever holds the storage
+   * root on the command line. Decided by the caller and handed in, because the
+   * caller has already asked who this is and a second look here could disagree
+   * with the first.
+   *
+   * Required, with no default, so that a new way of reaching this function has
+   * to say which it is. Everybody else may adopt only a repository the store
+   * has never heard of, which is what publishing a project is - see
+   * {@link storeHolds}.
+   */
+  readonly mayBringBack: boolean;
 }
 
 /**
@@ -124,6 +152,69 @@ function projectCreateKey(clientId: string): string {
 }
 
 /**
+ * An operator who can sign in, for this server to ask loreserver a question as.
+ *
+ * The same thing the project reader falls back to (./refresh.ts): an operator
+ * owns every project with or without a row of their own, so theirs is the one
+ * token loreserver will answer about a project that has no members yet.
+ */
+function operatorToAskAs(database: ProjectCreationSource["database"]): UserRecord | undefined {
+  const rows = database.prepare("SELECT user_id FROM user_groups WHERE group_name = ?").all(ADMIN_ROLE);
+  for (const row of rows) {
+    const user = findUserById(database, String(row["user_id"]));
+    if (user !== undefined && isOperator(user.groups) && user.disabledAt === undefined && user.deletedAt === undefined) {
+      return user;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether loreserver's store already holds a repository of this id.
+ *
+ * **Why it is asked.** A project taken off the list leaves its repository in
+ * the store (./delete.ts), and the row is all that says who may open it. An
+ * adoption writes that row with the caller as owner - so without this question,
+ * knowing the id of a forgotten project's repository was enough to become the
+ * owner of it and clone every revision. A repository the store has never heard
+ * of is the other case, and the ordinary one: it is on the author's own disk,
+ * and recording it is what publishing a project is.
+ *
+ * **How it is asked.** loreserver answers a look-up only about a repository
+ * that is a project here, and only to somebody whose role opens it; anything
+ * else is "not found", exactly as a repository that is not there is. So the
+ * caller has written the row first - **with no members** - and the question is
+ * put as an operator, who owns every project without a row of their own. The
+ * account that asked for the adoption therefore has no role in the row while
+ * the question is open, and that is the point: with the caller as its owner for
+ * even that long, a token exchanged in the same moment would open the
+ * repository for a quarter of an hour (the data-plane token is not asked about
+ * again, see ./service.ts), and the question would be the way in.
+ *
+ * Anything but a plain "not found" is `unknown`, and the caller refuses on it.
+ */
+async function storeHolds(
+  options: ProjectCreationSource,
+  repositoryId: string,
+): Promise<{ readonly kind: "present" | "absent" } | { readonly kind: "unknown"; readonly message: string }> {
+  const operator = operatorToAskAs(options.database);
+  if (operator === undefined) {
+    return { kind: "unknown", message: "this server has no operator who can sign in to ask as" };
+  }
+  // The repository lifetime: handed to loreserver for this one call and dropped.
+  const token = mintToken(operator, options.keys.signingKey, mintingConfig(options), { purpose: "repository" }).token;
+  try {
+    await repositoryGet({ url: loreserverUrl(options.dataPort), token, query: { kind: "id", id: repositoryId } });
+    return { kind: "present" };
+  } catch (error) {
+    if (error instanceof GrpcCallError && error.status === GRPC_NOT_FOUND) {
+      return { kind: "absent" };
+    }
+    return { kind: "unknown", message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
  * Make a project from nothing, or adopt one that already exists.
  *
  * The ordering here is what makes publishing work at all: the row is written
@@ -150,6 +241,13 @@ function projectCreateKey(clientId: string): string {
  * yet, and a row left behind by a process that died in the middle is a project
  * on the list with no repository — which `nlteam project forget` takes off, and
  * which denies nobody anything in the meantime.
+ *
+ * **An adoption by somebody who may not bring a project back asks one thing
+ * first**, and is the same two commits: the row, without members, then
+ * loreserver, then either the members or the row taken away again. See
+ * {@link storeHolds} for what is asked and why the row has nobody in it
+ * meanwhile. A process that died in the middle of that leaves a project only
+ * the operators can see, which is the safe way round to be wrong.
  */
 export async function makeOrAdoptProject(
   options: ProjectCreationSource,
@@ -187,6 +285,9 @@ export async function makeOrAdoptProject(
     return { kind: "repository-taken", repositoryId: claimed };
   }
 
+  // Whether this adoption has a question to ask before anybody is let in.
+  const asks = claimed !== undefined && !request.mayBringBack;
+
   // The row is written before loreserver is asked, and removed again if it
   // refuses. See the note above on why that order matters.
   let project: ProjectRecord;
@@ -199,6 +300,7 @@ export async function makeOrAdoptProject(
       ...(request.clientId === undefined
         ? {}
         : { clientId: projectCreateKey(request.clientId) }),
+      ...(asks ? { members: false } : {}),
     });
   } catch (error) {
     if (error instanceof InvalidProjectNameError) {
@@ -211,6 +313,28 @@ export async function makeOrAdoptProject(
   }
 
   if (claimed !== undefined) {
+    if (asks) {
+      const held = await storeHolds(options, claimed);
+      // The row may have gone while the question was open - an operator
+      // forgetting it, most likely - and members seeded onto a project that is
+      // not there would be rows about nothing.
+      const still = findProjectById(options.database, claimed);
+      if (held.kind !== "absent" || still === undefined) {
+        // By id alone and not through `forgetProject`, which takes a name as
+        // well: this takes away the row written above and nothing else.
+        options.database.prepare("DELETE FROM projects WHERE id = ?").run(claimed);
+        if (held.kind === "present") {
+          return { kind: "repository-held" };
+        }
+        return {
+          kind: "repository-unchecked",
+          message: held.kind === "unknown" ? held.message : "the project was removed while it was being recorded",
+        };
+      }
+      // Nobody else has it, so it is the caller's to publish: now they own it,
+      // and everybody else is given what project.default_access says.
+      seedProjectMembers(options.database, project.id, user.id);
+    }
     // Adopted. This repository may have years of history, none of it read yet,
     // and loreserver is the wrong place to ask for one that already exists.
     return { kind: "made", project, adopted: true };

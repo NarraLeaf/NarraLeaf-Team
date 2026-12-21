@@ -177,10 +177,9 @@ export function judgeTopic(
     //
     // ⚠ Existence alone is not enough, though: every operation said in a room
     // goes out on this topic, and a room's id travels further than its project
-    // does - `live.byCode` answers it to anybody holding four digits, and
-    // somebody taken out of the project still remembers it. So the room's
-    // project is judged as a project topic would be, and a room in a project
-    // the caller cannot see reads as one that is not there.
+    // does - somebody taken out of the project still remembers it. So the
+    // room's project is judged as a project topic would be, and a room in a
+    // project the caller cannot see reads as one that is not there.
     const id = topic.slice(LIVE_PREFIX.length);
     const session = presence?.liveSession(id);
     if (session === undefined || !maySeeProject(database, session.project, user)) {

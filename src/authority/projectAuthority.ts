@@ -32,12 +32,23 @@ import {
   type KernelOp,
   type KernelProjectView,
 } from "../../studio-kernel/vendor/kernel.js";
+import { fileNameFault } from "./filePath.js";
+import { unfitForKernel } from "./opShape.js";
 import { heldFileOf } from "./projectFiles.js";
 
 /** Something an author asked for. */
 export interface ProjectIntent {
-  /** Minted by the sender; the idempotency key. A resend gets the first answer again. */
+  /**
+   * Minted by the sender; with {@link accountId}, the idempotency key. A resend gets the first
+   * answer again.
+   */
   readonly clientId: string;
+  /**
+   * Whose intent this is. Half of the idempotency key: a client id is minted by a Studio and
+   * nothing stops two of them minting the same one, or one guessing another's, and an answer
+   * found under somebody else's id is an edit that was told it landed and did not.
+   */
+  readonly accountId?: string;
   /** Who is asking, as the session shows them. */
   readonly by: string;
   readonly document: KernelDocument;
@@ -118,16 +129,70 @@ export interface HeldFileNote {
   readonly transferId?: string;
 }
 
+/** A document of asset records, keyed by asset id: one per type of asset. */
+const ASSET_RECORDS = /^assets\/assets\.metadata\.[^/]+\.json$/;
+
 /** How many effects are kept in memory for {@link ProjectAuthority.since}. */
 const MEMORY_LOG_LIMIT = 5000;
+
+/**
+ * How much those effects may weigh together, as the JSON they are written as.
+ *
+ * The count alone is not a bound: an edit may be DOC_INTENT_LIMIT, so five thousand of them is
+ * most of half a gigabyte for one project. Eighty-four of the largest an edit can be, which for
+ * edits of the size people make is every one the count would have kept anyway.
+ */
+const MEMORY_LOG_BYTES = 8 * 1024 * 1024;
+
+/**
+ * How many answers are remembered so that a resend gets its first answer.
+ *
+ * A resend follows a socket that dropped, within moments, so it is the newest answers that are
+ * ever asked for again. An effect is answerable from the log for as long as the log keeps it
+ * (./manager.ts asks there first), so what this is really for is refusals, which are written
+ * nowhere else - and a refusal decided again is, at worst, the same refusal.
+ */
+const ANSWERED_LIMIT = 1024;
+
+/**
+ * How much the remembered answers may weigh together, as JSON.
+ *
+ * An answer carries the edit it answers, and a refusal carries the kernel's sentence about it,
+ * either of which may be the size of the edit. Kept for as long as the project stayed loaded,
+ * as they used to be, distinct large edits were heap for whoever sent them to spend.
+ */
+const ANSWERED_BYTES = 4 * 1024 * 1024;
+
+/** Weighed once: an effect is both an answer and an entry in the log, and is the same object in each. */
+const WEIGHTS = new WeakMap<ProjectAnswer, number>();
+
+/** What an answer weighs: the length of its JSON, which is not what it occupies but moves with it. */
+function weightOf(answer: ProjectAnswer): number {
+  let bytes = WEIGHTS.get(answer);
+  if (bytes === undefined) {
+    bytes = JSON.stringify(answer).length;
+    WEIGHTS.set(answer, bytes);
+  }
+  return bytes;
+}
+
+/** What an intent's answer is remembered under: the account and the id it minted. */
+function answerKey(intent: ProjectIntent): string {
+  // A NUL between them, which neither an account id nor anything JSON carried as text can be
+  // confused across: "a" + "bc" and "ab" + "c" are different keys.
+  return `${intent.accountId ?? ""}\u0000${intent.clientId}`;
+}
 
 export class ProjectAuthority {
   /** Which kernel the documents here are applied with. A Studio on another one is refused. */
   static readonly kernelVersion = KERNEL_VERSION;
 
   #files: Map<string, unknown>;
-  readonly #log: ProjectEffect[] = [];
-  readonly #answered = new Map<string, ProjectAnswer>();
+  readonly #log: Array<{ effect: ProjectEffect; bytes: number }> = [];
+  #logBytes = 0;
+  /** In the order they were given, which is the order they are let go of. */
+  readonly #answered = new Map<string, { answer: ProjectAnswer; bytes: number }>();
+  #answeredBytes = 0;
   readonly #written = new Map<string, number>();
   readonly #clock: () => string;
   readonly #persist: ((effect: ProjectEffect) => void) | undefined;
@@ -149,6 +214,23 @@ export class ProjectAuthority {
   /** The paths of every document held. */
   paths(): readonly string[] {
     return [...this.#files.keys()];
+  }
+
+  /**
+   * The ids of the assets a project's records name, from the documents that hold those records.
+   *
+   * An asset's bytes are not held here - they live in the repository, under a folder made from the
+   * asset's id - so {@link paths} does not say where they are. Whoever needs to know which paths
+   * of the project are taken asks this as well.
+   */
+  assetIds(): string[] {
+    const ids: string[] = [];
+    for (const [path, value] of this.#files) {
+      if (ASSET_RECORDS.test(path) && typeof value === "object" && value !== null && !isHeldFile(value)) {
+        ids.push(...Object.keys(value));
+      }
+    }
+    return ids;
   }
 
   /** A copy of one document, or undefined. */
@@ -214,30 +296,60 @@ export class ProjectAuthority {
 
   /** Everything applied after `seq` that memory still holds, or undefined when it reaches further back. */
   since(seq: number): readonly ProjectEffect[] | undefined {
-    const oldest = this.#log[0];
+    const oldest = this.#log[0]?.effect;
     if (oldest !== undefined && oldest.seq > seq + 1) {
       return undefined;
     }
-    return this.#log.filter((effect) => effect.seq > seq);
+    return this.#log.map((entry) => entry.effect).filter((effect) => effect.seq > seq);
   }
 
-  /** Apply one intent, or refuse it. All or nothing. */
+  /** How much is held of what was answered and applied, for a test and for an operator's status. */
+  remembered(): { answers: number; answerBytes: number; effects: number; effectBytes: number } {
+    return { answers: this.#answered.size, answerBytes: this.#answeredBytes, effects: this.#log.length, effectBytes: this.#logBytes };
+  }
+
+  /**
+   * Apply one intent, or refuse it. All or nothing.
+   *
+   * A resend - the same account, the same client id - gets the answer the first one got, for as
+   * long as that is remembered here. See {@link ANSWERED_LIMIT} for how long that is and why it
+   * need not be longer.
+   */
   submit(intent: ProjectIntent): ProjectAnswer {
-    const earlier = this.#answered.get(intent.clientId);
+    const key = answerKey(intent);
+    const earlier = this.#answered.get(key);
     if (earlier !== undefined) {
-      return earlier;
+      return earlier.answer;
     }
     const answer = this.#decide(intent);
-    this.#answered.set(intent.clientId, answer);
+    const bytes = weightOf(answer);
+    this.#answered.set(key, { answer, bytes });
+    this.#answeredBytes += bytes;
+    for (const [oldest, held] of this.#answered) {
+      // The newest stays whatever it weighs: it is the one a resend is about to ask for.
+      if (oldest === key || (this.#answered.size <= ANSWERED_LIMIT && this.#answeredBytes <= ANSWERED_BYTES)) {
+        break;
+      }
+      this.#answered.delete(oldest);
+      this.#answeredBytes -= held.bytes;
+    }
     return answer;
   }
 
   /**
-   * Apply an effect read back from the log, without asking anything of it. One that no longer
-   * applies is skipped and answered false; the seq moves either way.
+   * Apply an effect read back from the log, without asking anything of it but one thing. One that
+   * no longer applies is skipped and answered false; the seq moves either way.
+   *
+   * The one thing is what {@link unfitForKernel} asks of an intent as it arrives. The log may hold
+   * an effect written by a build that did not ask, and applying that again would do to this process
+   * at every start what it did the first time; so it is skipped like an effect that no longer
+   * applies, before the kernel sees any of it.
    */
   replay(effect: RecordedProjectEffect): boolean {
     this.#seq = Math.max(this.#seq, effect.seq);
+    if (unfitForKernel(effect.document, effect.op, effect.derived) !== undefined) {
+      return false;
+    }
     this.#note(effect.document, effect.op, effect.seq, effect.touched);
     const work = this.#working();
     try {
@@ -255,6 +367,12 @@ export class ProjectAuthority {
   /** Remember which records (and files) an effect already in the snapshot wrote, without applying it. */
   noteWritten(document: KernelDocument, op: KernelOp, seq: number, touched: readonly string[] = []): void {
     this.#seq = Math.max(this.#seq, seq);
+    // The kernel is asked which records an operation writes, so one it must not be handed (see
+    // {@link replay}) is remembered by the files it touched alone.
+    if (unfitForKernel(document, op) !== undefined) {
+      for (const path of touched) this.#written.set(fileClaimKey(path), seq);
+      return;
+    }
     this.#note(document, op, seq, touched);
   }
 
@@ -311,9 +429,17 @@ export class ProjectAuthority {
   }
 
   #remember(effect: ProjectEffect): void {
-    this.#log.push(effect);
-    if (this.#log.length > MEMORY_LOG_LIMIT) {
-      this.#log.splice(0, this.#log.length - MEMORY_LOG_LIMIT);
+    const bytes = weightOf(effect);
+    this.#log.push({ effect, bytes });
+    this.#logBytes += bytes;
+    let drop = 0;
+    // The newest stays whatever it weighs, as the newest answer does.
+    while (drop < this.#log.length - 1 && (this.#log.length - drop > MEMORY_LOG_LIMIT || this.#logBytes > MEMORY_LOG_BYTES)) {
+      this.#logBytes -= this.#log[drop]!.bytes;
+      drop += 1;
+    }
+    if (drop > 0) {
+      this.#log.splice(0, drop);
     }
   }
 
@@ -324,6 +450,13 @@ export class ProjectAuthority {
       reason,
       ...extra,
     });
+
+    // Asked here as well as where an intent arrives (src/team/methods/doc.ts), because this is
+    // the last thing between any caller and the kernel, and the check costs one walk of the edit.
+    const unfit = unfitForKernel(intent.document, intent.op, intent.derived);
+    if (unfit !== undefined) {
+      return refuse("rejected", { detail: unfit });
+    }
 
     const keys = claimKeys(intent.document, intent.op);
     if (intent.basedOn !== undefined) {
@@ -345,6 +478,19 @@ export class ProjectAuthority {
     }
     if (!applied.changed) {
       return refuse("nothing-there");
+    }
+    // A file this edit brings into being, under whatever verb: a story is a file in a folder
+    // named by the story's id, and the id is whatever the edit said. Asked of what the kernel
+    // touched rather than of each verb, so that a verb this file has never heard of is asked too.
+    // Only of a file that was not there: an edit to one the project already holds is not refused
+    // for what somebody once called it. See ./filePath.ts.
+    for (const path of applied.touched) {
+      if (!this.#files.has(path) && work.view.get(path) !== undefined) {
+        const fault = fileNameFault(path);
+        if (fault !== undefined) {
+          return refuse("rejected", { detail: fault });
+        }
+      }
     }
 
     const effect: ProjectEffect = {

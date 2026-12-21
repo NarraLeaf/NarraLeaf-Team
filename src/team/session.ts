@@ -49,7 +49,7 @@ import {
   type TeamErrorCode,
   type TeamServerFrame,
 } from "./protocol.js";
-import { findProjectById } from "../projects/registry.js";
+import { findProject, findProjectById } from "../projects/registry.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import { docTopicProject, isAdminTopic, judgeTopic, liveSessionOfTopic, projectOfTopic, SUBSCRIPTION_LIMIT } from "./topics.js";
 import { CLOSE, type WebSocketConnection } from "./websocket.js";
@@ -139,6 +139,9 @@ export function accountOf(user: UserRecord): TeamAccount {
  *  - A token that will not do (`unauthenticated`) or a quota or in-flight cap
  *    reached (`refused`) is `1008`: the session broke a rule rather than
  *    finishing.
+ *  - Something failed inside this server while it was answering (`internal`) is
+ *    `1011`, which is what that code is for: the client did nothing wrong, and
+ *    should not read the end as a goodbye it was owed.
  *  - Anything else - the server shutting down, which sends `bye{unavailable}` -
  *    is `1000`, a clean end worth reconnecting into.
  *
@@ -152,6 +155,8 @@ function closeCodeFor(code: TeamErrorCode): number {
     case "unauthenticated":
     case "refused":
       return CLOSE.policy;
+    case "internal":
+      return CLOSE.internal;
     default:
       return CLOSE.normal;
   }
@@ -209,7 +214,9 @@ export class TeamSession implements HubSession {
       // back anything this session may no longer hold, and a refusal ends the
       // session from inside it. This timer is what covers a session that is
       // making no calls; one that is makes the same check on each of them.
-      this.identify();
+      this.guarded("asking again who this session is", () => {
+        this.identify();
+      });
     }, REVALIDATE_MS);
     // The same reasoning as the heartbeat in ./websocket.ts: an open session is
     // not a reason for this process to stay up.
@@ -248,7 +255,11 @@ export class TeamSession implements HubSession {
    */
   recheck(): void {
     if (!this.over) {
-      this.identify();
+      // Guarded because the hub asks every session of an account in one loop, from inside
+      // somebody else's call: one session failing must not be the others not being asked.
+      this.guarded("asking again what this session may hold", () => {
+        this.identify();
+      });
     }
   }
 
@@ -279,19 +290,22 @@ export class TeamSession implements HubSession {
       return;
     }
 
-    switch (frame.t) {
-      case "call":
-        this.answer(frame.id, frame as { method?: unknown; params?: unknown });
-        return;
-      case "subscribe":
-        this.subscribe(frame.id, frame as { topic?: unknown });
-        return;
-      case "unsubscribe":
-        this.unsubscribe(frame.id, frame as { topic?: unknown });
-        return;
-      default:
-        this.bye("bad-params", `there is no frame of kind ${String(frame.t)}`);
-    }
+    const id = frame.id;
+    this.guarded(`answering a ${typeof frame.t === "string" ? frame.t : "frame"}`, () => {
+      switch (frame.t) {
+        case "call":
+          this.answer(id, frame as { method?: unknown; params?: unknown });
+          return;
+        case "subscribe":
+          this.subscribe(id, frame as { topic?: unknown });
+          return;
+        case "unsubscribe":
+          this.unsubscribe(id, frame as { topic?: unknown });
+          return;
+        default:
+          this.bye("bad-params", `there is no frame of kind ${String(frame.t)}`);
+      }
+    });
   }
 
   /** Called once, whatever ended the connection. */
@@ -313,6 +327,51 @@ export class TeamSession implements HubSession {
   }
 
   /* ------------------------------------------------------------- internals */
+
+  /**
+   * Do something this session does with nobody above it to catch what it throws,
+   * and end this session - and only it - if it does throw.
+   *
+   * A frame is handled inside a socket's event and the revalidation inside a
+   * timer. Before a handler is reached, each asks this server's database who is
+   * calling, what they may still hold, whether the deployment is open and what
+   * the call's credential allows; any of those can throw (a database that is
+   * locked, a disk that is full), and this process has no last-resort handler,
+   * deliberately. So what was thrown there was not one call failing: it was the
+   * server going down, for everybody connected to it, on one session's frame.
+   *
+   * A handler's own failure is not this - it is caught where the handler is
+   * awaited and answered as `internal` on that call, and the session goes on.
+   * What is caught here is the session itself being unable to say who it is, so
+   * the session is what ends.
+   */
+  private guarded(doing: string, run: () => void): void {
+    try {
+      run();
+    } catch (error) {
+      this.fault(doing, error);
+    }
+  }
+
+  /** End this session over something that failed in this server, saying what in the log and not on the wire. */
+  private fault(doing: string, error: unknown): void {
+    this.options.service.log?.(
+      `team: session ${this.id} of ${this.options.user.username} was ended: ${doing} failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    if (this.over) {
+      return;
+    }
+    try {
+      this.bye("internal", "something went wrong on this server and this session has ended; connecting again may work");
+    } catch (second) {
+      // Saying goodbye failed as well. The session is over all the same, so that its timer stops
+      // and the hub and presence let go of it.
+      this.options.service.log?.(
+        `team: session ${this.id} could not be told it was ended: ${second instanceof Error ? second.message : String(second)}`,
+      );
+      this.closed();
+    }
+  }
 
   private answer(id: number, frame: { method?: unknown; params?: unknown }): void {
     if (typeof frame.method !== "string") {
@@ -595,9 +654,16 @@ export class TeamSession implements HubSession {
       return undefined;
     }
     this.limits = identified.limits;
-    this.withdrawManagement(identified.user);
-    this.withdrawProjects(identified.user);
-    return identified.user;
+    // A credential that names its projects is that account in those projects and nobody anywhere
+    // else. Said on the account every handler is handed, rather than checked here against what a
+    // call names, because a call names a project in more ways than this could list: see `reach`
+    // on UserRecord and the note at the top of src/projects/members.ts.
+    const user: UserRecord = identified.limits?.projects === undefined
+      ? identified.user
+      : { ...identified.user, reach: new Set(identified.limits.projects) };
+    this.withdrawManagement(user);
+    this.withdrawProjects(user);
+    return user;
   }
 
   private fail(id: number, code: TeamErrorCode, message: string): void {
@@ -631,10 +697,31 @@ export function readsOnly(method: string): boolean {
  * The refusal for one call that its credential or this server's policy does not
  * allow, or undefined.
  *
- * Two rules. An API token never reaches the management plane or makes tokens,
+ * Three rules. An API token never reaches the management plane or makes tokens,
  * reads only unless it was made to write, and reaches only the projects it
- * names. And while `security.require_two_factor` is on, an account without a
- * second factor can do nothing but set one up.
+ * names. While `security.require_two_factor` is on, an account without a second
+ * factor can do nothing but set one up - by whatever credential it is calling:
+ * a token made before the rule, or before the factor was reset, is the same
+ * account without one. And an archived project is read-only.
+ *
+ * ⚠ **The two sentences about a project are said only of a project the account
+ * can see.** This runs before the handler has asked whether the caller has any
+ * role in what it named, so "that project is archived" and "this token does not
+ * reach that project" were each an answer to somebody with no place in it: that
+ * it is there, and of the first, that it was put away. For a project the
+ * account has no role in, or a reference that names nothing, nothing is said
+ * here and the handler says what it says of either - that there is none.
+ *
+ * That leaves nothing open. The token's projects are also the caller's `reach`
+ * (see `identify`), so a handler asking about a project outside them is
+ * answered "no role" wherever it asks; and a project the account cannot see is
+ * one a session with no token at all could not have written to either.
+ *
+ * ⚠ **What this knows of the call is one parameter, `project`.** A call that
+ * names a project another way - by a thread's id, a to-do's, a build's - is not
+ * seen here. The token's reach is carried by the account for that reason. The
+ * archived rule is not carried by anything yet: a write addressed by the id of
+ * something inside an archived project is not refused here.
  */
 export function gateCall(
   database: DatabaseSync,
@@ -645,12 +732,13 @@ export function gateCall(
 ): string | undefined {
   const ref =
     params !== null && typeof params === "object" ? (params as Record<string, unknown>)["project"] : undefined;
-  const project =
-    typeof ref === "string"
-      ? (database.prepare("SELECT id, archived_at FROM projects WHERE id = ? OR name = ?").get(ref, ref) as
-          | Record<string, unknown>
-          | undefined)
-      : undefined;
+  // As a handler will find it: an id in whatever case it was written, or a name. Looked up any
+  // other way, a reference this misses is one the handler then finds, and the rules below were
+  // never asked of it.
+  const project = typeof ref === "string" ? findProject(database, ref) : undefined;
+  // The account's own place in it, whatever the credential reaches.
+  const { reach: _reach, ...account } = user;
+  const seen = project !== undefined && maySeeProject(database, project.id, account);
   if (limits !== undefined) {
     if (method.startsWith("admin.") || method.startsWith("account.")) {
       return "an API token does not reach the management plane or this account's own settings";
@@ -658,13 +746,11 @@ export function gateCall(
     if (!limits.write && !readsOnly(method)) {
       return "this API token reads only";
     }
-    if (limits.projects !== undefined && typeof ref === "string") {
-      const id = project === undefined ? ref : String(project["id"]);
-      if (!limits.projects.includes(id)) {
-        return "this API token does not reach that project";
-      }
+    if (limits.projects !== undefined && project !== undefined && seen && !limits.projects.includes(project.id)) {
+      return "this API token does not reach that project";
     }
-  } else if (
+  }
+  if (
     !method.startsWith("account.totp.") &&
     !method.startsWith("server.") &&
     // So a client can say why it is being held, and by whom.
@@ -678,7 +764,8 @@ export function gateCall(
   // and the only thing done to it is bringing it back or removing it.
   if (
     project !== undefined &&
-    project["archived_at"] !== null &&
+    seen &&
+    project.archivedAt !== undefined &&
     !readsOnly(method) &&
     !ARCHIVE_EXEMPT.has(method)
   ) {

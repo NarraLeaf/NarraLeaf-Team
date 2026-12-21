@@ -63,6 +63,17 @@ import {
   revokeUserTokens,
   unlockUser,
 } from "../src/identity/users.js";
+import { discoverableProjects, listAccessRequests, createAccessRequest } from "../src/collab/access.js";
+import {
+  editableAreas,
+  mayOpenRepository,
+  maySeeProject,
+  projectRole,
+  removeProjectMember,
+  repositoryProjectIds,
+  repositoryRefusalOf,
+  visibleProjectIds,
+} from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { extractTarGz, safeTarget, writeTarGzFile, type TarEntry } from "../src/tar.js";
 import { MethodError, type MethodContext } from "../src/team/methods.js";
@@ -339,12 +350,115 @@ describe("gateCall", () => {
     expect(gateCall(database, ada, undefined, "todos.list", { project: project.id })).toBeUndefined();
   });
 
+  it("holds an API token to the second factor its account is required to have", async () => {
+    // The requirement was asked of every session but one opened with an API
+    // token, so a token made before the rule was turned on - or before the
+    // account's second factor was reset - went on working without one.
+    const { database, ada, project } = await team();
+    const limits = { write: true };
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id })).toBeUndefined();
+    setPolicy(database, REQUIRE_TWO_FACTOR, "on");
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id })).toMatch(/two-step/);
+    expect(gateCall(database, ada, limits, "topic.subscribe.list", undefined)).toMatch(/two-step/);
+    // What a token may never call is still said first: it cannot set a second factor up either.
+    expect(gateCall(database, ada, limits, "account.totp.begin", {})).toMatch(/management plane/);
+    const secret = beginTotp(database, ada.id);
+    confirmTotp(database, ada.id, totpCode(secret));
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id })).toBeUndefined();
+  });
+
+  it("finds an archived project however its id is written", async () => {
+    // The gate looked the reference up as it was written and the handler
+    // lowercases an id, so an id in capitals was a project to the handler and
+    // nothing to the gate: a write into an archived project.
+    const { database, ada, project } = await team();
+    database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), project.id);
+    expect(gateCall(database, ada, undefined, "todos.create", { project: project.id.toUpperCase() })).toMatch(/archived/);
+    expect(gateCall(database, ada, undefined, "todos.create", { project: "harbour" })).toMatch(/archived/);
+    // And a token's reach is asked of the project the reference names, the same way.
+    const limits = { projects: [project.id], write: false };
+    expect(gateCall(database, ada, limits, "todos.list", { project: project.id.toUpperCase() })).toBeUndefined();
+  });
+
+  it("says archived, or out of a token's reach, only of a project the account can see", async () => {
+    // Either sentence is said before the handler has asked whether the caller
+    // has any role in the project, so each told anybody who cared to name one
+    // that it is there - and of an archived one, that it is archived.
+    const { database, ada, eve, project, other } = await team();
+    removeProjectMember(database, project.id, eve.id);
+    database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), project.id);
+
+    for (const reference of [project.id, "harbour", newProjectId(), "no-such-project"]) {
+      expect({ reference, said: gateCall(database, eve, undefined, "todos.create", { project: reference }) }).toEqual({ reference, said: undefined });
+      expect({ reference, said: gateCall(database, eve, { projects: [other.id], write: true }, "todos.create", { project: reference }) }).toEqual({ reference, said: undefined });
+    }
+    // Somebody in the project is still told what is in the way.
+    expect(gateCall(database, ada, undefined, "todos.create", { project: project.id })).toMatch(/archived/);
+    expect(gateCall(database, ada, { projects: [other.id], write: true }, "todos.list", { project: project.id })).toMatch(/does not reach/);
+  });
+
   it("makes an archived project read-only but lets it be restored", async () => {
     const { database, ada, project } = await team();
     database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), project.id);
     expect(gateCall(database, ada, undefined, "todos.create", { project: project.id })).toMatch(/archived/);
     expect(gateCall(database, ada, undefined, "todos.list", { project: project.id })).toBeUndefined();
     expect(gateCall(database, ada, undefined, "projects.restore", { project: project.id })).toBeUndefined();
+  });
+});
+
+/* ------------------------------------------------------- a token's reach */
+
+describe("an API token that names its projects", () => {
+  it("has no role in any other project, whatever its account has, and is told of none", async () => {
+    // The token's list was asked about in one place, of one parameter called
+    // `project`. Anything that reached a project another way - a thread's id, a
+    // list across projects, a name - was answered by what the account may do.
+    const { database, ada, eve, project, other } = await team();
+    const scoped = { ...ada, reach: new Set([project.id]) };
+
+    expect(projectRole(database, project.id, scoped)).toBe("owner");
+    expect(projectRole(database, other.id, scoped)).toBeUndefined();
+    expect(maySeeProject(database, other.id, scoped)).toBe(false);
+    expect(editableAreas(database, other.id, scoped)).toEqual([]);
+    expect(mayOpenRepository(database, other.id, scoped)).toBe(false);
+    expect(repositoryRefusalOf(database, other.id, scoped)).toBe("no-role");
+    expect([...visibleProjectIds(database, scoped)]).toEqual([project.id]);
+    expect([...repositoryProjectIds(database, scoped)]).toEqual([project.id]);
+    // The account itself is as it was.
+    expect(projectRole(database, other.id, ada)).toBe("owner");
+    expect([...visibleProjectIds(database, ada)].sort()).toEqual([project.id, other.id].sort());
+
+    // An operator owns every project with or without a row, and an operator's token is kept to its list all the same.
+    const operator = { ...eve, groups: ["admin"] };
+    const scopedOperator = { ...operator, reach: new Set([project.id]) };
+    expect(projectRole(database, other.id, operator)).toBe("owner");
+    expect(projectRole(database, other.id, scopedOperator)).toBeUndefined();
+    expect(projectRole(database, project.id, scopedOperator)).toBe("owner");
+    expect([...visibleProjectIds(database, scopedOperator)]).toEqual([project.id]);
+    expect([...repositoryProjectIds(database, scopedOperator)]).toEqual([project.id]);
+  });
+
+  it("is offered no other project to join, and shown no request about one", async () => {
+    const { database, ada, eve, project, other } = await team();
+    removeProjectMember(database, project.id, eve.id);
+    removeProjectMember(database, other.id, eve.id);
+    createAccessRequest(database, eve, { kind: "project", projectId: project.id, role: "editor", areas: undefined });
+    createAccessRequest(database, eve, { kind: "project", projectId: other.id, role: "editor", areas: undefined });
+
+    // eve, whole: two projects to ask about, and her two requests.
+    expect(discoverableProjects(database, eve, 10).map((one) => one.name)).toEqual(["harbour", "lighthouse"]);
+    expect(listAccessRequests(database, eve, { all: false, limit: 10 }).mine).toHaveLength(2);
+    // A token of hers kept to one project: nothing to find, and only what is about that project.
+    const scopedEve = { ...eve, reach: new Set([project.id]) };
+    expect(discoverableProjects(database, scopedEve, 10)).toEqual([]);
+    expect(listAccessRequests(database, scopedEve, { all: false, limit: 10 }).mine.map((one) => one.projectId)).toEqual([project.id]);
+
+    // ada decides both; a token of hers kept to one decides that one's.
+    expect(listAccessRequests(database, ada, { all: false, limit: 10 }).toDecide).toHaveLength(2);
+    const scopedAda = { ...ada, reach: new Set([other.id]) };
+    expect(listAccessRequests(database, scopedAda, { all: false, limit: 10 }).toDecide.map((one) => one.projectId)).toEqual([other.id]);
+    const scopedOperator = { ...ada, groups: ["admin"], reach: new Set([other.id]) };
+    expect(listAccessRequests(database, scopedOperator, { all: false, limit: 10 }).toDecide.map((one) => one.projectId)).toEqual([other.id]);
   });
 });
 
