@@ -6,6 +6,13 @@
  * is why a private to-do cannot have one — and a project to-do to the members
  * of its project. An anchor (`document` / `element` / `revision`) is carried
  * in the same terms a thread's is, and never parsed.
+ *
+ * **A to-do shown to a project is the project's.** Whoever made it and whoever
+ * it was given to read it, hear about it and change it as members of that
+ * project, and not otherwise: once they have no role there it is, to them, not
+ * there, like everything else about a project they are not in. Its owners go on
+ * writing in it after its maker has gone, so "I made this" cannot be a way back
+ * to what they wrote.
  */
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -112,11 +119,13 @@ export function findTodo(database: DatabaseSync, id: string): TodoRecord | undef
   return row === undefined ? undefined : toRecord(row as Row);
 }
 
-/** Whether a viewer may see a to-do at all. */
+/**
+ * Whether a viewer may see a to-do at all: their own private one, or one shown to a project they
+ * can see. Having made a project's to-do, or having been given it, is not a way to see it from
+ * outside the project.
+ */
 export function maySeeTodo(database: DatabaseSync, todo: TodoRecord, viewer: UserRecord): boolean {
-  if (todo.ownerId === viewer.id) return true;
-  if (todo.visibility === "private") return false;
-  if (todo.assigneeId === viewer.id) return true;
+  if (todo.visibility === "private") return todo.ownerId === viewer.id;
   return todo.projectId !== undefined && maySeeProject(database, todo.projectId, viewer);
 }
 
@@ -315,7 +324,7 @@ export function updateTodo(database: DatabaseSync, actor: UserRecord, id: string
   }
   const next = {
     projectId: input.projectId === undefined ? current.projectId : (input.projectId ?? undefined),
-    assigneeId: input.assigneeId === undefined ? current.assigneeId : (input.assigneeId ?? undefined),
+    assigneeId: input.assigneeId === undefined ? stillAssigned(database, current) : (input.assigneeId ?? undefined),
     visibility: input.visibility ?? current.visibility,
     anchor:
       input.anchor === undefined
@@ -331,6 +340,14 @@ export function updateTodo(database: DatabaseSync, actor: UserRecord, id: string
     input.milestoneId === undefined ? (next.projectId === current.projectId ? current.milestoneId : undefined) : (input.milestoneId ?? undefined);
   checkDue(input.dueAt);
   checkShape(database, actor, { ...next, anchored: next.anchor !== undefined, kind, locale, milestoneId });
+  // Made private, a to-do is its maker's alone again. Somebody else tidying the board may not
+  // hand it, and what the project wrote in it, to a maker who is no longer in the project.
+  if (current.visibility === "project" && next.visibility === "private" && current.ownerId !== actor.id && current.projectId !== undefined) {
+    const maker = findUserById(database, current.ownerId);
+    if (maker === undefined || !maySeeProject(database, current.projectId, maker)) {
+      throw new TodoRefusal("refused", "whoever made this to-do is no longer in the project, so it cannot be made theirs alone again");
+    }
+  }
   if (next.visibility === "project" && (current.visibility !== "project" || next.projectId !== current.projectId)) {
     refuseViewerShowing(database, actor, next.projectId);
   }
@@ -372,6 +389,16 @@ export function updateTodo(database: DatabaseSync, actor: UserRecord, id: string
   return findTodo(database, id) as TodoRecord;
 }
 
+/**
+ * Who a to-do is still given to: its assignee, unless they have left its project since. An edit
+ * lets go of somebody who is no longer there rather than being refused on their account.
+ */
+function stillAssigned(database: DatabaseSync, todo: TodoRecord): string | undefined {
+  if (todo.assigneeId === undefined || todo.projectId === undefined) return todo.assigneeId;
+  const assignee = findUserById(database, todo.assigneeId);
+  return assignee !== undefined && maySeeProject(database, todo.projectId, assignee) ? todo.assigneeId : undefined;
+}
+
 export function deleteTodo(database: DatabaseSync, actor: UserRecord, id: string): TodoRecord | undefined {
   const current = findTodo(database, id);
   if (current === undefined || !maySeeTodo(database, current, actor)) return undefined;
@@ -410,5 +437,6 @@ export function listTodos(
       .all(viewer.id, viewer.id) as Row[]
   )
     .map(toRecord)
-    .filter((todo) => todo.ownerId === viewer.id || todo.projectId === undefined || visible.has(todo.projectId));
+    // Their own private ones, and those of projects they can still see: see {@link maySeeTodo}.
+    .filter((todo) => todo.visibility === "private" || (todo.projectId !== undefined && visible.has(todo.projectId)));
 }

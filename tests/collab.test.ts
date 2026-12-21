@@ -18,7 +18,7 @@ import {
 } from "../src/collab/activity.js";
 import { createMilestone, listMilestones } from "../src/collab/milestones.js";
 import { listNotifications, markRead, mentionsIn, notify } from "../src/collab/notifications.js";
-import { createTodo, listTodos, TodoRefusal, updateTodo } from "../src/collab/todos.js";
+import { createTodo, deleteTodo, findTodo, listTodos, maySeeTodo, TodoRefusal, updateTodo } from "../src/collab/todos.js";
 import { identityConfig } from "../src/identity/config.js";
 import { migrate, openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
@@ -227,6 +227,79 @@ describe("to-dos", () => {
 
     const given = createTodo(database, user("ada"), { title: "look at it", projectId: project.id, visibility: "project", assigneeId: user("bob").id });
     expect(updateTodo(database, user("bob"), given.id, { status: "done" }).status).toBe("done");
+  });
+});
+
+describe("a project's to-do, and somebody who is no longer in the project", () => {
+  /**
+   * Bob made a to-do the project sees and was given another; ada, who owns the project, has
+   * written in both since. Then bob is taken out. The second is given back to him underneath,
+   * as a server upgraded to this build holds it: assignments made before departures were
+   * settled are still on their rows.
+   */
+  async function afterBobLeft() {
+    const made = await team();
+    const { database, user, project } = made;
+    const his = createTodo(database, user("bob"), { title: "bob's idea", projectId: project.id, visibility: "project" });
+    const given = createTodo(database, user("ada"), { title: "for bob", projectId: project.id, visibility: "project", assigneeId: user("bob").id });
+    const note = createTodo(database, user("bob"), { title: "bob's own note", projectId: project.id });
+    updateTodo(database, user("ada"), his.id, { body: "the launch date, which is not public" });
+    removeProjectMember(database, project.id, user("bob").id);
+    database.prepare("UPDATE todos SET assignee_id = ? WHERE id = ?").run(user("bob").id, given.id);
+    return { ...made, his, given, note };
+  }
+
+  it("is not read by them: not listed, not seen, whether they made it or were given it", async () => {
+    const { database, user, his, given, note } = await afterBobLeft();
+    expect(maySeeTodo(database, findTodo(database, his.id)!, user("bob"))).toBe(false);
+    expect(maySeeTodo(database, findTodo(database, given.id)!, user("bob"))).toBe(false);
+    // What stays his is what was only ever his: a note nobody else could read or write.
+    expect(listTodos(database, user("bob"), { includeDone: true }).map((todo) => todo.id)).toEqual([note.id]);
+    expect(maySeeTodo(database, findTodo(database, his.id)!, user("ada"))).toBe(true);
+  });
+
+  it("is not changed, moved out or deleted by them", async () => {
+    const { database, user, his, given } = await afterBobLeft();
+    const code = (attempt: () => unknown) => {
+      try {
+        attempt();
+      } catch (error) {
+        return (error as TodoRefusal).code;
+      }
+      return "done";
+    };
+    // Taking it out of the project would take what ada wrote since with it.
+    expect(code(() => updateTodo(database, user("bob"), his.id, { projectId: null, visibility: "private" }))).toBe("not-found");
+    expect(code(() => updateTodo(database, user("bob"), his.id, { title: "mine again" }))).toBe("not-found");
+    expect(code(() => updateTodo(database, user("bob"), given.id, { status: "done" }))).toBe("not-found");
+    expect(deleteTodo(database, user("bob"), his.id)).toBeUndefined();
+    expect(findTodo(database, his.id)).toMatchObject({ title: "bob's idea", visibility: "project", body: "the launch date, which is not public" });
+    // Nor handed back to them by somebody tidying the board.
+    expect(code(() => updateTodo(database, user("ada"), his.id, { visibility: "private" }))).toBe("refused");
+    expect(findTodo(database, his.id)?.visibility).toBe("project");
+  });
+
+  it("is not told to them when somebody changes it, or when it goes", async () => {
+    const { database, user, project, his, given } = await afterBobLeft();
+    const told: Told[] = [];
+    await method(TEAM_METHODS.todosUpdate)({ todo: his.id, title: "renamed by ada" }, contextFor(database, "ada", told));
+    await method(TEAM_METHODS.todosUpdate)({ todo: given.id, body: "more that is not public" }, contextFor(database, "ada", told));
+    await method(TEAM_METHODS.todosDelete)({ todo: given.id }, contextFor(database, "ada", told));
+    const bobs = `account:${user("bob").id}/todos`;
+    expect(told.filter((event) => event.topic === bobs || event.audience?.has(user("bob").id) === true)).toEqual([]);
+    // The project still hears, and so does ada on her own topic.
+    expect(told.filter((event) => event.topic === `project:${project.id}/todos`)).toHaveLength(3);
+    expect(told.some((event) => event.topic === `account:${user("ada").id}/todos`)).toBe(true);
+  });
+
+  it("is still told to a member who can no longer see it, as having gone and nothing more", async () => {
+    const { database, user, project } = await team();
+    const todo = createTodo(database, user("ada"), { title: "for bob", projectId: project.id, visibility: "project", assigneeId: user("bob").id });
+    const told: Told[] = [];
+    await method(TEAM_METHODS.todosUpdate)({ todo: todo.id, assignee: null, visibility: "private" }, contextFor(database, "ada", told));
+    expect(told.filter((event) => event.topic === `account:${user("bob").id}/todos`).map((event) => event.payload)).toEqual([
+      { kind: "todo-removed", todo: todo.id },
+    ]);
   });
 });
 
