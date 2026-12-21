@@ -270,7 +270,7 @@ export function docMethods(): TeamMethod[] {
         // kernel is, which asks only about the letters. See src/authority/filePath.ts.
         const written = fileWrittenBy(document as Record<string, unknown>, op as Record<string, unknown>);
         if (written !== undefined) {
-          const fault = fileNameFault(written.path) ?? fileAliasFault(written.path as string);
+          const fault = fileNameFault(written.path) ?? fileAliasFault(written.path as string) ?? transferFault(written.content);
           if (fault !== undefined) {
             throw new MethodError("bad-params", fault);
           }
@@ -502,11 +502,39 @@ function requireUnlocked(context: MethodContext, projectId: string, document: Do
  * Taking a file away is not putting one: it is never refused for what the file is called, because
  * that is how a file with a name no disk should have leaves a project that already has one.
  */
-function fileWrittenBy(document: Record<string, unknown>, op: Record<string, unknown>): { path: unknown } | undefined {
+function fileWrittenBy(
+  document: Record<string, unknown>,
+  op: Record<string, unknown>,
+): { path: unknown; content: unknown } | undefined {
   if (document["doc"] !== "file" || op["op"] !== "put-file" || op["content"] === null) {
     return undefined;
   }
-  return { path: document["path"] };
+  return { path: document["path"], content: op["content"] };
+}
+
+/** What a whole file's transfer says of itself, and all it may say. */
+const TRANSFER_FIELDS: ReadonlySet<string> = new Set(["transferId", "digest", "size"]);
+
+/**
+ * Why the transfer a whole file is put as may not be taken, or undefined - for a file put as text
+ * too, which has none.
+ *
+ * A transfer is its id, its digest and its size. Anything else in it is not something Studio
+ * sends, and one field in particular was read: the kernel hands a transfer back with the file's
+ * path in front of it, so a `path` of the transfer's own replaced the file's, and the bytes went
+ * there. Where bytes are written no longer reads the transfer for a path at all
+ * (src/authority/manager.ts); this keeps such an edit out of the log, where every later reader
+ * of it would have to know the same thing.
+ */
+function transferFault(content: unknown): string | undefined {
+  const blob = typeof content === "object" && content !== null ? (content as { blob?: unknown }).blob : undefined;
+  if (typeof blob !== "object" || blob === null) {
+    // Not a transfer, or not one the kernel will take: it says so itself.
+    return undefined;
+  }
+  return Object.keys(blob).every((key) => TRANSFER_FIELDS.has(key))
+    ? undefined
+    : "a file's transfer names its id, its digest and its size, and nothing else";
 }
 
 function areaOfEdit(document: DocIntent["document"]): ProjectArea | undefined {

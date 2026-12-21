@@ -18,7 +18,15 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 
-import { ASSET_CONTENT_ROOT, assetBytesOf, fileBytesOf, type KernelDocument, type KernelOp } from "../../studio-kernel/vendor/kernel.js";
+import {
+  ASSET_CONTENT_ROOT,
+  assetBytesOf,
+  fileBytesOf,
+  isTeamFilePath,
+  type KernelDocument,
+  type KernelOp,
+} from "../../studio-kernel/vendor/kernel.js";
+import { reachesRepositoryState } from "./filePath.js";
 import { removePrototypeAccessor, unfitForKernel } from "./opShape.js";
 import type { LoadedProject } from "./projectFiles.js";
 import { ProjectAuthority, type HeldFileNote, type ProjectEffect, type ProjectRefusalReason } from "./projectAuthority.js";
@@ -226,22 +234,46 @@ interface OwedTransfer {
   kept: boolean;
 }
 
-/** Every transfer an operation names, with where its bytes go. */
-function owedBy(document: KernelDocument, op: KernelOp): OwedTransfer[] {
+/**
+ * Every transfer an operation names, with where its bytes go. `dropped` is told, in a few words,
+ * of a transfer that is named and will not be written.
+ *
+ * ❗ **A whole file's bytes go to the path the edit addressed, and to nowhere the transfer says.**
+ * The kernel hands the transfer back as `{ path: document.path, ...blob }`, so a `path` written
+ * into the transfer itself comes out on top of the file's own. Read from there, the edit was held
+ * to every rule for the file it addressed - its area, its name, who holds it - while its bytes
+ * were written wherever the sender liked inside the working copy, the repository's own folder
+ * included. So the path is taken from the document and the transfer is asked only for its id.
+ *
+ * And the path is asked about again here, whatever was asked when the edit arrived: this is also
+ * read out of the log, which may hold an edit from a build that asked less, and an edit the
+ * kernel refuses on replay is still passed through here for its transfers.
+ */
+function owedBy(document: KernelDocument, op: KernelOp, dropped: (why: string) => void): OwedTransfer[] {
   const owed: OwedTransfer[] = assetBytesOf(op).flatMap((part) => {
     const path = assetContentPath(part.assetId, part.path);
     return path === undefined ? [] : [{ transferId: part.transferId, path, replace: false, kept: false }];
   });
   const file = fileBytesOf(document, op);
   if (file !== undefined) {
-    owed.push({
-      transferId: file.transferId,
-      path: file.path,
-      replace: !file.path.startsWith(`${ASSET_CONTENT_ROOT}/`),
-      kept: false,
-    });
+    const path = (document as { path?: unknown }).path;
+    if (typeof file.transferId !== "string" || typeof path !== "string" || !sharedAsFile(path)) {
+      dropped("the file it addresses is not one a team project shares");
+    } else {
+      owed.push({ transferId: file.transferId, path, replace: !path.startsWith(`${ASSET_CONTENT_ROOT}/`), kept: false });
+    }
   }
   return owed;
+}
+
+/** Whether bytes may be written at a path: the kernel shares it as a file, and it is not the repository's own. */
+function sharedAsFile(path: string): boolean {
+  try {
+    return isTeamFilePath(path) && !reachesRepositoryState(path);
+  } catch {
+    // The kernel throws at a path it cannot read as one at all (an empty part, a drive letter).
+    return false;
+  }
 }
 
 export class ProjectAuthorities {
@@ -464,7 +496,7 @@ export class ProjectAuthorities {
       };
     }
     loaded.lastEdit = this.#now();
-    for (const owed of owedBy(intent.document, intent.op)) {
+    for (const owed of this.#owedBy(projectId, answer.seq, intent.document, intent.op)) {
       loaded.owedBytes.set(owed.transferId, owed);
       // Perhaps already here: a file is sent before the edit that names it.
       void this.bytesArrived(projectId, owed.transferId);
@@ -780,7 +812,7 @@ export class ProjectAuthorities {
       });
       if (!applied) skipped += 1;
       // Files an unsnapshotted operation named are still owed to the next version.
-      for (const owed of owedBy(document, op)) {
+      for (const owed of this.#owedBy(projectId, effect.seq, document, op)) {
         entry.owedBytes.set(owed.transferId, owed);
       }
     }
@@ -789,6 +821,13 @@ export class ProjectAuthorities {
     }
     this.#loaded.set(projectId, entry);
     return entry;
+  }
+
+  /** The transfers one edit names ({@link owedBy}), with a line in the log for each that will not be written. */
+  #owedBy(projectId: string, seq: number, document: KernelDocument, op: KernelOp): OwedTransfer[] {
+    return owedBy(document, op, (why) => {
+      this.#options.log?.(`authority: ${projectId} edit ${seq} owes no bytes for its file: ${why}`);
+    });
   }
 
   #authorityFrom(projectId: string, entry: Loaded, files: ReadonlyMap<string, unknown>, seq: number): ProjectAuthority {

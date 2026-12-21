@@ -5885,6 +5885,32 @@ describe("a team project's documents, with this server as their authority", () =
     expect((await ada.call(TEAM_METHODS.docIntent, put("NUL.txt", null))).code).toBeUndefined();
   });
 
+  it("refuses a whole file whose transfer says anything but its id, its digest and its size", async () => {
+    // The kernel hands a transfer back with the file's path in front of it, so
+    // a path written into the transfer was the one the bytes were written at:
+    // an edit held to the rules for icon.png, and bytes in the repository's own
+    // folder.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    const digest = "b".repeat(64);
+    const put = (clientId: string, blob: Record<string, unknown>) => ({
+      project,
+      clientId,
+      document: { doc: "file", path: "icon.png" },
+      op: { op: "put-file", content: { blob } },
+      basedOn: 0,
+    });
+
+    const planted = await ada.call(TEAM_METHODS.docIntent, put("planted", { transferId: "t1", digest, size: 3, path: ".lore/hooks/post-sync" }));
+    expect(planted.code).toBe("bad-params");
+    expect(planted.message).not.toContain(".lore");
+    expect((await ada.call(TEAM_METHODS.docIntent, put("extra", { transferId: "t1", digest, size: 3, replace: false }))).code).toBe("bad-params");
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+
+    // What Studio sends is those three, and it lands.
+    expect(await ada.value(TEAM_METHODS.docIntent, put("honest", { transferId: "t1", digest, size: 3 }))).toMatchObject({ kind: "effect" });
+  });
+
   it("hides the capability from a server holding no authorities", async () => {
     const { ada, project } = await withTwo();
     expect(ada.hello?.capabilities).not.toContain("documents");

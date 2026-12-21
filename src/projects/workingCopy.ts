@@ -41,6 +41,7 @@ import {
   syncRevision,
 } from "../lore/verbs.js";
 import { authorityWorkingCopyPath, repositoryUrl, type CheckoutOptions } from "./cache.js";
+import { reachesRepositoryState } from "../authority/filePath.js";
 import { listCheckedOutFiles } from "../authority/projectFiles.js";
 import { isProjectDocumentPath, isWholeFilePath } from "../../studio-kernel/vendor/kernel.js";
 
@@ -236,6 +237,12 @@ async function snapshotOnce(
     // addressed by its digest, so one already on disk is the same file and is left alone; any other
     // file (`replace`) is written over whatever was there.
     for (const blob of blobs) {
+      // Bytes a client sent, at a path that began as a client's: never into what the repository
+      // keeps for itself beside the project. Whoever built the list has asked already; this is
+      // the write, so it is asked here again.
+      if (reachesRepositoryState(blob.path)) {
+        throw new Error("not a path a file's bytes are written at: it is the repository's own");
+      }
       const absolute = inside(copy.path, blob.path);
       if (blob.replace === true ? (await readWorkingBytes(copy, blob.path))?.equals(blob.bytes) === true : existsSync(absolute)) {
         continue;

@@ -260,6 +260,74 @@ describe("whose resend an edit is", () => {
   });
 });
 
+describe("where the bytes of a whole file are written", () => {
+  const DIGEST = "b".repeat(64);
+  // A zero byte, so that what is held is held as bytes and not read as text.
+  const BYTES = Buffer.from([0, 2, 3]);
+  const file = (path: string, blob: Record<string, unknown>) => ({
+    document: { doc: "file", path },
+    op: { op: "put-file", content: { blob } },
+  });
+
+  it("is the path the edit addressed, whatever the transfer says of itself", async () => {
+    // The kernel hands back the transfer with the file's path in front of it,
+    // so a path written into the transfer came out on top: the edit was held
+    // to the rules for icon.png and its bytes were written somewhere else -
+    // into the repository's own folder, if that is what it said.
+    const db = await database();
+    const repository = new FakeRepository();
+    const server = authorities(db, repository, [], { now: 0 }, { blobs: new Map([["t1", BYTES]]) });
+    const answer = await server.intent(PROJECT, {
+      clientId: "f1",
+      accountId: "u1",
+      by: "Mallory",
+      ...file("icon.png", { transferId: "t1", digest: DIGEST, size: 3, path: ".lore/hooks/post-sync" }),
+      basedOn: 0,
+    });
+    expect(answer).toMatchObject({ kind: "effect" });
+
+    await server.bytesArrived(PROJECT, "t1");
+    await server.snapshot(PROJECT);
+
+    expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes: BYTES, replace: true }]);
+    expect((await server.base(PROJECT))?.files.get("icon.png")).toEqual(BYTES);
+  });
+
+  it("is never a place an edit already in the log planted, and the project still opens and saves", async () => {
+    const db = await database();
+    const repository = new FakeRepository();
+    // Written by a build that did not ask: a transfer that names its own place,
+    // and a file addressed straight at what the repository keeps for itself.
+    appendEffect(db, PROJECT, {
+      seq: 1, clientId: "old-1", accountId: "u1", by: "Mallory", at: 1,
+      ...file("icon.png", { transferId: "t1", digest: DIGEST, size: 3, path: ".git/hooks/pre-commit" }),
+    });
+    appendEffect(db, PROJECT, {
+      seq: 2, clientId: "old-2", accountId: "u1", by: "Mallory", at: 2,
+      ...file(".lore/hooks/post-sync", { transferId: "t2", digest: DIGEST, size: 3 }),
+    });
+    appendEffect(db, PROJECT, {
+      seq: 3, clientId: "old-3", accountId: "u1", by: "Mallory", at: 3,
+      ...file("a//b.png", { transferId: "t3", digest: DIGEST, size: 3 }),
+    });
+
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, {
+      blobs: new Map([["t1", BYTES], ["t2", BYTES], ["t3", BYTES]]),
+      log: (line) => lines.push(line),
+    });
+    expect(await server.load(PROJECT)).toBe(true);
+    await server.snapshot(PROJECT);
+
+    expect((repository.blobs.at(-1) ?? []).map((blob) => blob.path)).toEqual(["icon.png"]);
+    expect(lines.filter((line) => line.includes("owes no bytes"))).toHaveLength(2);
+    // And the project goes on being edited and saved.
+    expect(await server.intent(PROJECT, insert("a"))).toMatchObject({ kind: "effect", effect: { seq: 4 } });
+    await server.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["a"]);
+  });
+});
+
 describe("the ids the authorities mint for themselves", () => {
   it("cannot be taken by an edit, so a restore is never refused its own step in the log", async () => {
     // A restore is written to the log under an id made of the project and the
