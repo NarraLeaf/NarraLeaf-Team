@@ -117,6 +117,11 @@ export interface SupervisorOptions {
   readonly maximumRapidFailures?: number;
   /** How long a stopped process is given to exit before it is killed outright. */
   readonly terminationGraceMs?: number;
+  /**
+   * How long a deliberate stop leaves the process running before it is told to
+   * go, for one that writes what it was given a little after it answers.
+   */
+  readonly settleMs?: number;
   readonly onEvent?: (event: SupervisorEvent) => void;
 }
 
@@ -130,6 +135,7 @@ export class Supervisor {
   readonly #stableAfterMs: number;
   readonly #maximumRapidFailures: number;
   readonly #terminationGraceMs: number;
+  readonly #settleMs: number;
 
   /**
    * Resolves with the error that ended supervision, if it ever ends. A caller
@@ -153,6 +159,7 @@ export class Supervisor {
     this.#stableAfterMs = options.stableAfterMs ?? 10_000;
     this.#maximumRapidFailures = options.maximumRapidFailures ?? 5;
     this.#terminationGraceMs = options.terminationGraceMs ?? 5_000;
+    this.#settleMs = options.settleMs ?? 0;
 
     let report: (error: Error) => void = () => {};
     this.failed = new Promise<Error>((resolve) => {
@@ -210,6 +217,17 @@ export class Supervisor {
         this.#resolveDeliberateExit = resolve;
       });
       this.#note(`stopping ${this.#options.name}`);
+      if (this.#settleMs > 0) {
+        // Cut short when the process ends on its own: there is nothing left to wait for.
+        let settled: NodeJS.Timeout | undefined;
+        await Promise.race([
+          exited,
+          new Promise<void>((resolve) => {
+            settled = setTimeout(resolve, this.#settleMs);
+          }),
+        ]);
+        clearTimeout(settled);
+      }
       child.kill();
       // A process that ignores the polite signal, or is wedged, still has to
       // go: a stop that returns while the child lives would strand it.

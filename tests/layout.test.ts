@@ -110,8 +110,10 @@ describe("renderConfig", () => {
       [
         "[immutable_store.local]",
         'path = "C:/srv/team/loreserver/store/immutable"',
+        "flush_delay_seconds = 1",
         "[mutable_store.local]",
         'path = "C:/srv/team/loreserver/store/mutable"',
+        "flush_delay_seconds = 1",
         "[server.grpc]",
         "port = 41337",
         "[server.quic]",

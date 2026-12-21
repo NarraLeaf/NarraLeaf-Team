@@ -191,6 +191,23 @@ function renderAuth(auth: LoreserverAuth): string[] {
 }
 
 /**
+ * How long loreserver may hold what it was sent before writing it to disk.
+ *
+ * Its own default is ten seconds, and it answers a push before that: a process
+ * that ended inside those seconds took the newest versions with it, and a
+ * repository made inside them could not be opened again at all.
+ */
+export const FLUSH_DELAY_SECONDS = 1;
+
+/**
+ * How long loreserver is left alone before it is stopped, so that what it was
+ * last sent is on disk. It has no request for "write now", and on Windows a stop
+ * is an end without warning. Twice the delay above and half a second over:
+ * measured against 0.8.6, nothing was lost after it and everything was without.
+ */
+export const LORESERVER_SETTLE_MS = FLUSH_DELAY_SECONDS * 2_000 + 500;
+
+/**
  * The contents of `local.toml`.
  *
  * The table and key names come from the settings loreserver actually reads;
@@ -209,8 +226,10 @@ export function renderConfig(
   return [
     "[immutable_store.local]",
     `path = "${tomlPath(layout.immutableStoreDir)}"`,
+    `flush_delay_seconds = ${FLUSH_DELAY_SECONDS}`,
     "[mutable_store.local]",
     `path = "${tomlPath(layout.mutableStoreDir)}"`,
+    `flush_delay_seconds = ${FLUSH_DELAY_SECONDS}`,
     "[server.grpc]",
     `port = ${ports.dataPort}`,
     "[server.quic]",

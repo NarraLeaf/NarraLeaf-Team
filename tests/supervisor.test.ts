@@ -122,7 +122,7 @@ describe("Supervisor", () => {
     script: string,
     logDir: string,
     events: SupervisorEvent[],
-    overrides: { maximumRapidFailures?: number } = {},
+    overrides: { maximumRapidFailures?: number; settleMs?: number } = {},
   ): Promise<Supervisor> {
     const supervisor = new Supervisor({
       name: "fixture",
@@ -133,6 +133,7 @@ describe("Supervisor", () => {
       // fixture is treated the way a crashing server would be.
       stableAfterMs: 10_000,
       maximumRapidFailures: overrides.maximumRapidFailures ?? 5,
+      ...(overrides.settleMs === undefined ? {} : { settleMs: overrides.settleMs }),
       onEvent: (event) => events.push(event),
     });
     running.push(supervisor);
@@ -173,6 +174,34 @@ describe("Supervisor", () => {
     expect(supervisor.running).toBe(false);
     expect(events.filter((event) => event.kind === "started")).toHaveLength(2);
     expect(events.at(-1)).toMatchObject({ kind: "exited", deliberate: true });
+  }, 20_000);
+
+  it("leaves a process running for its settling time before stopping it", async () => {
+    const dir = await temporaryDir();
+    const supervisor = await supervise(STAY_ALIVE, dir, [], { settleMs: 600 });
+    await supervisor.start();
+    const pid = supervisor.pid as number;
+
+    const stopped = supervisor.stop();
+    await delay(250);
+    expect(isAlive(pid)).toBe(true);
+    await stopped;
+    expect(isAlive(pid)).toBe(false);
+  }, 20_000);
+
+  it("does not wait out the settling time of a process that ends by itself", async () => {
+    const dir = await temporaryDir();
+    const events: SupervisorEvent[] = [];
+    const supervisor = await supervise(STAY_ALIVE, dir, events, { settleMs: 15_000 });
+    await supervisor.start();
+    const pid = supervisor.pid as number;
+
+    const began = Date.now();
+    const stopped = supervisor.stop();
+    process.kill(pid, "SIGKILL");
+    await stopped;
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(events.filter((event) => event.kind === "started")).toHaveLength(1);
   }, 20_000);
 
   it("sends the process's output to the log file", async () => {
