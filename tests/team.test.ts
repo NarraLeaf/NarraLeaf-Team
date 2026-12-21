@@ -1366,6 +1366,51 @@ describe("what a project's members see over the socket", () => {
   });
 });
 
+describe("naming a project one cannot see, to delete it or to record its repository", () => {
+  it("is answered as naming nothing is, by id and by name", async () => {
+    // projects.delete with a repository id answered three different things
+    // about a project the caller has no role in - its name, given its id; that
+    // its name is a project's; that the pair is one - and none of them was
+    // what an id that names nothing answers. projects.create said of its id
+    // that it was already a project.
+    const team = await harness();
+    const ada = await account(team.database, "ada");
+    const noraId = await account(team.database, "nora");
+    const project = createProject(team.database, { id: newProjectId(), name: "lighthouse", description: "", createdBy: ada });
+    removeProjectMember(team.database, project.id, noraId);
+    const nora = await team.connect(team.tokenFor("nora"));
+    const nothing = newProjectId();
+
+    // By name alone it was already so.
+    expect((await nora.call(TEAM_METHODS.projectsDelete, { name: "lighthouse" })).code).toBe("not-found");
+
+    const none = await nora.call(TEAM_METHODS.projectsDelete, { name: "anything", repositoryId: nothing });
+    expect(none.code).toBe("refused");
+    for (const params of [
+      { name: "lighthouse", repositoryId: project.id },
+      { name: "a-guess", repositoryId: project.id },
+      { name: "lighthouse", repositoryId: nothing },
+    ]) {
+      const answer = await nora.call(TEAM_METHODS.projectsDelete, params);
+      expect({ params, code: answer.code, message: answer.message }).toEqual({ params, code: none.code, message: none.message });
+    }
+    expect(listProjects(team.database)).toHaveLength(1);
+
+    const taken = await nora.call(TEAM_METHODS.projectsCreate, { name: "mine", repositoryId: project.id });
+    expect(taken.code).toBe("conflict");
+    expect(taken.message).not.toContain(project.id);
+    expect(taken.message).not.toContain("lighthouse");
+    expect(taken.message).not.toContain("already a project");
+    expect(listProjects(team.database)).toHaveLength(1);
+
+    // Somebody in the project is still told what is in the way.
+    const owner = await team.connect(team.tokenFor("ada"));
+    expect((await owner.call(TEAM_METHODS.projectsDelete, { name: "harbour", repositoryId: project.id })).message).toContain("lighthouse");
+    expect((await owner.call(TEAM_METHODS.projectsDelete, { name: "lighthouse", repositoryId: nothing })).code).toBe("conflict");
+    expect((await owner.call(TEAM_METHODS.projectsCreate, { name: "again", repositoryId: project.id })).message).toContain("already a project");
+  });
+});
+
 describe("changing who belongs to a project over the socket", () => {
   async function lighthouse() {
     const team = await harness();
