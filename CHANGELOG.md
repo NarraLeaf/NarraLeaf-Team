@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.1.5]
+
+**Every server should upgrade.** On every earlier version an account of the
+server could delete a project's repository, with every version in it, by
+knowing the repository's id.
+
+### _Fixes_
+
+- **Any account could delete any repository it knew the id of.** The
+  version-control server asks Team before it deletes a repository and deletes
+  nothing when Team refuses. Team said yes to everybody: it kept its own row
+  when the account behind the call could not have deleted the project, so the
+  project stayed on the list with nothing behind it. An account with no role in
+  the project, asking the version-control server directly, was enough. A
+  repository is now deleted only for an account that may delete the project,
+  and one that is no project of this server only through `projects.delete`.
+- **Any account could make a repository on the version-control server
+  directly**, under any name and any id, the id of a project whose repository
+  had gone included. The repository of a project is made for the account that
+  made the project or an operator, and one this server did not ask for only for
+  an operator.
+- **A project named after a repository's id opened that repository.** A project
+  taken off the list keeps its repository, and whoever then made a project with
+  that repository's id for a name was let into it, history and all. Every
+  question about a repository is answered from the id alone.
+
 ## [1.1.4]
 
 A security review of everything since 0.1.0. What an operator or a member will
