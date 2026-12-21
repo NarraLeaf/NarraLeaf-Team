@@ -535,6 +535,25 @@ describe("a share link's routes", () => {
     expect((await note()).status).toBe(200);
   });
 
+  it("takes no note into an archived project, and still reads from it", async () => {
+    const t = await serve();
+    const { token } = createShare(t.database, t.user("ada"), { projectId: t.project.id, allowComments: true });
+    const note = () =>
+      t.call("POST", `/api/team/v1/share/${token}/comments`, {
+        body: JSON.stringify({ name: "Kim", body: "hello" }),
+        headers: { origin: `http://127.0.0.1:${t.port}`, "content-type": "application/json" },
+      });
+    // Nothing is written into an archived project by its members; a guest is not more than they are.
+    t.database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), t.project.id);
+    const refused = await note();
+    expect(refused.status).toBe(403);
+    expect((JSON.parse(refused.body) as { error: string }).error).toMatch(/archived/);
+    expect(t.database.prepare("SELECT COUNT(*) AS n FROM threads").get()).toEqual({ n: 0 });
+    expect((await t.call("GET", `/api/team/v1/share/${token}/tree/head`)).status).toBe(200);
+    t.database.prepare("UPDATE projects SET archived_at = NULL WHERE id = ?").run(t.project.id);
+    expect((await note()).status).toBe(200);
+  });
+
   it("refuses a note on a link that takes none", async () => {
     const t = await serve();
     const { token } = createShare(t.database, t.user("ada"), { projectId: t.project.id });

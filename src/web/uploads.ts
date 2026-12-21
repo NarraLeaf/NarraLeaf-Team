@@ -673,6 +673,13 @@ async function guestComment(service: TeamService, publish: Publish | undefined, 
     request.resume();
     return;
   }
+  // Nor into an archived project, which takes nothing from its own members until it is restored.
+  const project = findProject(service.database, found.projectId);
+  if (project === undefined || archivedRefusal(project) !== undefined) {
+    refuse(response, 403, "this project is archived, so this link takes no notes");
+    request.resume();
+    return;
+  }
   if (!found.allowComments) {
     auditShare(service.database, found, false, "a guest note on a link that takes none");
     refuse(response, 403, "this link does not take notes");
