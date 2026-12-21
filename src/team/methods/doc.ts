@@ -22,6 +22,7 @@ import { versionRoles } from "../../authority/versions.js";
 import type { DocIntent } from "../../authority/manager.js";
 import { ProjectAuthority } from "../../authority/projectAuthority.js";
 import { unfitForKernel } from "../../authority/opShape.js";
+import { fileAliasFault, fileCollisionFault, fileNameFault } from "../../authority/filePath.js";
 import {
   isProjectDocumentPath,
   isTeamFilePath,
@@ -264,8 +265,26 @@ export function docMethods(): TeamMethod[] {
         if (unfit !== undefined) {
           throw new MethodError("bad-params", unfit);
         }
+        // A whole file is held at the path the sender wrote, and that path becomes a file on this
+        // server's disk and in every clone. What a disk makes of it is asked here, before the
+        // kernel is, which asks only about the letters. See src/authority/filePath.ts.
+        const written = fileWrittenBy(document as Record<string, unknown>, op as Record<string, unknown>);
+        if (written !== undefined) {
+          const fault = fileNameFault(written.path) ?? fileAliasFault(written.path as string);
+          if (fault !== undefined) {
+            throw new MethodError("bad-params", fault);
+          }
+        }
         requireArea(context, projectId, areaOfEdit(document as DocIntent["document"]));
         requireUnlocked(context, projectId, document as DocIntent["document"], op as DocIntent["op"]);
+        if (written !== undefined) {
+          // After the area is settled, since this answer is about which files the project has.
+          const taken = await authoritiesOf(context).takenPaths(projectId);
+          const collision = taken === undefined ? undefined : fileCollisionFault(written.path as string, taken);
+          if (collision !== undefined) {
+            throw new MethodError("conflict", collision);
+          }
+        }
         const intent: DocIntent = {
           clientId,
           accountId: context.user.id,
@@ -474,6 +493,20 @@ function requireUnlocked(context: MethodContext, projectId: string, document: Do
     "refused",
     `${holder?.displayName || holder?.username || "somebody"} holds asset ${held.assetId} until ${new Date(held.expiresAt).toISOString()}`,
   );
+}
+
+/**
+ * The whole file an edit puts, by the path it is addressed at, or undefined for an edit that puts
+ * none.
+ *
+ * Taking a file away is not putting one: it is never refused for what the file is called, because
+ * that is how a file with a name no disk should have leaves a project that already has one.
+ */
+function fileWrittenBy(document: Record<string, unknown>, op: Record<string, unknown>): { path: unknown } | undefined {
+  if (document["doc"] !== "file" || op["op"] !== "put-file" || op["content"] === null) {
+    return undefined;
+  }
+  return { path: document["path"] };
 }
 
 function areaOfEdit(document: DocIntent["document"]): ProjectArea | undefined {

@@ -350,6 +350,23 @@ export class ProjectAuthorities {
     return { seq: loaded.authority.seq, revision: loaded.base.revision, files };
   }
 
+  /**
+   * Every path of the project that is taken, as far as this server knows: the files the authority
+   * holds, and the folder each asset's bytes are kept in, which the authority does not hold but a
+   * version does. What a new file's path is compared with before it is allowed. Undefined for no
+   * such project.
+   */
+  async takenPaths(projectId: string): Promise<readonly string[] | undefined> {
+    const loaded = await this.#ensure(projectId);
+    if (loaded === undefined) return undefined;
+    const taken = [...loaded.authority.paths()];
+    for (const id of loaded.authority.assetIds()) {
+      const content = assetContentPath(id);
+      if (content !== undefined) taken.push(content);
+    }
+    return taken;
+  }
+
   /** Documents the authority could not read when it loaded the project. */
   unreadable(projectId: string): LoadedProject["unreadable"] {
     return this.#loaded.get(projectId)?.unreadable ?? [];

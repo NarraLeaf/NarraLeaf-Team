@@ -128,6 +128,9 @@ export interface HeldFileNote {
   readonly transferId?: string;
 }
 
+/** A document of asset records, keyed by asset id: one per type of asset. */
+const ASSET_RECORDS = /^assets\/assets\.metadata\.[^/]+\.json$/;
+
 /** How many effects are kept in memory for {@link ProjectAuthority.since}. */
 const MEMORY_LOG_LIMIT = 5000;
 
@@ -210,6 +213,23 @@ export class ProjectAuthority {
   /** The paths of every document held. */
   paths(): readonly string[] {
     return [...this.#files.keys()];
+  }
+
+  /**
+   * The ids of the assets a project's records name, from the documents that hold those records.
+   *
+   * An asset's bytes are not held here - they live in the repository, under a folder made from the
+   * asset's id - so {@link paths} does not say where they are. Whoever needs to know which paths
+   * of the project are taken asks this as well.
+   */
+  assetIds(): string[] {
+    const ids: string[] = [];
+    for (const [path, value] of this.#files) {
+      if (ASSET_RECORDS.test(path) && typeof value === "object" && value !== null && !isHeldFile(value)) {
+        ids.push(...Object.keys(value));
+      }
+    }
+    return ids;
   }
 
   /** A copy of one document, or undefined. */

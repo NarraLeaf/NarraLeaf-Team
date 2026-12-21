@@ -5832,6 +5832,59 @@ describe("a team project's documents, with this server as their authority", () =
     });
   });
 
+  it("refuses a whole file at a path a disk reads as something else, or cannot hold at all", async () => {
+    // The kernel asks about the letters as written. A disk that ignores case
+    // reads .GIT as .git and Editor/ui/uidoc.json as the interface document,
+    // and Windows will not make NUL.txt or a name ending in a dot - and a
+    // version that cannot be written is every later version failing with it.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    const put = (path: unknown, content: unknown = { encoding: "utf8", data: "x" }) => ({
+      project,
+      clientId: `file-${String(path)}`,
+      document: { doc: "file", path },
+      op: { op: "put-file", content },
+      basedOn: 0,
+    });
+
+    for (const path of [
+      ".GIT/config",
+      "a/.Lore/x",
+      ".nlstudio./layout.json",
+      "NUL.txt",
+      "a/com1",
+      "a:b.txt",
+      "notes.",
+      "notes.txt ",
+      "a/b\nc.txt",
+      "Editor/ui/uidoc.json",
+      "editor/Story/index.json",
+      "Assets/content/ab/12/cd34",
+      "Dist/game.exe",
+      42,
+    ]) {
+      const refused = await ada.call(TEAM_METHODS.docIntent, put(path));
+      expect({ path, code: refused.code }).toEqual({ path, code: "bad-params" });
+      // What was sent is not read back to whoever sent it.
+      expect(refused.message).not.toContain(String(path));
+    }
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+
+    // A file where the project has a folder, and a file under what is a file.
+    await ada.value(TEAM_METHODS.docIntent, put("editor/save-schema.json"));
+    expect((await ada.call(TEAM_METHODS.docIntent, put("editor"))).code).toBe("conflict");
+    expect((await ada.call(TEAM_METHODS.docIntent, put("EDITOR/Story"))).code).toBe("conflict");
+    expect((await ada.call(TEAM_METHODS.docIntent, put("editor/save-schema.json/more.txt"))).code).toBe("conflict");
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 1 });
+
+    // Names an author gives a file are all still names, and taking a file away
+    // is never refused for what it is called: that is how a bad one leaves.
+    for (const path of ["README.md", "scripts/Main.ts", "docs/第一章 草稿.txt", "editor/save-schema.json", "icon (2).png"]) {
+      expect({ path, code: (await ada.call(TEAM_METHODS.docIntent, put(path, { encoding: "utf8", data: "y" }))).code }).toEqual({ path, code: undefined });
+    }
+    expect((await ada.call(TEAM_METHODS.docIntent, put("NUL.txt", null))).code).toBeUndefined();
+  });
+
   it("hides the capability from a server holding no authorities", async () => {
     const { ada, project } = await withTwo();
     expect(ada.hello?.capabilities).not.toContain("documents");

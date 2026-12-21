@@ -573,6 +573,13 @@ describe("the project authorities", () => {
         "assets/content/ab/12/cd34000040008000000000000001",
         "assets/content/cd/34/ef56000040008000000000000002/textures/skin.png",
       ]);
+      // Where those bytes went is a path of the project that is taken, though the authority holds
+      // no file there: it is what a new file's path is compared with.
+      expect(await live.takenPaths(PROJECT)).toEqual(expect.arrayContaining([
+        "assets/assets.metadata.image.json",
+        "assets/content/ab/12/cd34000040008000000000000001",
+        "assets/content/cd/34/ef56000040008000000000000002",
+      ]));
     });
 
     it("keeps a file's bytes once they arrive, so a restart before the next version does not lose them", async () => {
