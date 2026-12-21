@@ -247,7 +247,7 @@ describe("avatars", () => {
         call.on("error", reject);
         call.end(body);
       });
-    return { ...context, ask, cookie, origin: `https://127.0.0.1:${port}` };
+    return { ...context, ask, cookie, origin: `http://127.0.0.1:${port}` };
   }
 
   it("takes a real image from this server's page, and serves it content-addressed", async () => {

@@ -23,8 +23,9 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { bindDnFor, bindRequest, bindResult, escapeDnValue } from "../src/identity/ldap.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
-import { BUILD_LIMIT_MB, REQUIRE_TWO_FACTOR, setPolicy, STORAGE_QUOTA_MB } from "../src/identity/policy.js";
+import { BUILD_LIMIT_MB, OIDC_CREATE, REQUIRE_TWO_FACTOR, setPolicy, STORAGE_QUOTA_MB } from "../src/identity/policy.js";
 import { createPasswordReset, resetTarget, usePasswordReset } from "../src/identity/resets.js";
+import { SignInLimiter } from "../src/identity/signin.js";
 import { externalAccount, usernameFrom } from "../src/identity/sso.js";
 import {
   base32Decode,
@@ -37,11 +38,22 @@ import {
   totpState,
   verifySecondFactor,
 } from "../src/identity/totp.js";
-import { createUser, requireUser } from "../src/identity/users.js";
+import {
+  createUser,
+  deleteUser,
+  disableUser,
+  enableUser,
+  lockUser,
+  requireUser,
+  revokeUserTokens,
+  unlockUser,
+} from "../src/identity/users.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { extractTarGz, safeTarget, writeTarGzFile, type TarEntry } from "../src/tar.js";
+import { MethodError, type MethodContext } from "../src/team/methods.js";
+import { securityMethods } from "../src/team/methods/security.js";
 import { gateCall } from "../src/team/session.js";
-import { verifyIdToken } from "../src/web/consoleSecurity.js";
+import { oidcIdentity, verifyIdToken } from "../src/web/consoleSecurity.js";
 import { useTemporaryRoots } from "./temporary.js";
 
 const temporaryRoot = useTemporaryRoots("nlteam-security-");
@@ -108,6 +120,112 @@ describe("two-step sign-in", () => {
   });
 });
 
+describe("a second-step code asked of a session that is already signed in", () => {
+  /** A session of ada's, with two-step sign-in on, and the two methods that take a code. */
+  async function signedIn() {
+    const context = await team();
+    const { database } = context;
+    const secret = beginTotp(database, context.ada.id);
+    const recovery = confirmTotp(database, context.ada.id, totpCode(secret, Date.now() - 60_000), Date.now() - 60_000) ?? [];
+    const limiter = new SignInLimiter();
+    const call = (name: string, code: string, as = "ada"): unknown => {
+      const user = requireUser(database, as);
+      const found = securityMethods().find((candidate) => candidate.name === name);
+      if (found === undefined) throw new Error(`no method ${name}`);
+      return found.handle(
+        { code },
+        {
+          options: { database, signIns: limiter } as unknown as MethodContext["options"],
+          user,
+          account: { username: user.username, displayName: user.displayName } as unknown as MethodContext["account"],
+          publish: () => undefined,
+          connection: { id: "c", kernel: { agree: () => {}, forget: () => {}, agreed: () => true } },
+          presence: {} as MethodContext["presence"],
+        },
+      );
+    };
+    const refusals = (): string[] =>
+      pageDecisions(database, { limit: 50, allowed: false }).decisions.map((row) => row.detail);
+    return { ...context, secret, recovery, call, refusals };
+  }
+
+  /** A code that is certainly wrong now: six digits no step in the window shows. */
+  function wrongCode(secret: string): string {
+    const live = new Set([-30_000, 0, 30_000].map((offset) => totpCode(secret, Date.now() + offset)));
+    for (let guess = 0; ; guess += 1) {
+      const code = String(guess).padStart(6, "0");
+      if (!live.has(code)) return code;
+    }
+  }
+
+  for (const name of ["account.totp.disable", "account.totp.recovery"]) {
+    it(`${name} stops checking codes once enough of them have been wrong`, async () => {
+      const { database, ada, secret, call, refusals } = await signedIn();
+      const wrong = wrongCode(secret);
+
+      // Three of a million codes are right at any moment and a session can ask
+      // as fast as a socket carries frames, so what stops a guess landing is
+      // how many are looked at. The first few are only refused.
+      let held: unknown;
+      for (let attempt = 0; attempt < 8 && held === undefined; attempt += 1) {
+        try {
+          call(name, wrong);
+          throw new Error("a wrong code was accepted");
+        } catch (error) {
+          expect(error).toBeInstanceOf(MethodError);
+          if (/try again in/.test((error as MethodError).message)) held = error;
+        }
+      }
+      expect(held).toBeInstanceOf(MethodError);
+      expect((held as MethodError).code).toBe("refused");
+
+      // While it is held the right code is not looked at either, which is the
+      // point: it is the check that waits, not the answer.
+      expect(() => call(name, totpCode(secret))).toThrow(/try again in/);
+      expect(totpState(database, ada.id).enabled).toBe(true);
+
+      // Counted against the account as a wrong second step at the door is, and
+      // written where an operator will read it.
+      const row = database.prepare("SELECT failed_signins FROM users WHERE id = ?").get(ada.id);
+      expect(Number(row?.["failed_signins"])).toBeGreaterThanOrEqual(6);
+      expect(refusals().some((detail) => detail.includes("wrong code"))).toBe(true);
+      expect(refusals().some((detail) => detail.includes("too many wrong codes"))).toBe(true);
+    });
+  }
+
+  it("does not hold one account's codes against another, or a few slips against anybody", async () => {
+    const { database, ada, eve, secret, recovery, call } = await signedIn();
+    const eveSecret = beginTotp(database, eve.id);
+    confirmTotp(database, eve.id, totpCode(eveSecret, Date.now() - 60_000), Date.now() - 60_000);
+    const wrong = wrongCode(secret);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      expect(() => call("account.totp.disable", wrong)).toThrow(MethodError);
+    }
+
+    // Eve's session is not ada's, whatever ada's has been doing.
+    expect(call("account.totp.disable", totpCode(eveSecret), "eve")).toEqual({});
+    expect(totpState(database, eve.id).enabled).toBe(false);
+    expect(totpState(database, ada.id).enabled).toBe(true);
+    expect(recovery).toHaveLength(10);
+  });
+
+  it("forgets the wrong ones once a right one arrives", async () => {
+    const { secret, recovery, call } = await signedIn();
+    const wrong = wrongCode(secret);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(() => call("account.totp.recovery", wrong)).toThrow(/not right/);
+    }
+    // A recovery code, since the authenticator's code for this step may be the
+    // one that confirmed the factor a moment ago.
+    const fresh = call("account.totp.recovery", recovery[0] ?? "") as { recoveryCodes: string[] };
+    expect(fresh.recoveryCodes).toHaveLength(10);
+    // Four more slips are four, not eight: the earlier run was cleared.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(() => call("account.totp.recovery", wrong)).toThrow(/not right/);
+    }
+  });
+});
+
 /* -------------------------------------------------------------- API tokens */
 
 describe("API tokens", () => {
@@ -128,6 +246,56 @@ describe("API tokens", () => {
     expect(listApiTokens(database, ada.id).map((row) => row.name).sort()).toEqual(["ci", "export"]);
     expect(revokeApiToken(database, ada.id, forever.record.id)).toBe(true);
     expect(identifyApiToken(database, forever.token).kind).toBe("refused");
+  });
+});
+
+describe("cutting an account off", () => {
+  /** An account holding one API token that works. */
+  async function holding() {
+    const context = await team();
+    const { token } = createApiToken(context.database, context.eve.id, { name: "ci", write: true });
+    expect(identifyApiToken(context.database, token).kind).toBe("identified");
+    return { ...context, token };
+  }
+
+  it("takes its API tokens when its tokens are revoked", async () => {
+    const { database, eve, token } = await holding();
+    revokeUserTokens(database, "eve");
+    // The operation for a credential that has got out. A token somebody made
+    // while they had the account is exactly such a credential.
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("takes its API tokens when it is disabled, and does not hand them back when it is enabled", async () => {
+    const { database, eve, token } = await holding();
+    disableUser(database, "eve");
+    enableUser(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("takes its API tokens when its password is set from a reset link", async () => {
+    const { database, eve, ada, token } = await holding();
+    const link = createPasswordReset(database, eve.id, ada.id);
+    expect((await usePasswordReset(database, hasher, link.token, "a brand new long password")).kind).toBe("done");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("leaves everybody else's API tokens alone", async () => {
+    const { database, ada, token } = await holding();
+    const other = createApiToken(database, ada.id, { name: "export", write: false });
+    revokeUserTokens(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(identifyApiToken(database, other.token).kind).toBe("identified");
+  });
+
+  it("takes its API tokens when it is deleted", async () => {
+    const { database, eve, token } = await holding();
+    deleteUser(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
   });
 });
 
@@ -439,15 +607,145 @@ describe("single sign-on", () => {
     expect(typeof (await verifyIdToken(jwt(base, stranger), expected, keys, now))).toBe("string");
   });
 
-  it("links an identity to an account by email or name, and makes none unless allowed", async () => {
+  it("links an identity to an account by an address the provider verified, and makes none unless allowed", async () => {
     const { database } = await team();
     database.prepare("UPDATE users SET email = ? WHERE username = ?").run("eve@example.com", "eve");
-    const byMail = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#1`, email: "EVE@example.com" });
+    const byMail = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#1`,
+      email: "EVE@example.com",
+      emailVerified: true,
+    });
     expect(byMail.kind === "matched" && byMail.user.username).toBe("eve");
     // Linked now: the same subject finds eve without an email.
     const again = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#1` });
     expect(again.kind === "matched" && again.user.username).toBe("eve");
     expect((await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#2`, username: "zed" })).kind).toBe("unknown");
     expect(usernameFrom("Zed.Smith@example.com")).toBe("zed.smith");
+  });
+
+  it("never takes a provider's word for a username, or for an address it has not verified", async () => {
+    const { database, ada } = await team();
+    database.prepare("UPDATE users SET email = ? WHERE username = ?").run("ada@example.com", "ada");
+    database.prepare("INSERT INTO user_groups (user_id, group_name) VALUES (?, 'admin')").run(ada.id);
+    const linked = (): number =>
+      Number(database.prepare("SELECT COUNT(*) AS n FROM sso_subjects").get()?.["n"]);
+
+    // `preferred_username` is whatever the person typed into their profile at
+    // the provider. Naming an operator there is not being that operator.
+    const byName = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#mallory`, username: "ada" });
+    expect(byName.kind).toBe("unknown");
+    // An address the provider did not vouch for, with and without saying so.
+    for (const emailVerified of [undefined, false]) {
+      const byMail = await externalAccount(database, {
+        provider: "oidc",
+        subject: `${ISSUER}#mallory`,
+        email: "ada@example.com",
+        ...(emailVerified === undefined ? {} : { emailVerified }),
+      });
+      expect(byMail.kind).toBe("unknown");
+    }
+    expect(linked()).toBe(0);
+
+    // Making accounts changes none of it: the name is taken, so none is made,
+    // and the one that holds it is still not handed over.
+    setPolicy(database, OIDC_CREATE, "on");
+    const made = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#mallory`,
+      username: "ada",
+      email: "ada@example.com",
+    });
+    expect(made.kind).toBe("unknown");
+    expect(linked()).toBe(0);
+  });
+
+  it("reads email_verified as true only when the id_token says exactly that", () => {
+    const claims = { sub: "u1", email: "ada@example.com", preferred_username: "ada", name: "Ada" };
+    expect(oidcIdentity(ISSUER, { ...claims, email_verified: true })).toEqual({
+      provider: "oidc",
+      subject: `${ISSUER}#u1`,
+      username: "ada",
+      email: "ada@example.com",
+      emailVerified: true,
+      displayName: "Ada",
+    });
+    expect(oidcIdentity(ISSUER, { ...claims, email_verified: "true" }).emailVerified).toBe(true);
+    // Absent is not verified: OpenID Connect makes the claim optional, and a
+    // provider that says nothing has vouched for nothing.
+    for (const value of [undefined, false, "false", "TRUE", 1, "yes", null, {}]) {
+      const read = oidcIdentity(ISSUER, value === undefined ? claims : { ...claims, email_verified: value });
+      expect(read.emailVerified).toBe(false);
+    }
+  });
+
+  it("still finds a directory's person by the name the directory checked", async () => {
+    const { database } = await team();
+    const first = await externalAccount(database, { provider: "ldap", subject: "eve", username: "eve" });
+    expect(first.kind === "matched" && first.user.username).toBe("eve");
+    expect(first.kind === "matched" && first.created).toBe(false);
+  });
+
+  it("refuses an account an operator has locked, for as long as the lock lasts", async () => {
+    const { database } = await team();
+    const eve = { provider: "oidc", subject: `${ISSUER}#eve` } as const;
+    database.prepare("UPDATE users SET email = ? WHERE username = ?").run("eve@example.com", "eve");
+    expect((await externalAccount(database, { ...eve, email: "eve@example.com", emailVerified: true })).kind).toBe("matched");
+
+    // A lock is about the door, and this is a door: the password one already
+    // refuses a locked account, and a provider's yes must not be a way round.
+    lockUser(database, "eve");
+    expect((await externalAccount(database, eve)).kind).toBe("disabled");
+    expect((await externalAccount(database, { provider: "ldap", subject: "eve", username: "eve" })).kind).toBe("disabled");
+
+    lockUser(database, "eve", Date.now() - 1);
+    expect((await externalAccount(database, eve)).kind).toBe("matched");
+    lockUser(database, "eve");
+    unlockUser(database, "eve");
+    expect((await externalAccount(database, eve)).kind).toBe("matched");
+  });
+
+  it("makes an account that is a member of nothing, where one an operator makes joins every project", async () => {
+    const { database } = await team();
+    const memberships = (userId: string): unknown[] =>
+      database.prepare("SELECT role FROM project_members WHERE user_id = ?").all(userId).map((row) => row["role"]);
+    setPolicy(database, OIDC_CREATE, "on");
+
+    // Anybody the provider or the directory will vouch for gets an account
+    // while that switch is on, so what one starts with is what a stranger gets.
+    const signedOn = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#zed`, username: "zed" });
+    const bound = await externalAccount(database, { provider: "ldap", subject: "yan", username: "yan" });
+    for (const outcome of [signedOn, bound]) {
+      expect(outcome.kind === "matched" && outcome.created).toBe(true);
+      expect(memberships(outcome.kind === "matched" ? outcome.user.id : "")).toEqual([]);
+    }
+
+    // project.default_access is untouched for an account somebody chose to make.
+    const made = await createUser(database, hasher, { username: "grace", password: PASSWORD });
+    expect(memberships(made.id)).toEqual(["editor", "editor"]);
+  });
+
+  it("does not record an address the provider has not verified on an account it makes", async () => {
+    const { database } = await team();
+    setPolicy(database, OIDC_CREATE, "on");
+    const made = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#zed`,
+      username: "zed",
+      email: "eve@example.com",
+    });
+    expect(made.kind === "matched" && made.created).toBe(true);
+    // Kept, it would be found later by the real owner of that address signing
+    // in with it verified, who would then be working inside zed's account.
+    expect(made.kind === "matched" && made.user.email).toBeUndefined();
+
+    const vouched = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#yan`,
+      username: "yan",
+      email: "yan@example.com",
+      emailVerified: true,
+    });
+    expect(vouched.kind === "matched" && vouched.user.email).toBe("yan@example.com");
   });
 });

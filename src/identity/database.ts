@@ -1200,6 +1200,32 @@ const MIGRATIONS: readonly Migration[] = [
        ) STRICT`,
     ],
   },
+  {
+    version: 33,
+    description: "every refresh token a signed-in device has spent, so a replay of any of them is seen",
+    statements: [
+      // One row each time a grant's refresh token is rotated, holding the hash
+      // of the one that was replaced. oauth_grants.previous_hash remembers only
+      // the last of them, and that is one generation: somebody who copied a
+      // refresh token and used the chain twice left the device it was copied
+      // from holding a token that matched nothing, so nobody was signed out.
+      //
+      // Kept for as long as the grant is in force and no longer. The rows go
+      // when the grant is revoked, once it has expired unused, and when its
+      // row does (src/identity/oauth.ts), which is what bounds this: a device
+      // refreshes about once per access-token lifetime, so one left running
+      // all year adds 365 short rows at the default of a day, and 8,760 at the
+      // hour that is the shortest an operator can set.
+      `CREATE TABLE oauth_refresh_spent (
+         refresh_hash TEXT    PRIMARY KEY,
+         grant_id     TEXT    NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+         spent_at     INTEGER NOT NULL
+       ) STRICT`,
+      // For taking a grant's rows away when it ends, and for the cascade above,
+      // which would otherwise read the whole table for each grant that goes.
+      "CREATE INDEX oauth_refresh_spent_by_grant ON oauth_refresh_spent (grant_id)",
+    ],
+  },
 ];
 
 /** The schema version this build of Team writes and expects. */

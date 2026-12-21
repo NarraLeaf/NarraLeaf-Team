@@ -1,11 +1,11 @@
-import { createPublicKey, createVerify } from "node:crypto";
+import { createPublicKey, createSign, createVerify } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
 import { identityConfig } from "../src/identity/config.js";
 import { KeyStore, type JwksDocument } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
-import { decodeToken, DisabledAccountError, mintToken } from "../src/identity/tokens.js";
+import { decodeToken, DisabledAccountError, mintToken, verifyToken } from "../src/identity/tokens.js";
 import type { UserRecord } from "../src/identity/users.js";
 import { ensureCertificates, readAuthority } from "../src/tls/authority.js";
 import { useTemporaryRoots } from "./temporary.js";
@@ -189,6 +189,55 @@ describe("mintToken", () => {
     // token loreserver's data plane checks for itself.
     expect(signIn.claims.exp - signIn.claims.iat).toBe(30 * 24 * 60 * 60);
     expect(repository.claims.exp - repository.claims.iat).toBe(15 * 60);
+  });
+
+  it("says a repository token is for a repository, and says nothing on a sign-in token", async () => {
+    const keys = await store();
+    const config = identityConfig();
+
+    const repository = mintToken(ADA, keys.signingKey, config, { purpose: "repository" });
+    const signIn = mintToken(ADA, keys.signingKey, config, { purpose: "sign-in" });
+
+    expect(decodeToken(repository.token).claims).toMatchObject({ use: "repository" });
+    // Absent, not "sign-in": a token minted before the claim existed carries
+    // none either, and has to go on reading as the sign-in token it is.
+    expect(decodeToken(signIn.token).claims).not.toHaveProperty("use");
+    expect(decodeToken(mintToken(ADA, keys.signingKey, config).token).claims).not.toHaveProperty("use");
+
+    // And it survives being read back, which is where it is acted on.
+    const read = verifyToken(repository.token, keys, config);
+    expect(read.kind === "verified" && read.claims.use).toBe("repository");
+
+    // The reader's is the other narrower one. It lasts as a sign-in does,
+    // because a session is what it is exchanged for.
+    const reader = mintToken(ADA, keys.signingKey, config, { purpose: "reader" });
+    const readBack = verifyToken(reader.token, keys, config);
+    expect(readBack.kind === "verified" && readBack.claims.use).toBe("reader");
+    expect(reader.claims.exp - reader.claims.iat).toBe(signIn.claims.exp - signIn.claims.iat);
+    const plain = verifyToken(signIn.token, keys, config);
+    expect(plain.kind === "verified" && plain.claims.use).toBeUndefined();
+  });
+
+  it("refuses a token that names a use this build has not heard of", async () => {
+    const keys = await store();
+    const minted = mintToken(ADA, keys.signingKey, identityConfig());
+    const [header] = minted.token.split(".");
+    const claims = Buffer.from(
+      JSON.stringify({ ...(decodeToken(minted.token).claims as object), use: "something-newer" }),
+      "utf8",
+    ).toString("base64url");
+    const signature = createSign("RSA-SHA256")
+      .update(`${header}.${claims}`)
+      .sign(keys.signingKey.privateKey)
+      .toString("base64url");
+
+    // Properly signed, so the only thing wrong with it is the claim. A use is
+    // a narrowing, and reading one nobody understands as "no narrowing" would
+    // take the token for more than whoever minted it meant.
+    expect(verifyToken(`${header}.${claims}.${signature}`, keys, identityConfig())).toEqual({
+      kind: "refused",
+      reason: "malformed",
+    });
   });
 
   it("defaults to the sign-in lifetime when a caller names no purpose", async () => {

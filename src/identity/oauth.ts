@@ -20,16 +20,16 @@
  *     and touches nobody else's devices, where revoking an account's tokens
  *     ends all of them.
  *   - **Refresh rotation with replay detection.** A refresh token is good for
- *     one use and is replaced by the next. The one replaced is remembered: if
- *     it is ever presented again, two parties hold the chain, and the grant is
- *     revoked for both.
+ *     one use and is replaced by the next. Every one replaced is remembered
+ *     for as long as the grant is in force: if any of them is ever presented
+ *     again, two parties hold the chain, and the grant is revoked for both.
  *
  * Only hashes of codes, refresh tokens and device codes are stored.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
-import { integerColumn, textColumn, type Row } from "./database.js";
+import { inTransaction, integerColumn, textColumn, type Row } from "./database.js";
 import { findUserById, type UserRecord } from "./users.js";
 
 /** The clients this server knows. Public clients: there is no secret to hold. */
@@ -253,6 +253,12 @@ function createGrant(
 ): IssuedGrant {
   const id = randomUUID();
   const refreshToken = secret();
+  // Tidied here as expired codes are tidied where a code is made. A grant past
+  // its expiry can never be refreshed again, so what it spent detects nothing,
+  // and a sign-in is rare enough to pay for looking.
+  database
+    .prepare("DELETE FROM oauth_refresh_spent WHERE grant_id IN (SELECT id FROM oauth_grants WHERE expires_at <= ?)")
+    .run(now);
   database
     .prepare(
       `INSERT INTO oauth_grants (id, user_id, client_id, device_name, refresh_hash, previous_hash,
@@ -302,10 +308,59 @@ export function redeemCode(
 }
 
 /**
+ * End a grant, and forget the refresh tokens it has spent.
+ *
+ * The one place a grant is revoked, so the two always happen together. The
+ * spent list exists to notice a replay against a grant that is in force; a
+ * revoked one refuses every refresh token whatever its age, and rows kept past
+ * that would be a table that only grows. Answers whether the grant was still
+ * unrevoked until now.
+ */
+function endGrant(database: DatabaseSync, grantId: string, now: number, userId?: string): boolean {
+  const result =
+    userId === undefined
+      ? database.prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now, grantId)
+      : database
+          .prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
+          .run(now, grantId, userId);
+  if (Number(result.changes) === 0) {
+    return false;
+  }
+  database.prepare("DELETE FROM oauth_refresh_spent WHERE grant_id = ?").run(grantId);
+  return true;
+}
+
+/**
+ * The grant in force that a refresh token was once the current one of, or
+ * undefined.
+ *
+ * Looked for in the list of every token a grant has replaced, and then in the
+ * one column that came before the list: a grant last refreshed by a build that
+ * kept only `previous_hash` has that single token to show and no row for it.
+ */
+function grantThatSpent(database: DatabaseSync, presented: string): string | undefined {
+  const row = (database
+    .prepare(
+      `SELECT oauth_grants.id AS id FROM oauth_refresh_spent
+         JOIN oauth_grants ON oauth_grants.id = oauth_refresh_spent.grant_id
+        WHERE oauth_refresh_spent.refresh_hash = ? AND oauth_grants.revoked_at IS NULL`,
+    )
+    .get(presented) ??
+    database
+      .prepare("SELECT id FROM oauth_grants WHERE previous_hash = ? AND revoked_at IS NULL")
+      .get(presented)) as Row | undefined;
+  return row === undefined ? undefined : textColumn(row, "id");
+}
+
+/**
  * Exchange a refresh token for the next one (grant_type=refresh_token).
  *
- * A token that matches a grant's *previous* refresh token has been used twice,
- * by two parties: the grant is revoked, and both are signed out.
+ * A token a grant has already replaced has been used twice, by two parties:
+ * the grant is revoked, and both are signed out. That holds for any of them
+ * and not only the last. Whoever copied a refresh token may have used the
+ * chain any number of times before the device it was copied from comes back
+ * with the one it has always held, and that device presenting a spent token
+ * is the only evidence there will ever be.
  */
 export function refreshGrant(
   database: DatabaseSync,
@@ -313,11 +368,9 @@ export function refreshGrant(
   now: number = Date.now(),
 ): IssuedGrant | OAuthError {
   const presented = hashOf(input.refreshToken);
-  const replayed = database
-    .prepare("SELECT id FROM oauth_grants WHERE previous_hash = ? AND revoked_at IS NULL")
-    .get(presented) as Row | undefined;
+  const replayed = grantThatSpent(database, presented);
   if (replayed !== undefined) {
-    database.prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ?").run(now, textColumn(replayed, "id"));
+    endGrant(database, replayed, now);
     return refused("invalid_grant", "that refresh token was already used; this device has been signed out");
   }
   const row = database
@@ -335,16 +388,26 @@ export function refreshGrant(
   }
   const user = findUserById(database, grant.userId);
   if (!admissible(user) || integerColumn(row, "token_epoch") < user.tokenEpoch) {
-    database.prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ?").run(now, grant.id);
+    endGrant(database, grant.id, now);
     return refused("invalid_grant", "this account's sign-ins were ended; sign in again");
   }
   const next = secret();
-  database
-    .prepare(
-      `UPDATE oauth_grants SET previous_hash = refresh_hash, refresh_hash = ?, last_used_at = ?, expires_at = ?
-        WHERE id = ?`,
-    )
-    .run(hashOf(next), now, now + REFRESH_IDLE_MS, grant.id);
+  // One commit for the pair, so a stop between the two cannot leave the token
+  // still current and already listed, which would sign the device out on its
+  // next refresh, or replaced and not listed, which is a replay nothing would
+  // ever notice. `previous_hash` is still written: it costs nothing, and it is
+  // what the lookup above falls back to.
+  inTransaction(database, () => {
+    database
+      .prepare("INSERT OR IGNORE INTO oauth_refresh_spent (refresh_hash, grant_id, spent_at) VALUES (?, ?, ?)")
+      .run(presented, grant.id, now);
+    database
+      .prepare(
+        `UPDATE oauth_grants SET previous_hash = refresh_hash, refresh_hash = ?, last_used_at = ?, expires_at = ?
+          WHERE id = ?`,
+      )
+      .run(hashOf(next), now, now + REFRESH_IDLE_MS, grant.id);
+  });
   return { user, grantId: grant.id, refreshToken: next };
 }
 
@@ -375,13 +438,7 @@ export function listGrants(database: DatabaseSync, userId: string, now: number =
 
 /** Sign one device out. Answers whether it was signed in. Scoped to the account when one is named. */
 export function revokeGrant(database: DatabaseSync, grantId: string, userId?: string, now: number = Date.now()): boolean {
-  const result =
-    userId === undefined
-      ? database.prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now, grantId)
-      : database
-          .prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
-          .run(now, grantId, userId);
-  return Number(result.changes) > 0;
+  return endGrant(database, grantId, now, userId);
 }
 
 /* -------------------------------------------------------------- device */

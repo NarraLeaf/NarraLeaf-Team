@@ -498,13 +498,30 @@ export async function prepareUser(
   };
 }
 
+/** What a caller may vary about how a prepared account is written. */
+export interface InsertUserOptions {
+  /**
+   * False to leave out the memberships `project.default_access` gives.
+   *
+   * Those are for an account somebody chose to make. An account that single
+   * sign-on or a directory made for whoever turned up (./sso.ts) was chosen by
+   * nobody here, and becoming an editor of every project on the server is not
+   * something a stranger at the identity provider should get by signing in.
+   */
+  readonly defaultProjectAccess?: boolean;
+}
+
 /**
  * Write a prepared account.
  *
  * No transaction is opened here, so that a caller which has more than the
  * account to write can put all of it inside one.
  */
-export function insertUser(database: DatabaseSync, prepared: PreparedUser): void {
+export function insertUser(
+  database: DatabaseSync,
+  prepared: PreparedUser,
+  options: InsertUserOptions = {},
+): void {
   try {
     database
       .prepare(
@@ -532,7 +549,7 @@ export function insertUser(database: DatabaseSync, prepared: PreparedUser): void
     // roles did; a viewer; or nothing, to join by asking. Written here rather
     // than through src/projects/members.ts, which reads this module, and inside
     // the same statement group so the account and its memberships arrive together.
-    const access = storedProjectAccess(database);
+    const access = options.defaultProjectAccess === false ? "none" : storedProjectAccess(database);
     if (access !== "none") {
       database
         .prepare(
@@ -573,6 +590,40 @@ export async function createUser(
 }
 
 /**
+ * Take away what an account holds that a bumped `token_epoch` does not reach.
+ *
+ * The epoch refuses every signed token and every console session, because each
+ * of those records the epoch it was made at. Two things record none, and have
+ * to go as rows:
+ *
+ *   - **A personal API token** is looked up by its hash (./apitokens.ts).
+ *   - **A Studio sign-in approved from the console and not yet redeemed**, an
+ *     authorization code or an approved device code (./oauth.ts), is a promise
+ *     to make a grant. Redeemed a minute after the bump it would make that
+ *     grant at the new epoch, where the revocation that was meant to end it
+ *     can no longer reach. A device code nobody has decided yet names no
+ *     account and is left waiting.
+ *
+ * Left behind, either one made by whoever had the account for an afternoon
+ * would go on working after the operator revoked that account's tokens, after
+ * its password was reset, and after it was disabled and enabled again, which
+ * are the three things done to an account somebody else got into.
+ *
+ * Called beside every bump of the epoch, here and in ./resets.ts, and opening
+ * no transaction for the reason {@link insertUser} opens none: the callers
+ * that have one put this inside it, and the rest are a command writing a few
+ * rows. Written as SQL rather than through ./apitokens.ts and ./oauth.ts,
+ * which read this module.
+ */
+export function dropStandingCredentials(database: DatabaseSync, userId: string): void {
+  database.prepare("DELETE FROM api_tokens WHERE user_id = ?").run(userId);
+  database.prepare("DELETE FROM oauth_codes WHERE user_id = ?").run(userId);
+  database
+    .prepare("DELETE FROM oauth_devices WHERE user_id = ? AND decision = 'approved'")
+    .run(userId);
+}
+
+/**
  * Stop an account from getting anything new.
  *
  * Two things happen at once, and both are needed. `disabled_at` refuses the
@@ -580,11 +631,15 @@ export async function createUser(
  * already issued unrenewable. Neither reaches back and cancels a token that is
  * already out there — ./tokens.ts sets out exactly what that leaves open.
  *
- * `tokens_invalidated_at` moves with the epoch, here and in
- * {@link revokeUserTokens}, and those are the only two places the epoch is
- * bumped. A moment written anywhere else, or left behind by one of them, would
- * be a screen saying an account's tokens were last refused at a time they were
- * not.
+ * `tokens_invalidated_at` moves with the epoch, here, in
+ * {@link revokeUserTokens} and where a reset link is spent (./resets.ts), and
+ * those are the only places the epoch is bumped short of deleting the account.
+ * A moment written anywhere else, or left behind by one of them, would be a
+ * screen saying an account's tokens were last refused at a time they were not.
+ *
+ * Its personal API tokens and any Studio sign-in it approved and nobody has
+ * redeemed go too, and enabling the account does not bring them back: see
+ * {@link dropStandingCredentials}.
  */
 export function disableUser(database: DatabaseSync, username: string): UserRecord {
   const user = requireLiveUser(database, username);
@@ -595,6 +650,7 @@ export function disableUser(database: DatabaseSync, username: string): UserRecor
         "tokens_invalidated_at = ? WHERE id = ?",
     )
     .run(now, now, user.id);
+  dropStandingCredentials(database, user.id);
   return requireUser(database, user.username);
 }
 
@@ -620,6 +676,10 @@ export function enableUser(database: DatabaseSync, username: string): UserRecord
  * the one asked. That is the operation for a token that has got out, as
  * against an account that should not have one — ./tokens.ts sets out how far
  * either of them reaches, and where neither does.
+ *
+ * "Every token" includes the personal API tokens the account made and the
+ * Studio sign-ins it approved that nobody has redeemed yet, which carry no
+ * epoch and are deleted instead: see {@link dropStandingCredentials}.
  */
 export function revokeUserTokens(database: DatabaseSync, username: string): UserRecord {
   const user = requireLiveUser(database, username);
@@ -628,6 +688,7 @@ export function revokeUserTokens(database: DatabaseSync, username: string): User
       "UPDATE users SET token_epoch = token_epoch + 1, tokens_invalidated_at = ? WHERE id = ?",
     )
     .run(Date.now(), user.id);
+  dropStandingCredentials(database, user.id);
   return requireUser(database, user.username);
 }
 
@@ -908,6 +969,12 @@ function decoy(hasher: PasswordHasher): Promise<string> {
  * A successful sign-in against a hash made with superseded parameters replaces
  * it, here and nowhere else: this is the only moment the plain password exists
  * in the process, so it is the only moment the stored hash can be upgraded.
+ *
+ * Raises `PasswordChecksBusyError` (./passwords.ts) when the hasher turned the
+ * check away because too many were waiting. Nothing has been decided about
+ * the account or counted against it then, and it is not one of the results
+ * below because it is not an answer about a name and a password; the sign-in
+ * door answers it as a short hold.
  */
 export async function authenticate(
   database: DatabaseSync,

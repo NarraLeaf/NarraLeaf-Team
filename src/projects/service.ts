@@ -78,8 +78,10 @@ import {
 } from "../identity/bearer.js";
 import type { IdentityConfig } from "../identity/config.js";
 import type { KeyStore } from "../identity/keys.js";
+import { addressAllowed } from "../identity/policy.js";
 import { storedProjectDeleters, storedTokenLifetimes, type TokenLifetimes } from "../identity/settings.js";
 import { mintToken, type ResourceClaim } from "../identity/tokens.js";
+import { SECOND_STEP_FIRST_MESSAGE, secondStepOwed } from "../identity/totp.js";
 import { isOperator } from "../identity/users.js";
 import {
   createProject,
@@ -279,17 +281,112 @@ function refusedResource(
  * key can be rotated while Team is running, by `nlteam key rotate` in another
  * terminal, and the tokens signed by the new one are valid from the moment it
  * exists.
+ *
+ * A repository token is taken here, which it is nowhere else. Every call that
+ * comes through this is loreserver asking about somebody, with the header that
+ * somebody presented to loreserver, and on the data plane what they presented
+ * is the repository token they were minted for exactly that. So is this
+ * server's own reader's, since loreserver is shown whatever the reader's
+ * library holds. The two exchanges below are a client asking for itself, and
+ * do not come through here.
  */
+/**
+ * What the two exchanges take besides a person's sign-in: this server's own
+ * reader's token, because exchanging is how its library signs in too. Never a
+ * repository token, which is what the second exchange hands out.
+ */
+const SIGNING_IN = { accept: ["reader"] as const };
+
+/**
+ * The address out of a call's `peer`, or undefined where there was none.
+ *
+ * `peer` is `address:port`, composed for a log line (src/grpc/server.ts), and
+ * an IPv6 address is mostly colons, so the port is whatever follows the last
+ * one. A connection that had gone before its address was read is written `?`.
+ */
+function peerAddress(peer: string): string | undefined {
+  const cut = peer.lastIndexOf(":");
+  const address = cut < 0 ? peer : peer.slice(0, cut);
+  return address === "" || address === "?" ? undefined : address;
+}
+
+/**
+ * Refuse an exchange to a caller this server's sign-in rules hold, whoever
+ * they proved to be.
+ *
+ * The two exchanges are where a client signs in for version control, and they
+ * were the one sign-in that asked nothing but the token. The console, the API
+ * and the socket are all behind `security.allowed_networks`; the socket and
+ * the password door both hold an account that is asked for a second step and
+ * has not set one up. These went on handing out sessions and repository tokens
+ * to a token presented from anywhere, for an account in either state.
+ *
+ * The network is the one that matters most here. What these take is a token,
+ * and a token is the thing that leaves the building, in a laptop bag or a
+ * build log. A fence that stops at the console leaves a carried-off token
+ * worth every repository its account can open.
+ *
+ * Asked after the caller is identified, because the second answer is about an
+ * account. That also makes the sentences safe to say: only somebody holding a
+ * token for the account hears them, and they could already ask this server who
+ * they are.
+ *
+ * This server's own reader is asked neither. It exchanges in the name of a
+ * project's owner because a repository is read as somebody who may open it,
+ * not because that person is signing in from anywhere. It reaches this
+ * endpoint at the address clients are told, so from the machine's own public
+ * address or its router's, which nobody thinks to name as an allowed network;
+ * and holding it for a second step would make whether Team can show a
+ * project's files to anybody depend on one person's authenticator app.
+ *
+ * The questions loreserver asks do not come through here at all. They are
+ * about a caller rather than from one, and where loreserver runs is the
+ * operator's arrangement, not a network to fence.
+ */
+function holdExchange(
+  context: AuthorizationContext,
+  call: GrpcCall,
+  caller: Extract<CallerIdentification, { kind: "identified" }>,
+  exchange: "exchange" | "multiresource",
+  resource: string,
+): void {
+  if (caller.claims.use === "reader") {
+    return;
+  }
+  if (!addressAllowed(context.database, peerAddress(call.peer))) {
+    const why = `${peerAddress(call.peer) ?? "an unknown address"} is not a network this server takes requests from`;
+    decided(context, `auth: ${exchange} ${caller.user.username}: refused, ${why}`, {
+      username: caller.user.username,
+      resource,
+      allowed: false,
+      detail: why,
+    });
+    // The sentence the console and the socket answer with.
+    throw new GrpcStatusError(GRPC_PERMISSION_DENIED, "this server does not take requests from your network");
+  }
+  if (secondStepOwed(context.database, caller.user)) {
+    const why = "two-step sign-in is required for this account and not set up";
+    decided(context, `auth: ${exchange} ${caller.user.username}: refused, ${why}`, {
+      username: caller.user.username,
+      resource,
+      allowed: false,
+      detail: why,
+    });
+    throw new GrpcStatusError(GRPC_PERMISSION_DENIED, SECOND_STEP_FIRST_MESSAGE);
+  }
+}
+
 async function identify(
   context: AuthorizationContext,
   call: GrpcCall,
   targetUserToken: string | undefined,
 ): Promise<CallerIdentification> {
   const token = targetUserToken ?? bearerToken(call.authorization);
-  const identification = identifyToken(context.database, context.keys, context.config, token);
+  const forwarded = { accept: ["repository", "reader"] as const };
+  const identification = identifyToken(context.database, context.keys, context.config, token, forwarded);
   if (identification.kind === "refused" && identification.reason === "unknown-key") {
     await context.keys.reload();
-    return identifyToken(context.database, context.keys, context.config, token);
+    return identifyToken(context.database, context.keys, context.config, token, forwarded);
   }
   return identification;
 }
@@ -440,12 +537,23 @@ async function lookupUserPermissions(
  * given after proving who they are with their password — and what it gets back
  * is a fresh one.
  *
- * Minting rather than echoing is the whole point of the exchange. The presented
- * token is proof of identity and nothing more; the token that comes back is
- * issued now, so it carries the account's `token_epoch` as it stands now, and
- * an account that has been disabled or had its access revoked in the meantime
- * gets nothing. Echoing would turn a token with a lifetime into one that
- * renews itself for ever.
+ * Minting rather than echoing is what makes the exchange a check. The token
+ * that comes back is issued now, so it carries the account's `token_epoch` and
+ * the projects it may open as they stand now, and an account that has been
+ * disabled or had its access revoked in the meantime gets nothing.
+ *
+ * Minting afresh is not what stops a token renewing itself for ever, though,
+ * and for a long time nothing did: whatever was presented came back at the
+ * full sign-in lifetime, so a token exchanged once a month never ended, and a
+ * day-long token from the browser sign-in became a month-long one that no
+ * longer needed its refresh token, which is where a copied one is noticed.
+ * Two things hold it now. The token that comes back expires no later than the
+ * one presented, so an exchange can shorten a sign-in and can never lengthen
+ * it; a sign-in ends when what a person was actually issued ends, and is
+ * renewed by signing in or by the refresh token. And a token minted for a
+ * repository's data connection is not taken here at all (`use` in
+ * src/identity/tokens.ts): it is the one this server cannot take back, and it
+ * was otherwise a quarter of an hour that could be traded for a month.
  *
  * A refusal is a gRPC status, not a success carrying no token. A client reading
  * an empty `user_token` on an OK reply has no way to tell a refusal from a
@@ -458,7 +566,7 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
   // where its library puts what it was given. `token_type` is passed through by
   // the client and read by nobody; Team knows only one kind of token.
   const presented = request.externalToken === "" ? undefined : request.externalToken;
-  const caller = identifyToken(context.database, context.keys, context.config, presented);
+  const caller = identifyToken(context.database, context.keys, context.config, presented, SIGNING_IN);
 
   if (caller.kind === "refused") {
     const because = describeRefusal(caller.reason);
@@ -477,6 +585,8 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
     );
   }
 
+  holdExchange(context, call, caller, "exchange", SIGN_IN);
+
   // Every project this account may reach, named in the token.
   //
   // A client opens its data connection and authorizes it with this token,
@@ -494,11 +604,22 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
       permission: [...PROJECT_PERMISSIONS],
     }));
 
-  // The sign-in lifetime, which is the long one. This token comes back here to
-  // be exchanged and is asked about again on every repository access, so
-  // revoking an account's tokens refuses it without waiting for it to expire.
+  // The sign-in lifetime, which is the long one, and never more of it than the
+  // presented token had left. This token comes back here to be exchanged and
+  // is asked about again on every repository access, so revoking an account's
+  // tokens refuses it without waiting for it to expire. One clock reading
+  // serves both the subtraction and the mint, or a second ticking over between
+  // them would hand back a token one second longer than the one that came in.
+  const now = new Date();
+  const remaining = caller.claims.exp - Math.floor(now.getTime() / 1000);
   const minted = mintToken(caller.user, context.keys.signingKey, mintingConfig(context), {
-    purpose: "sign-in",
+    // What this server's own reader exchanges stays the reader's: the session
+    // its library keeps is no more a person's sign-in than what it presented.
+    purpose: caller.claims.use === "reader" ? "reader" : "sign-in",
+    now,
+    // At least one second: the token was unexpired a moment ago when it was
+    // identified, and zero would read to the mint as "no lifetime named".
+    lifetimeSeconds: Math.max(1, remaining),
     resources: reachable,
     // A token issued to one signed-in device stays that device's, so signing
     // the device out refuses what it exchanged for as well.
@@ -553,11 +674,15 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
  */
 function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCall): Buffer {
   const request = decodeExchangeUserTokenForMultiresourceTokenRequest(call.message);
+  // Identified as a sign-in, so what this mints is not accepted back here: a
+  // repository token that could buy the next one would be a quarter of an
+  // hour that never ran out.
   const caller = identifyToken(
     context.database,
     context.keys,
     context.config,
     bearerToken(call.authorization),
+    SIGNING_IN,
   );
 
   if (caller.kind === "refused") {
@@ -578,6 +703,8 @@ function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCal
       "the token presented for exchange was not accepted",
     );
   }
+
+  holdExchange(context, call, caller, "multiresource", DATA_CONNECTION);
 
   // Every resource, not merely one of them: the token being asked for covers
   // all of them at once, and handing one out for a set that includes something
@@ -882,8 +1009,9 @@ async function deleteResource(context: AuthorizationContext, call: GrpcCall): Pr
  *
  * The same methods are served on both listeners. loreserver reaches the
  * plaintext one over the loopback and a client reaches the TLS one; neither is
- * given anything the other is not, because the decision every method makes is
- * about the token presented, not about where the connection came from.
+ * given anything the other is not, because what a method decides is about the
+ * token presented. The two exchanges also ask where the call came from, of the
+ * call and not of the listener: see {@link holdExchange}.
  */
 export function authorizationMethods(
   context: AuthorizationContext,

@@ -13,6 +13,23 @@
  * expensive thing this server will do for whoever asks.
  */
 import type { IncomingMessage } from "node:http";
+import type { TLSSocket } from "node:tls";
+
+/**
+ * The scheme a page of this server has, for the connection a request arrived on.
+ *
+ * Read off the socket rather than off anything the request says. Over HTTP/2
+ * the request's socket is a stand-in for the session's, and it passes this
+ * property through to the real one, so one test serves both protocols and an
+ * upgrade as well.
+ *
+ * In the clear is `http:`, and that is not a concession: the one listener that
+ * serves pages without TLS is the development console on the loopback
+ * (src/up.ts), whose pages really are `http://127.0.0.1:…`.
+ */
+function schemeOf(request: IncomingMessage): "https:" | "http:" {
+  return (request.socket as Partial<TLSSocket>).encrypted === true ? "https:" : "http:";
+}
 
 /**
  * True when this request came from this server, or from something that is not a
@@ -22,6 +39,15 @@ import type { IncomingMessage } from "node:http";
  * do harm, and a command-line client which sends none has whatever credential
  * it holds because somebody deliberately gave it one. A present one that names
  * another host is refused, which is the case the header exists for.
+ *
+ * So is one that names this host under another scheme. An origin is a scheme,
+ * a host and a port, and `http://team.example:54080` is not this server
+ * however alike it looks: nothing here serves a page in the clear on that
+ * port (a plaintext request is answered with a redirect and nothing else), so
+ * a page with that origin was put there by whoever sits between the browser
+ * and this server. The session cookie is `SameSite=Lax`, which asks about the
+ * site and not the scheme, so the browser sends it with that page's requests,
+ * and comparing hosts alone let such a page act as whoever was signed in.
  */
 export function originIsOurs(request: IncomingMessage): boolean {
   const origin = request.headers.origin;
@@ -36,7 +62,8 @@ export function originIsOurs(request: IncomingMessage): boolean {
     return false;
   }
   try {
-    return new URL(origin).host === host;
+    const page = new URL(origin);
+    return page.protocol === schemeOf(request) && page.host === host;
   } catch {
     return false;
   }
