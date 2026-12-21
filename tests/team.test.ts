@@ -452,6 +452,21 @@ describe("opening a session", () => {
     expect(await upgradeStatus(team.origin, TEAM_SOCKET_PATH, token)).toBe(401);
   });
 
+  it("refuses one whose token was minted for a repository's data connection", async () => {
+    const team = await harness();
+    await account(team.database, "ada");
+    const ada = requireUser(team.database, "ada");
+    const repository = mintToken(ada, team.keys.signingKey, team.config, { purpose: "repository" }).token;
+
+    // Signed by this server and naming a live account, so nothing but what it
+    // is for is wrong with it. It is handed to the version-control server's
+    // data plane, and whoever reads it there must not get a session with it.
+    expect(await upgradeStatus(team.origin, TEAM_SOCKET_PATH, repository)).toBe(401);
+    // The same account's sign-in token opens one, so it was the token.
+    const client = await team.connect(team.tokenFor("ada"));
+    expect(client.hello?.account.username).toBe("ada");
+  });
+
   it("says who is calling, what it serves, and what it speaks", async () => {
     const team = await harness();
     await account(team.database, "ada");

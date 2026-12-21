@@ -6,10 +6,13 @@
  * the caller is Team's job, from a token Team itself signed a few minutes
  * earlier.
  *
- * Two questions are answered here, and both have to be:
+ * Three questions are answered here, and all of them have to be:
  *
  *   - Is the token one of ours, unaltered and not expired? That is
  *     {@link verifyToken}, which reads nothing but the token.
+ *   - Is it a token for what it is being presented for? One minted for a
+ *     repository's data connection is not a sign-in; see
+ *     {@link IdentifyOptions.acceptRepositoryTokens}.
  *   - Is the account it names still allowed anything? That needs the database:
  *     an account can be disabled, and its `token_epoch` can be bumped, after a
  *     token was signed and before it expires. Either makes the token worthless
@@ -40,7 +43,9 @@ export type CallerRefusal =
   /** The account's tokens were revoked after this one was signed. */
   | "stale-epoch"
   /** The device this token was issued to through the browser sign-in was signed out. */
-  | "revoked-grant";
+  | "revoked-grant"
+  /** A token for a repository's data connection, presented where a sign-in was asked for. */
+  | "repository-token";
 
 /** Who is calling, or why nobody is. */
 export type CallerIdentification =
@@ -55,6 +60,7 @@ const REFUSAL_REASONS: Readonly<Record<CallerRefusal, string>> = {
   disabled: "the account is disabled",
   "stale-epoch": "the token was issued before the account's access was revoked",
   "revoked-grant": "the device this token was issued to has been signed out; sign in again",
+  "repository-token": "the token is for a repository's data connection, not for signing in",
 };
 
 /**
@@ -84,13 +90,34 @@ export function bearerToken(header: string | undefined): string | undefined {
   return match?.[1];
 }
 
+/** Options a caller may vary per identification. */
+export interface IdentifyOptions extends VerifyOptions {
+  /**
+   * True to take a repository token as well as a sign-in token.
+   *
+   * Off unless asked for, because nearly everything that identifies a caller is
+   * being signed in to: the session's socket, the two exchanges, every HTTP
+   * route that takes a bearer. A repository token is minted to be presented to
+   * the version-control server's data plane and lasts a quarter of an hour
+   * because Team cannot take it back from there. Taken as a sign-in it opened a
+   * session and exchanged into a token that lasts a month, so whoever read one
+   * off the data plane had the account rather than fifteen minutes of one
+   * repository.
+   *
+   * The callers that turn this on are the questions the version-control server
+   * asks about a caller (src/projects/service.ts). It forwards whatever that
+   * caller presented to it, and on the data plane that is exactly this token.
+   */
+  readonly acceptRepositoryTokens?: boolean;
+}
+
 /** Identify the caller who presented `token`. */
 export function identifyToken(
   database: DatabaseSync,
   keys: KeyStore,
   config: IdentityConfig,
   token: string | undefined,
-  options: VerifyOptions = {},
+  options: IdentifyOptions = {},
 ): CallerIdentification {
   if (token === undefined) {
     return { kind: "refused", reason: "no-token" };
@@ -99,6 +126,11 @@ export function identifyToken(
   const verification = verifyToken(token, keys, config, options);
   if (verification.kind === "refused") {
     return { kind: "refused", reason: verification.reason };
+  }
+  // Asked of the token before anything is asked of the account: it is a
+  // statement about what was presented, true whoever it names.
+  if (verification.claims.use === "repository" && options.acceptRepositoryTokens !== true) {
+    return { kind: "refused", reason: "repository-token" };
   }
 
   const user = findUserById(database, verification.claims.sub);
@@ -127,7 +159,7 @@ export function identifyCaller(
   keys: KeyStore,
   config: IdentityConfig,
   header: string | undefined,
-  options: VerifyOptions = {},
+  options: IdentifyOptions = {},
 ): CallerIdentification {
   return identifyToken(database, keys, config, bearerToken(header), options);
 }

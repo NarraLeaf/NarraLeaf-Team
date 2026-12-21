@@ -17,17 +17,26 @@
  *     idp                 which identity provider vouched for the user
  *     iat, exp
  *
- * Three claims are Team's own:
+ * Four claims are Team's own:
  *
  *     token_epoch         the account's `token_epoch` when this was signed
  *     authority_sha256    the fingerprint of this Team server's certificate authority
  *     grant               the OAuth grant (one signed-in device) this token belongs to,
  *                         on tokens issued through the browser sign-in only
+ *     use                 "repository" on a token minted for a repository's data
+ *                         connection, and absent from every other
  *
  * The first is there because Team is a verifier too — it is the service
  * loreserver asks about a caller — and the epoch is what makes tokens minted
  * before a revocation refusable without keeping a list of every token ever
  * issued. loreserver ignores a claim it does not know.
+ *
+ * The last is what keeps the two lifetimes below two. A repository token is
+ * signed by the same key and names the same account as a sign-in token, so
+ * without it nothing told them apart, and the quarter-hour one was taken
+ * wherever a sign-in was asked for: it opened a session, and it exchanged into
+ * a token that lasts a month. src/identity/bearer.ts refuses it at those
+ * doors, and says which questions still take it.
  *
  * The second is read by Studio, and it is what turns trusting this Team server from a
  * paragraph of instructions into a decision somebody can make. See
@@ -79,6 +88,12 @@ export interface TokenClaims {
    */
   readonly grant?: string;
   /**
+   * What the token may be presented for, where that is narrower than
+   * everything. Absent on a sign-in token, and so on every token minted before
+   * this claim existed, which were all taken as sign-ins and still are.
+   */
+  readonly use?: TokenUse;
+  /**
    * What the bearer may do to which resources.
    *
    * loreserver's data connection insists on this claim, and the shape is not
@@ -105,6 +120,13 @@ export interface ResourceClaim {
   readonly resource_id: string;
   readonly permission: readonly string[];
 }
+
+/**
+ * The one narrower use a token can be minted for: a repository's data
+ * connection. Such a token is presented to the version-control server's data
+ * plane, which Team does not operate, so it is not also a way to sign in here.
+ */
+export type TokenUse = "repository";
 
 /** The JOSE header of one token. */
 export interface TokenHeader {
@@ -163,11 +185,17 @@ export interface MintOptions {
    * sign-in exchange, and the token `project create` presents to loreserver.
    * The one place that must say otherwise is the multiresource exchange in
    * src/projects/service.ts, and it does.
+   *
+   * "repository" is the short lifetime and the `use` claim together, and the
+   * second is why it is not for a token something will sign in with: the
+   * sign-in exchange refuses it. What this server's own reader hands the
+   * version-control library is signed in with, so it is not one of these.
    */
   readonly purpose?: TokenPurpose;
   /**
-   * A shorter life than the purpose's, in seconds: what a token Studio refreshes on its own gets.
-   * Never longer than the purpose's own.
+   * A shorter life than the purpose's, in seconds: what a token Studio refreshes on its own gets,
+   * and what the sign-in exchange passes so that the token it answers with ends when the one it
+   * was shown does. Never longer than the purpose's own.
    */
   readonly lifetimeSeconds?: number;
   /**
@@ -243,6 +271,11 @@ export interface MintOptions {
  * token's only bound, which is why it is fifteen minutes however inconvenient
  * that is, and why lengthening it is not the same kind of decision as
  * lengthening the other one.
+ *
+ * The short one is only a bound while it cannot become the long one, so a
+ * repository token says what it is (the `use` claim) and is refused wherever
+ * a sign-in is presented, and no exchange hands back a token that outlasts
+ * the one it was shown (src/projects/service.ts).
  */
 export function mintToken(
   user: UserRecord,
@@ -295,6 +328,11 @@ export function mintToken(
     // and a token for signing in is good for no resources rather than for none.
     ...(options.resources === undefined ? {} : { resources: options.resources }),
     ...(options.grant === undefined ? {} : { grant: options.grant }),
+    // Written by purpose rather than asked for, so that a token given the short
+    // lifetime because it leaves for the data plane cannot be minted without
+    // also saying that is all it is for. A sign-in token carries nothing, which
+    // is how every token already issued reads.
+    ...(options.purpose === "repository" ? { use: "repository" as const } : {}),
   };
 
   const signingInput = `${encodeSegment(header)}.${encodeSegment(claims)}`;
@@ -391,7 +429,7 @@ function readClaims(value: unknown): TokenClaims | undefined {
   }
   const claims = value as Record<string, unknown>;
   const { iss, sub, env, name, preferred_username, idp, aud, groups } = claims;
-  const { is_service_account, iat, exp, token_epoch, grant } = claims;
+  const { is_service_account, iat, exp, token_epoch, grant, use } = claims;
   if (
     typeof iss !== "string" ||
     typeof sub !== "string" ||
@@ -405,7 +443,11 @@ function readClaims(value: unknown): TokenClaims | undefined {
     typeof token_epoch !== "number" ||
     !isStringArray(aud) ||
     !isStringArray(groups) ||
-    (grant !== undefined && typeof grant !== "string")
+    (grant !== undefined && typeof grant !== "string") ||
+    // A use this build has not heard of is not read as none. The claim narrows
+    // what a token is good for, and treating an unknown narrowing as a sign-in
+    // would widen it.
+    (use !== undefined && use !== "repository")
   ) {
     return undefined;
   }
@@ -423,6 +465,7 @@ function readClaims(value: unknown): TokenClaims | undefined {
     exp,
     token_epoch,
     ...(typeof grant === "string" ? { grant } : {}),
+    ...(use === "repository" ? { use } : {}),
   };
 }
 

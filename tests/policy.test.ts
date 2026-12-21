@@ -24,6 +24,7 @@ import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
+import { mintToken } from "../src/identity/tokens.js";
 import { twoFactorRequired } from "../src/identity/totp.js";
 import { createUser, requireUser } from "../src/identity/users.js";
 import { createWebSession, WEB_SESSION_COOKIE } from "../src/identity/websessions.js";
@@ -112,7 +113,8 @@ describe("Studio settings on the server", () => {
   async function serve() {
     const context = await team();
     const keys = await KeyStore.open(identityLayout(context.root).keysDir);
-    const service: TeamService = { database: context.database, keys, config: identityConfig({}), root: context.root, dataPort: 1, healthPort: 1 };
+    const config = identityConfig({});
+    const service: TeamService = { database: context.database, keys, config, root: context.root, dataPort: 1, healthPort: 1 };
     const server = createServer(webHandler(() => ({}) as never, { console: { service } }));
     servers.push(server);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -128,7 +130,7 @@ describe("Studio settings on the server", () => {
         call.on("error", reject);
         call.end(body);
       });
-    return { ...context, ask, cookie, origin: `https://127.0.0.1:${port}` };
+    return { ...context, keys, config, ask, cookie, origin: `https://127.0.0.1:${port}` };
   }
 
   const DOCUMENT = Buffer.from(JSON.stringify({ format: "narraleaf-studio-settings", version: 1, values: { theme: "dark" } }));
@@ -156,6 +158,18 @@ describe("Studio settings on the server", () => {
 
     expect((await t.ask("DELETE", { cookie: t.cookie, origin: t.origin })).status).toBe(200);
     expect((await t.ask("GET", { cookie: t.cookie })).status).toBe(404);
+  });
+
+  it("takes Studio's sign-in token, and not one minted for a repository's data connection", async () => {
+    const t = await serve();
+    const bearer = (purpose: "sign-in" | "repository"): Record<string, string> => ({
+      authorization: `Bearer ${mintToken(t.ada, t.keys.signingKey, t.config, { purpose }).token}`,
+    });
+
+    // 404 is this road saying nothing is kept yet, to somebody it let in.
+    expect((await t.ask("GET", bearer("sign-in"))).status).toBe(404);
+    expect((await t.ask("GET", bearer("repository"))).status).toBe(401);
+    expect((await t.ask("PUT", bearer("repository"), DOCUMENT)).status).toBe(401);
   });
 
   it("refuses what is not JSON, what is too large, a write from elsewhere, and what the policy forbids", async () => {

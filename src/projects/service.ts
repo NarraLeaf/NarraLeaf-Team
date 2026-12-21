@@ -278,6 +278,12 @@ function refusedResource(
  * key can be rotated while Team is running, by `nlteam key rotate` in another
  * terminal, and the tokens signed by the new one are valid from the moment it
  * exists.
+ *
+ * A repository token is taken here, which it is nowhere else. Every call that
+ * comes through this is loreserver asking about somebody, with the header that
+ * somebody presented to loreserver, and on the data plane what they presented
+ * is the repository token they were minted for exactly that. The two exchanges
+ * below are a client asking for itself, and do not come through here.
  */
 async function identify(
   context: AuthorizationContext,
@@ -285,10 +291,11 @@ async function identify(
   targetUserToken: string | undefined,
 ): Promise<CallerIdentification> {
   const token = targetUserToken ?? bearerToken(call.authorization);
-  const identification = identifyToken(context.database, context.keys, context.config, token);
+  const forwarded = { acceptRepositoryTokens: true };
+  const identification = identifyToken(context.database, context.keys, context.config, token, forwarded);
   if (identification.kind === "refused" && identification.reason === "unknown-key") {
     await context.keys.reload();
-    return identifyToken(context.database, context.keys, context.config, token);
+    return identifyToken(context.database, context.keys, context.config, token, forwarded);
   }
   return identification;
 }
@@ -439,12 +446,23 @@ async function lookupUserPermissions(
  * given after proving who they are with their password — and what it gets back
  * is a fresh one.
  *
- * Minting rather than echoing is the whole point of the exchange. The presented
- * token is proof of identity and nothing more; the token that comes back is
- * issued now, so it carries the account's `token_epoch` as it stands now, and
- * an account that has been disabled or had its access revoked in the meantime
- * gets nothing. Echoing would turn a token with a lifetime into one that
- * renews itself for ever.
+ * Minting rather than echoing is what makes the exchange a check. The token
+ * that comes back is issued now, so it carries the account's `token_epoch` and
+ * the projects it may open as they stand now, and an account that has been
+ * disabled or had its access revoked in the meantime gets nothing.
+ *
+ * Minting afresh is not what stops a token renewing itself for ever, though,
+ * and for a long time nothing did: whatever was presented came back at the
+ * full sign-in lifetime, so a token exchanged once a month never ended, and a
+ * day-long token from the browser sign-in became a month-long one that no
+ * longer needed its refresh token, which is where a copied one is noticed.
+ * Two things hold it now. The token that comes back expires no later than the
+ * one presented, so an exchange can shorten a sign-in and can never lengthen
+ * it; a sign-in ends when what a person was actually issued ends, and is
+ * renewed by signing in or by the refresh token. And a token minted for a
+ * repository's data connection is not taken here at all (`use` in
+ * src/identity/tokens.ts): it is the one this server cannot take back, and it
+ * was otherwise a quarter of an hour that could be traded for a month.
  *
  * A refusal is a gRPC status, not a success carrying no token. A client reading
  * an empty `user_token` on an OK reply has no way to tell a refusal from a
@@ -493,11 +511,20 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
       permission: [...PROJECT_PERMISSIONS],
     }));
 
-  // The sign-in lifetime, which is the long one. This token comes back here to
-  // be exchanged and is asked about again on every repository access, so
-  // revoking an account's tokens refuses it without waiting for it to expire.
+  // The sign-in lifetime, which is the long one, and never more of it than the
+  // presented token had left. This token comes back here to be exchanged and
+  // is asked about again on every repository access, so revoking an account's
+  // tokens refuses it without waiting for it to expire. One clock reading
+  // serves both the subtraction and the mint, or a second ticking over between
+  // them would hand back a token one second longer than the one that came in.
+  const now = new Date();
+  const remaining = caller.claims.exp - Math.floor(now.getTime() / 1000);
   const minted = mintToken(caller.user, context.keys.signingKey, mintingConfig(context), {
     purpose: "sign-in",
+    now,
+    // At least one second: the token was unexpired a moment ago when it was
+    // identified, and zero would read to the mint as "no lifetime named".
+    lifetimeSeconds: Math.max(1, remaining),
     resources: reachable,
     // A token issued to one signed-in device stays that device's, so signing
     // the device out refuses what it exchanged for as well.
@@ -552,6 +579,9 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
  */
 function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCall): Buffer {
   const request = decodeExchangeUserTokenForMultiresourceTokenRequest(call.message);
+  // Identified as a sign-in, so what this mints is not accepted back here: a
+  // repository token that could buy the next one would be a quarter of an
+  // hour that never ran out.
   const caller = identifyToken(
     context.database,
     context.keys,

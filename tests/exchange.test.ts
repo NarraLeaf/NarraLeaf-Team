@@ -4,12 +4,18 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { GrpcCallError, unaryCall } from "../src/grpc/client.js";
 import {
+  decodeCheckUserPermissionResponse,
   decodeExchangeExternalTokenForUserTokenResponse,
   decodeExchangeUserTokenForMultiresourceTokenResponse,
+  decodeLookupUserPermissionsResponse,
+  encodeCheckUserPermissionRequest,
   encodeExchangeExternalTokenForUserTokenRequest,
   encodeExchangeUserTokenForMultiresourceTokenRequest,
+  encodeLookupUserPermissionsRequest,
+  METHOD_CHECK_USER_PERMISSION,
   METHOD_EXCHANGE_EXTERNAL_TOKEN,
   METHOD_EXCHANGE_MULTIRESOURCE_TOKEN,
+  METHOD_LOOKUP_USER_PERMISSIONS,
   type UserToken,
 } from "../src/grpc/messages.js";
 import type { GrpcServer } from "../src/grpc/server.js";
@@ -24,7 +30,7 @@ import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { setTokenLifetimes } from "../src/identity/settings.js";
-import { mintToken, verifyToken } from "../src/identity/tokens.js";
+import { mintToken, verifyToken, type MintOptions } from "../src/identity/tokens.js";
 import {
   createUser,
   disableUser,
@@ -33,6 +39,7 @@ import {
   revokeUserTokens,
   type UserRecord,
 } from "../src/identity/users.js";
+import { ProjectReadings } from "../src/projects/refresh.js";
 import { createProject, newProjectId, resourceIdOf } from "../src/projects/registry.js";
 import { startAuthorizationService } from "../src/projects/service.js";
 import { ensureCertificates } from "../src/tls/authority.js";
@@ -45,6 +52,7 @@ const hasher = new ScryptPasswordHasher(CHEAP);
 
 /** A running service and the pieces a test needs to talk to it. */
 interface Harness {
+  readonly root: string;
   readonly database: DatabaseSync;
   readonly server: GrpcServer;
   readonly keys: KeyStore;
@@ -53,7 +61,7 @@ interface Harness {
   readonly caPem: string | undefined;
   user(username: string): Promise<UserRecord>;
   /** A token for `user`, as its own client library would present it. */
-  tokenFor(user: UserRecord, options?: { readonly now?: Date }): string;
+  tokenFor(user: UserRecord, options?: MintOptions): string;
   exchange(externalToken: string): Promise<UserToken | undefined>;
 }
 
@@ -101,6 +109,7 @@ async function harness(options: { readonly tls?: boolean } = {}): Promise<Harnes
   });
 
   const instance: Harness = {
+    root,
     database,
     server,
     keys,
@@ -522,6 +531,163 @@ describe("ExchangeUserTokenForMultiresourceToken", () => {
         (entry) => entry.resource_id,
       ),
     ).toEqual(resources);
+  });
+});
+
+describe("a token for a repository's data connection", () => {
+  /** A project, and the fifteen-minute token a client is handed to open its data connection. */
+  async function withRepositoryToken() {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    const resource = resourceIdOf(project.id);
+    const reply = await unaryCall({
+      url: team.server.url,
+      path: METHOD_EXCHANGE_MULTIRESOURCE_TOKEN,
+      message: encodeExchangeUserTokenForMultiresourceTokenRequest({ resourceIds: [resource] }),
+      authorization: `Bearer ${team.tokenFor(ada)}`,
+      timeoutMs: 5000,
+    });
+    const repository = decodeExchangeUserTokenForMultiresourceTokenResponse(reply).token?.userToken ?? "";
+    return { team, ada, resource, repository };
+  }
+
+  it("says what it is for, where a sign-in token says nothing", async () => {
+    const { team, ada, repository } = await withRepositoryToken();
+
+    expect(claimsOf(repository)["use"]).toBe("repository");
+    // Absent rather than "sign-in", so every token already in somebody's hands
+    // reads as what it has always been.
+    expect(claimsOf(team.tokenFor(ada))).not.toHaveProperty("use");
+    const signIn = await team.exchange(team.tokenFor(ada));
+    expect(claimsOf(signIn?.userToken ?? "")).not.toHaveProperty("use");
+  });
+
+  it("is not taken as a sign-in, so it cannot be traded for a token that lasts a month", async () => {
+    const { team, repository } = await withRepositoryToken();
+
+    // What this token is presented to is the data plane, and whoever reads it
+    // there holds it for a quarter of an hour. Exchanged here it was good for
+    // thirty days, and for another thirty every time it was exchanged again.
+    await expect(team.exchange(repository)).rejects.toMatchObject({
+      status: GRPC_UNAUTHENTICATED,
+      statusMessage: "the token presented for exchange was not accepted",
+    });
+    expect(team.log.some((line) => line.includes("not for signing in"))).toBe(true);
+  });
+
+  it("does not buy another one like it", async () => {
+    const { team, resource, repository } = await withRepositoryToken();
+
+    await expect(
+      unaryCall({
+        url: team.server.url,
+        path: METHOD_EXCHANGE_MULTIRESOURCE_TOKEN,
+        message: encodeExchangeUserTokenForMultiresourceTokenRequest({ resourceIds: [resource] }),
+        authorization: `Bearer ${repository}`,
+        timeoutMs: 5000,
+      }),
+    ).rejects.toMatchObject({ status: GRPC_UNAUTHENTICATED });
+  });
+
+  it("still answers the questions the version-control server asks about whoever presented it", async () => {
+    const { team, resource, repository } = await withRepositoryToken();
+    const authorization = `Bearer ${repository}`;
+
+    // loreserver forwards whatever arrived on the data plane, which is this.
+    const checked = decodeCheckUserPermissionResponse(
+      await unaryCall({
+        url: team.server.url,
+        path: METHOD_CHECK_USER_PERMISSION,
+        message: encodeCheckUserPermissionRequest({ resourceIds: [resource] }),
+        authorization,
+        timeoutMs: 5000,
+      }),
+    );
+    expect(checked.allowed.map((entry) => entry.resourceId)).toEqual([resource]);
+
+    const listed = decodeLookupUserPermissionsResponse(
+      await unaryCall({
+        url: team.server.url,
+        path: METHOD_LOOKUP_USER_PERMISSIONS,
+        message: encodeLookupUserPermissionsRequest({ resourceFilter: "" }),
+        authorization,
+        timeoutMs: 5000,
+      }),
+    );
+    expect(listed.permissions.map((entry) => entry.resourceId)).toEqual([resource]);
+  });
+
+  it("is not what this server's own reader signs in with", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    const readings = new ProjectReadings({ root: team.root, database: team.database, config: identityConfig() });
+
+    // The version-control library signs in at this endpoint with whatever the
+    // reader hands it, exactly as a Studio installation's does. A reader that
+    // minted a repository token for that would be refused here, and every
+    // read of every project would fail as "not authorized".
+    const reach = await readings.workingCopyOptions(project.id);
+    expect(reach?.token).toBeDefined();
+    const issued = await team.exchange(reach?.token ?? "");
+    expect(issued?.userId).toBe(ada.id);
+  });
+});
+
+describe("how long an exchanged token lasts", () => {
+  const exp = (token: string | undefined): number => Number(claimsOf(token ?? "")["exp"]);
+
+  it("is never longer than the token that was presented had left", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    // A day, which is what a browser sign-in is given unless the operator says
+    // otherwise. The exchange used to answer it with thirty.
+    const presented = team.tokenFor(ada, { lifetimeSeconds: 24 * 60 * 60 });
+
+    const issued = await team.exchange(presented);
+
+    expect(exp(issued?.userToken)).toBeLessThanOrEqual(exp(presented));
+    expect(issued?.expiresAt).toBe(exp(issued?.userToken));
+    // And not cut short either: it is the presented token's own expiry.
+    expect(exp(issued?.userToken)).toBeGreaterThanOrEqual(exp(presented) - 1);
+  });
+
+  it("does not grow by being exchanged again and again", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const presented = team.tokenFor(ada, { lifetimeSeconds: 3600 });
+
+    let held = presented;
+    for (let turn = 0; turn < 3; turn += 1) {
+      held = (await team.exchange(held))?.userToken ?? "";
+    }
+
+    // Renewing itself for ever is what a lifetime is there to prevent, and an
+    // exchange that minted afresh at full length was exactly that.
+    expect(exp(held)).toBeLessThanOrEqual(exp(presented));
+  });
+
+  it("is still the whole sign-in lifetime for a token that has all of it left", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+
+    const issued = await team.exchange(team.tokenFor(ada));
+
+    const now = Math.floor(Date.now() / 1000);
+    expect((issued?.expiresAt ?? 0) - now).toBeGreaterThan(30 * 24 * 60 * 60 - 60);
+  });
+
+  it("is never past the sign-in lifetime as it is stored now, however long the presented token has", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const presented = team.tokenFor(ada);
+    setTokenLifetimes(team.database, { signInTokenLifetimeSeconds: 3600 });
+
+    const issued = await team.exchange(presented);
+
+    const now = Math.floor(Date.now() / 1000);
+    expect((issued?.expiresAt ?? 0) - now).toBeLessThanOrEqual(3600);
   });
 });
 

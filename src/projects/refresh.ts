@@ -500,9 +500,12 @@ export class ProjectReadings {
         return undefined;
       }
       return mintToken(owner, keys.signingKey, this.options.config, {
-        // The short lifetime, because this one is presented on the data
-        // connection and Team is not asked about it again.
-        purpose: "repository",
+        // A sign-in token, because signing in is what is done with it: the
+        // version-control library presents it to this server's own sign-in
+        // exchange (src/lore/environment.ts) and keeps the session it is given
+        // back. A repository token is refused there, and would leave every
+        // read of every project failing as "not authorized".
+        purpose: "sign-in",
         resources: [{ resource_id: resourceIdOf(projectId), permission: [...PROJECT_PERMISSIONS] }],
       }).token;
     } catch {
