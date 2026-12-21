@@ -3305,7 +3305,88 @@ describe("what is attached to a project without being in it", () => {
     ).toBe(1);
   });
 
-  it("is replaced and taken off by its author and by nobody else", async () => {
+  it("is not written, replaced or taken off by a viewer, who reads what is attached", async () => {
+    // A viewer could fill a project to its ceiling - twenty thousand records of
+    // sixty-four kilobytes - and nobody but the viewer could take one off.
+    const { ada, bob, project, team } = await withTwo();
+    const bobId = requireUser(team.database, "bob").id;
+    const mine = await bob.value(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const id = (mine["record"] as { id: string }).id;
+    await ada.send("subscribe", { topic: projectOverlayTopic(project) });
+
+    setProjectMember(team.database, { projectId: project, userId: bobId, role: "viewer" });
+
+    const fresh = await bob.call(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    expect(fresh.code).toBe("refused");
+    // Having written it as an editor does not keep the pen in a viewer's hand.
+    expect((await bob.call(TEAM_METHODS.overlayPut, { id, anchor: { revision: "rev-2" }, body: "{\"later\":true}" })).code).toBe("refused");
+    expect((await bob.call(TEAM_METHODS.overlayDrop, { id })).code).toBe("refused");
+
+    const listed = (await bob.value(TEAM_METHODS.overlayList, { project }))["records"] as { id: string; body: string }[];
+    expect(listed).toMatchObject([{ id, body: "{}" }]);
+    await ada.value(TEAM_METHODS.serverPing, {});
+    expect(ada.events).toEqual([]);
+  });
+
+  it("is out of reach of whoever wrote it once they are out of the project", async () => {
+    // Authorship was the only thing asked, so somebody removed from a project
+    // went on rewriting and dropping what they had left in it, and every change
+    // was announced to the people still there.
+    const { ada, bob, project, team } = await withTwo();
+    const written = await bob.value(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const id = (written["record"] as { id: string }).id;
+    await ada.send("subscribe", { topic: projectOverlayTopic(project) });
+
+    removeProjectMember(team.database, project, requireUser(team.database, "bob").id);
+
+    // What a record that is not there answers, for each: not-found, and nothing.
+    const missing = await bob.call(TEAM_METHODS.overlayPut, { id: randomUUID(), anchor: { revision: "rev-2" }, body: "{}" });
+    const replaced = await bob.call(TEAM_METHODS.overlayPut, { id, anchor: { revision: "rev-2" }, body: "{\"mine\":true}" });
+    expect(replaced.code).toBe("not-found");
+    expect(replaced.message).toBe(missing.message);
+    expect(await bob.value(TEAM_METHODS.overlayDrop, { id })).toEqual({});
+
+    const kept = (await ada.value(TEAM_METHODS.overlayList, { project }))["records"] as { id: string; body: string }[];
+    expect(kept).toMatchObject([{ id, body: "{}" }]);
+    expect(ada.events).toEqual([]);
+  });
+
+  it("is taken off by an owner of the project, whoever wrote it", async () => {
+    const { ada, bob, project } = await withTwo();
+    const written = await bob.value(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const id = (written["record"] as { id: string }).id;
+    await bob.send("subscribe", { topic: projectOverlayTopic(project) });
+
+    // Replacing stays the author's: nobody's words are rewritten under their name.
+    expect((await ada.call(TEAM_METHODS.overlayPut, { id, anchor: { revision: "rev-2" }, body: "{}" })).code).toBe("refused");
+    await ada.value(TEAM_METHODS.overlayDrop, { id });
+
+    expect((await ada.value(TEAM_METHODS.overlayList, { project }))["records"]).toEqual([]);
+    await bob.until(() => bob.events.length > 0);
+    expect(bob.events[0]?.payload).toMatchObject({ kind: "overlay-dropped", record: id });
+  });
+
+  it("is replaced by its author alone, and taken off by nobody but its author and the owners", async () => {
     const { ada, bob, project } = await withTwo();
     const written = await ada.value(TEAM_METHODS.overlayPut, {
       project,

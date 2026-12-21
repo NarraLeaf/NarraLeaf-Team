@@ -31,6 +31,15 @@
  * **`kind` and `body` are opaque.** Grouped and filtered by; never interpreted.
  * Same bargain as an anchor, so that a Studio which starts attaching a new sort
  * of thing needs no server upgrade.
+ *
+ * **Who may do what.** Anybody with a role in the project reads what is attached
+ * to it. Attaching is writing, so it is for everybody but a viewer, as a
+ * comment is. A record is replaced by whoever wrote it and nobody else, and
+ * taken off by whoever wrote it or by an owner of the project - an owner has to
+ * be able to clear what somebody left behind. All three are asked of the role
+ * the caller has **now**: having written a record is not a place in the
+ * project, and somebody taken out of it has no more reach into what they left
+ * there than into anything else of the project's.
  */
 import {
   countOverlay,
@@ -44,6 +53,7 @@ import {
   type OverlayWritten,
 } from "../../overlay/store.js";
 import { findUserById } from "../../identity/users.js";
+import { projectRole, type ProjectRole } from "../../projects/members.js";
 import {
   boundedCount,
   MethodError,
@@ -139,12 +149,16 @@ export function overlayMethods(): TeamMethod[] {
         // still there, and this is what it says.
         if (existing !== undefined) {
           const record = findOverlay(context.options.database, existing);
-          if (record === undefined) {
+          // A record in a project the caller has no role in is, to them, not
+          // there - whoever wrote it. Its id is all that names it here, and an
+          // id outlives its holder's place in the project.
+          if (record === undefined || !projectVisible(context, record.projectId)) {
             throw new MethodError("not-found", "there is no overlay record of that id");
           }
-          // Authorship, not authorization. Every account of this server reaches
-          // every project (see src/projects/registry.ts); what nobody does is
-          // rewrite somebody else's record and leave their name on it.
+          mayAttach(roleIn(context, record.projectId));
+          // Authorship, on top of the role and not instead of it: what nobody
+          // does, an owner included, is rewrite somebody else's record and
+          // leave their name on it.
           if (record.authorId !== context.user.id) {
             throw new MethodError("refused", "only the account that wrote a record may replace it");
           }
@@ -159,6 +173,7 @@ export function overlayMethods(): TeamMethod[] {
         }
 
         const projectId = requireProject(context, read);
+        mayAttach(roleIn(context, projectId));
         const document = optionalText(anchor, "document", ANCHOR_FIELD_LIMIT);
         const element = optionalText(anchor, "element", ANCHOR_FIELD_LIMIT);
         // Absent rather than refused for a session that never announced itself:
@@ -210,15 +225,22 @@ export function overlayMethods(): TeamMethod[] {
       handle: (params: unknown, context: MethodContext) => {
         const id = requiredText(paramsObject(params), "id", ID_LIMIT);
         const record = findOverlay(context.options.database, id);
-        if (record === undefined) {
+        if (record === undefined || !projectVisible(context, record.projectId)) {
           // Dropping something that is not there is a success: what the caller
           // wanted is what there is. An empty object rather than a refusal, so
           // that a retry after a socket dropped mid-answer is quiet and every
           // method's answer is read the same way.
+          //
+          // The same answer for a record in a project the caller has no role
+          // in, which to them is not there either - and it stays where it is.
           return {};
         }
-        if (record.authorId !== context.user.id) {
-          throw new MethodError("refused", "only the account that wrote a record may take it off");
+        const role = roleIn(context, record.projectId);
+        mayAttach(role);
+        // Whoever wrote it, or an owner of the project: somebody has to be able
+        // to clear a record whose author has gone, or will not.
+        if (record.authorId !== context.user.id && role !== "owner") {
+          throw new MethodError("refused", "only the account that wrote a record, or an owner of its project, may take it off");
         }
         dropOverlay(context.options.database, id);
         announce(context, record.projectId, {
@@ -230,6 +252,22 @@ export function overlayMethods(): TeamMethod[] {
       },
     },
   ];
+}
+
+/** The role the caller has in a project now, an operator's being owner of every one. */
+function roleIn(context: MethodContext, projectId: string): ProjectRole | undefined {
+  return projectRole(context.options.database, projectId, context.user);
+}
+
+/**
+ * Refuse a viewer anything that changes what is attached: a viewer reads a
+ * project, this as much as the rest of it. Asked after the project has been
+ * found to be one the caller can see, so the only role refused here is that one.
+ */
+function mayAttach(role: ProjectRole | undefined): void {
+  if (role === undefined || role === "viewer") {
+    throw new MethodError("refused", "a viewer of this project reads what is attached to it and does not change it");
+  }
 }
 
 function requireProject(context: MethodContext, params: Record<string, unknown>): string {
