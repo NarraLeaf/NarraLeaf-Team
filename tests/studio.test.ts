@@ -27,7 +27,12 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { setTokenLifetimes, type TokenLifetimes } from "../src/identity/settings.js";
-import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import {
+  derivingAKey,
+  PASSWORD_CHECKS_WAITING,
+  ScryptPasswordHasher,
+  type ScryptParameters,
+} from "../src/identity/passwords.js";
 import { SignInLimiter } from "../src/identity/signin.js";
 import { identifyToken } from "../src/identity/bearer.js";
 import { decodeToken, mintToken, type TokenClaims } from "../src/identity/tokens.js";
@@ -528,6 +533,41 @@ describe("signing in with a password", () => {
     expect(answer.status).toBe(429);
     const seconds = Number(/try again in (\d+)/.exec(String(answer.body["error"]))?.[1]);
     expect(seconds).toBeLessThan(60);
+  }, 60_000);
+
+  it("answers at once when too many password checks are already waiting, and holds that against nobody", async () => {
+    const lines: string[] = [];
+    const team = await harness(undefined, (line) => lines.push(line));
+    await account(team.database, "ada");
+    // Both turns taken and the line behind them full, as a flood leaves it.
+    const release: Array<() => void> = [];
+    const occupied = Array.from({ length: 2 + PASSWORD_CHECKS_WAITING }, () =>
+      derivingAKey(() => new Promise<void>((resolve) => release.push(resolve)), { refuseWhenFull: true }),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    try {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const answer = await signIn(team.origin, { username: "ada", password: PASSWORD });
+        // A hold, which every client of this door already knows how to wait
+        // out, and a short one: the line moves in seconds.
+        expect(answer.status).toBe(429);
+        expect(answer.body["error"]).toContain("try again in 2 seconds");
+      }
+      expect(lines.filter((line) => line.includes("too many password checks are waiting"))).toHaveLength(8);
+    } finally {
+      // Each turn given back wakes the next in line, which then needs letting go too.
+      for (let index = 0; index < occupied.length; index += 1) {
+        while (release[index] === undefined) await new Promise((resolve) => setImmediate(resolve));
+        release[index]?.();
+      }
+      await Promise.all(occupied);
+    }
+
+    // Eight in a row would have been past what the limiter lets through, had
+    // any of them been counted. None was: no password was looked at.
+    const after = await signIn(team.origin, { username: "ada", password: PASSWORD });
+    expect(after.status).toBe(200);
   }, 60_000);
 
   it("stops checking the password once enough from one place have been refused", async () => {

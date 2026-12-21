@@ -28,7 +28,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { defaultPasswordHasher } from "../identity/passwords.js";
+import { defaultPasswordHasher, PasswordChecksBusyError } from "../identity/passwords.js";
 import {
   holdRefusedSignIn,
   sharedSignInLimiter,
@@ -40,6 +40,7 @@ import {
   normaliseUsername,
   recordFailedSignIn,
   SIGN_IN_REFUSED_MESSAGE,
+  type SignInResult,
   type UserRecord,
 } from "../identity/users.js";
 import { LDAP_BIND, LDAP_URL, readPolicy } from "../identity/policy.js";
@@ -309,12 +310,20 @@ export const BAD_CODE_MESSAGE = "that code is not right";
 export const ENROLL_FIRST_MESSAGE =
   "this server asks every account for two-step sign-in; sign in to the web console once to set it up, then sign in here";
 
+/**
+ * How long a sign-in is asked to wait when the hasher's line was full.
+ *
+ * The line is a few dozen checks and two run at a time, so it has moved on in
+ * about this long. Longer would turn somebody else's flood into a lock-out.
+ */
+const BUSY_HOLD_SECONDS = 2;
+
 /** What a username and a password amounted to. */
 export type SignInOutcome =
   | { readonly kind: "accepted"; readonly user: UserRecord }
   /** The body was not a sign-in at all; nothing about any account. */
   | { readonly kind: "bad"; readonly message: string }
-  /** Refused often enough from here that this one was not tried. */
+  /** Not tried: refused often enough from here, or too many checks were already waiting. */
   | { readonly kind: "held"; readonly seconds: number }
   /** Not this account, not this password, or not an account a person signs in to. */
   | { readonly kind: "refused" }
@@ -363,12 +372,22 @@ export async function checkSignIn(
   // Not wrapped in anything: how many password checks this process runs at once
   // is the hasher's own business now, so this door and the management plane's
   // `admin.users.create` are held to one budget rather than to two.
-  const result = await authenticate(
-    options.database,
-    defaultPasswordHasher(),
-    username,
-    password,
-  );
+  let result: SignInResult;
+  try {
+    result = await authenticate(options.database, defaultPasswordHasher(), username, password);
+  } catch (error) {
+    if (!(error instanceof PasswordChecksBusyError)) {
+      throw error;
+    }
+    // The hasher's line was full, so this password was not looked at. Answered
+    // as a hold, which every client of this door already knows how to wait
+    // out, and not counted against the name or the place: nothing was got
+    // wrong, and the flood that filled the line is somebody else's.
+    options.log?.(
+      `${door}: sign-in for ${JSON.stringify(username)} not checked, too many password checks are waiting`,
+    );
+    return { kind: "held", seconds: BUSY_HOLD_SECONDS };
+  }
   if (result.kind === "refused" && result.reason === "locked") {
     // Answered exactly as a wrong password is: counted, held as long, and in
     // the same sentence. It used to be answered as a hold for however long the

@@ -969,6 +969,12 @@ function decoy(hasher: PasswordHasher): Promise<string> {
  * A successful sign-in against a hash made with superseded parameters replaces
  * it, here and nowhere else: this is the only moment the plain password exists
  * in the process, so it is the only moment the stored hash can be upgraded.
+ *
+ * Raises `PasswordChecksBusyError` (./passwords.ts) when the hasher turned the
+ * check away because too many were waiting. Nothing has been decided about
+ * the account or counted against it then, and it is not one of the results
+ * below because it is not an answer about a name and a password; the sign-in
+ * door answers it as a short hold.
  */
 export async function authenticate(
   database: DatabaseSync,
