@@ -26,6 +26,7 @@ import {
   hkdfSync,
   randomBytes,
   sign,
+  timingSafeEqual,
   type KeyObject,
 } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -207,6 +208,13 @@ export function checkSubscription(input: { endpoint: string; p256dh: string; aut
   if (fromBase64url(input.auth).length !== 16) throw new PushRefusal("auth has to be sixteen bytes");
 }
 
+/** Whether two stored secrets are the same, in a time that does not say where they differ. */
+function sameText(left: string, right: string): boolean {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /** Keep one browser's subscription for an account; the same endpoint again replaces it. */
 export async function subscribe(
   database: DatabaseSync,
@@ -217,18 +225,25 @@ export async function subscribe(
   checkSubscription(input);
   const refusal = await addressRefusal(database, input.endpoint);
   if (refusal !== undefined) throw new PushRefusal(refusal);
-  // The same endpoint again replaces the keys only for the account that has it. Naming somebody
-  // else's used to move it: their browser then held keys that opened nothing this server sent,
-  // and they stopped being told anything without being told that. Asked here, after the wait
-  // above and in the same breath as the write, so that nothing comes between the two.
-  const holder = database.prepare("SELECT account_id FROM push_subscriptions WHERE endpoint = ?").get(input.endpoint) as Row | undefined;
-  if (holder !== undefined && textColumn(holder, "account_id") !== accountId) {
-    throw new PushRefusal("this browser is subscribed for another account on this server; turn notifications off there, signed in as that account, before turning them on here");
+  // An endpoint somebody else holds moves only with the browser it belongs to. Naming another
+  // account's endpoint with keys of one's own used to move it: their browser then held keys
+  // that opened nothing this server sent, and they stopped being told anything without being
+  // told that. The keys are what only that browser and this server know, so the same keys
+  // again are that browser speaking, signed in as somebody else: a machine people share has one
+  // subscription whoever is at it, and it follows whoever turned notifications on last. Asked
+  // here, after the wait above and in the same breath as the write, so that nothing comes
+  // between the two.
+  const held = database.prepare("SELECT account_id, p256dh, auth FROM push_subscriptions WHERE endpoint = ?").get(input.endpoint) as Row | undefined;
+  if (held !== undefined && textColumn(held, "account_id") !== accountId) {
+    const sameBrowser = sameText(textColumn(held, "p256dh"), input.p256dh) && sameText(textColumn(held, "auth"), input.auth);
+    if (!sameBrowser) {
+      throw new PushRefusal("this address is subscribed for another account on this server, by another browser");
+    }
   }
   database
     .prepare(
       `INSERT INTO push_subscriptions (endpoint, account_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth`,
+       ON CONFLICT(endpoint) DO UPDATE SET account_id = excluded.account_id, p256dh = excluded.p256dh, auth = excluded.auth`,
     )
     .run(input.endpoint, accountId, input.p256dh, input.auth, now);
   const extra = subscriptionsOf(database, accountId).slice(0, -SUBSCRIPTIONS_PER_ACCOUNT);

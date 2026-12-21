@@ -441,6 +441,19 @@ describe("a browser's subscription", () => {
     await subscribe(database, user("bob").id, { endpoint, p256dh: renewed.p256dh, auth: renewed.auth });
     expect(database.prepare("SELECT p256dh FROM push_subscriptions").get()).toEqual({ p256dh: renewed.p256dh });
   });
+
+  it("goes with the browser when somebody else signs in on it and turns notifications on", async () => {
+    const { database, user } = await team();
+    setPolicy(database, WEBHOOKS_ALLOW_PRIVATE, "on");
+    const shared = browser();
+    const endpoint = "https://push.example.com/the-studio-machine";
+    await subscribe(database, user("bob").id, { endpoint, p256dh: shared.p256dh, auth: shared.auth });
+    // One browser has one subscription, whoever is signed in. Ada presenting the keys the row
+    // already holds is that browser speaking, which nobody who merely knew the address could do.
+    await subscribe(database, user("ada").id, { endpoint, p256dh: shared.p256dh, auth: shared.auth });
+    expect([subscriptionCount(database, user("bob").id), subscriptionCount(database, user("ada").id)]).toEqual([0, 1]);
+    expect(database.prepare("SELECT p256dh FROM push_subscriptions").get()).toEqual({ p256dh: shared.p256dh });
+  });
 });
 
 describe("a digest asked for now", () => {
