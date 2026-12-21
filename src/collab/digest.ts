@@ -19,6 +19,8 @@ import { findUserById, type UserRecord } from "../identity/users.js";
 import { findProjectById } from "../projects/registry.js";
 import { readPolicy, PUBLIC_URL } from "../identity/policy.js";
 import type { TeamNotificationKind } from "../team/protocol.js";
+import { logBackground } from "./background.js";
+import { stillVisible } from "./notifications.js";
 import { categoriesOn, digestSettings, hookFormatOf, kindsOf } from "./prefs.js";
 import { plainAddress, sendMail, smtpSettings } from "./smtp.js";
 import { chatMessage, webhookAddressRefusal, webhookFetch, WEBHOOK_TIMEOUT_MS } from "./webhooks.js";
@@ -64,11 +66,13 @@ export function digestLines(database: DatabaseSync, accountId: string, since: nu
   const kinds = categoriesOn(database, accountId, "email").flatMap(kindsOf);
   if (kinds.length === 0) return { lines: [], total: 0 };
   const marks = kinds.map(() => "?").join(", ");
-  const where = `account_id = ? AND read_at IS NULL AND at > ? AND kind IN (${marks})`;
-  const total = integerColumn(database.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE ${where}`).get(accountId, since, ...kinds) as Row, "n");
+  // Only what the account may still read: a digest is mailed out of this server, to be kept.
+  const visible = stillVisible(database, accountId);
+  const where = `account_id = ? AND read_at IS NULL AND at > ? AND kind IN (${marks}) AND ${visible.clause}`;
+  const total = integerColumn(database.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE ${where}`).get(accountId, since, ...kinds, visible.value) as Row, "n");
   const rows = database
     .prepare(`SELECT kind, project_id, actor_id, summary, at FROM notifications WHERE ${where} ORDER BY at LIMIT ?`)
-    .all(accountId, since, ...kinds, DIGEST_LINES) as Row[];
+    .all(accountId, since, ...kinds, visible.value, DIGEST_LINES) as Row[];
   const lines = rows.map((row) => {
     const projectId = row["project_id"];
     const actorId = row["actor_id"];
@@ -137,6 +141,9 @@ export async function postToHook(database: DatabaseSync, url: string, text: stri
   }
 }
 
+/** Said to the account when its digest could not be mailed; the reason is in the server's log. */
+const NOT_MAILED = "the digest could not be mailed; an operator of this server can see why in its log";
+
 export interface DigestOutcome {
   readonly count: number;
   /** Whether it was mailed; undefined when mailing was not tried. */
@@ -167,7 +174,10 @@ export async function sendDigest(database: DatabaseSync, user: UserRecord, now =
       mailed = true;
     } catch (error) {
       mailed = false;
-      errors.push(error instanceof Error ? error.message : String(error));
+      // What a relay says when it fails is its address, its greeting and what it thinks of the
+      // credentials: the operator's to read, in the log, and not the caller's.
+      logBackground(`the digest for ${user.username} could not be mailed`, error);
+      errors.push(NOT_MAILED);
     }
   }
   let hookStatus: number | undefined;

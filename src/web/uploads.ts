@@ -60,7 +60,7 @@ import { identifyCaller } from "../identity/bearer.js";
 import type { UserRecord } from "../identity/users.js";
 import { identifyWebSession, webSessionCookie } from "../identity/websessions.js";
 import { importPackage } from "../projects/import.js";
-import { judgeCollaboration } from "../team/collaboration.js";
+import { collaborationOpen, judgeCollaboration } from "../team/collaboration.js";
 import { mayCreateProjects } from "../team/methods/projects.js";
 import { gateCall } from "../team/session.js";
 import { archivedRefusal } from "../projects/archived.js";
@@ -661,6 +661,15 @@ async function guestComment(service: TeamService, publish: Publish | undefined, 
   }
   if (!sameOrigin(request)) {
     refuse(response, 403, "that request came from somewhere else");
+    request.resume();
+    return;
+  }
+  // A note is a comment thread. A server closed to collaboration serves no comments to its own
+  // members (`judgeCollaboration`, asked of every call on the socket), and this door was not
+  // asked: a guest went on writing threads into a server whose operators had turned them off.
+  // The same setting is read here, by the function that reads it there.
+  if (!collaborationOpen(service.database)) {
+    refuse(response, 403, "this server is closed to collaboration, so this link takes no notes");
     request.resume();
     return;
   }

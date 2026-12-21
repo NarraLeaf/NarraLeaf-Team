@@ -19,6 +19,7 @@ import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
+import { setCollaboration } from "../src/identity/settings.js";
 import { mintToken } from "../src/identity/tokens.js";
 import { beginTotp, confirmTotp, totpCode } from "../src/identity/totp.js";
 import { createUser, requireUser } from "../src/identity/users.js";
@@ -512,6 +513,26 @@ describe("a share link's routes", () => {
 
     revokeShare(t.database, t.user("ada"), share.id);
     expect((await note({ name: "Kim", body: "again" })).status).toBe(404);
+  });
+
+  it("takes no note on a server that is closed to collaboration", async () => {
+    const t = await serve();
+    const { token } = createShare(t.database, t.user("ada"), { projectId: t.project.id, allowComments: true });
+    const note = () =>
+      t.call("POST", `/api/team/v1/share/${token}/comments`, {
+        body: JSON.stringify({ name: "Kim", body: "hello" }),
+        headers: { origin: `http://127.0.0.1:${t.port}`, "content-type": "application/json" },
+      });
+    // A note is a comment thread, and a closed server serves no comments to its own members.
+    setCollaboration(t.database, "closed");
+    const refused = await note();
+    expect(refused.status).toBe(403);
+    expect((JSON.parse(refused.body) as { error: string }).error).toMatch(/closed to collaboration/);
+    expect(t.database.prepare("SELECT COUNT(*) AS n FROM threads").get()).toEqual({ n: 0 });
+    // The link still reads: what it shows is the project's files, which a closed server keeps.
+    expect((await t.call("GET", `/api/team/v1/share/${token}`)).status).toBe(200);
+    setCollaboration(t.database, "open");
+    expect((await note()).status).toBe(200);
   });
 
   it("refuses a note on a link that takes none", async () => {

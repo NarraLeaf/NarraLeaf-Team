@@ -217,10 +217,18 @@ export async function subscribe(
   checkSubscription(input);
   const refusal = await addressRefusal(database, input.endpoint);
   if (refusal !== undefined) throw new PushRefusal(refusal);
+  // The same endpoint again replaces the keys only for the account that has it. Naming somebody
+  // else's used to move it: their browser then held keys that opened nothing this server sent,
+  // and they stopped being told anything without being told that. Asked here, after the wait
+  // above and in the same breath as the write, so that nothing comes between the two.
+  const holder = database.prepare("SELECT account_id FROM push_subscriptions WHERE endpoint = ?").get(input.endpoint) as Row | undefined;
+  if (holder !== undefined && textColumn(holder, "account_id") !== accountId) {
+    throw new PushRefusal("this browser is subscribed for another account on this server; turn notifications off there, signed in as that account, before turning them on here");
+  }
   database
     .prepare(
       `INSERT INTO push_subscriptions (endpoint, account_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(endpoint) DO UPDATE SET account_id = excluded.account_id, p256dh = excluded.p256dh, auth = excluded.auth`,
+       ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth`,
     )
     .run(input.endpoint, accountId, input.p256dh, input.auth, now);
   const extra = subscriptionsOf(database, accountId).slice(0, -SUBSCRIPTIONS_PER_ACCOUNT);

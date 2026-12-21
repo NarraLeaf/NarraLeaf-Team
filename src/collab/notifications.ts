@@ -9,7 +9,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, type Row } from "../identity/database.js";
 import { findUser, findUserById, type UserRecord } from "../identity/users.js";
-import { maySeeProject } from "../projects/members.js";
+import { maySeeProject, visibleProjectIds } from "../projects/members.js";
 import type { TeamNotification, TeamNotificationKind } from "../team/protocol.js";
 import { categoryOf, switchOn } from "./prefs.js";
 import { pushNotification } from "./push.js";
@@ -122,20 +122,42 @@ function toNotification(database: DatabaseSync, row: Row): TeamNotification {
   };
 }
 
+/**
+ * What keeps a notification to the ones its account may still read: a clause for a query over
+ * `notifications`, and the one value it binds.
+ *
+ * A notification is written only to somebody who can see the project it is about, and then it
+ * stays: its summary is a line of that project — the first words of a comment, a commit's
+ * message — and an account taken out of the project went on reading those in its list and
+ * being mailed them in its digest. So the place is asked again whenever they are read. The rows
+ * are kept, and are there again if the place is given back; nothing is deleted on the way out.
+ *
+ * As a clause rather than a filter over rows already read, so that a page, the count beside it
+ * and the cursor after it all describe the same rows.
+ */
+export function stillVisible(database: DatabaseSync, accountId: string): { clause: string; value: string } {
+  const user = findUserById(database, accountId);
+  const projects = user === undefined ? [] : [...visibleProjectIds(database, user)];
+  return { clause: "(project_id IS NULL OR project_id IN (SELECT value FROM json_each(?)))", value: JSON.stringify(projects) };
+}
+
 export function listNotifications(
   database: DatabaseSync,
   accountId: string,
   query: { unreadOnly: boolean; before?: number; limit: number },
 ): { notifications: TeamNotification[]; unread: number; cursor?: number } {
+  const visible = stillVisible(database, accountId);
   const rows = database
     .prepare(
-      `SELECT * FROM notifications WHERE account_id = ?${query.unreadOnly ? " AND read_at IS NULL" : ""}
+      `SELECT * FROM notifications WHERE account_id = ? AND ${visible.clause}${query.unreadOnly ? " AND read_at IS NULL" : ""}
         ${query.before === undefined ? "" : "AND id < ?"} ORDER BY id DESC LIMIT ?`,
     )
-    .all(...(query.before === undefined ? [accountId, query.limit + 1] : [accountId, query.before, query.limit + 1])) as Row[];
+    .all(...(query.before === undefined ? [accountId, visible.value, query.limit + 1] : [accountId, visible.value, query.before, query.limit + 1])) as Row[];
   const page = rows.slice(0, query.limit).map((row) => toNotification(database, row));
   const unread = integerColumn(
-    database.prepare("SELECT COUNT(*) AS count FROM notifications WHERE account_id = ? AND read_at IS NULL").get(accountId) as Row,
+    database
+      .prepare(`SELECT COUNT(*) AS count FROM notifications WHERE account_id = ? AND ${visible.clause} AND read_at IS NULL`)
+      .get(accountId, visible.value) as Row,
     "count",
   );
   const last = page.at(-1);

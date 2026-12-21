@@ -35,7 +35,7 @@ import { setPolicy, SMTP_FROM, SMTP_HOST, SMTP_PORT, WEBHOOKS_ALLOW_PRIVATE } fr
 import { createUser, requireUser } from "../src/identity/users.js";
 import { removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
-import { notifyMethods } from "../src/team/methods/notify.js";
+import { DIGEST_NOW_BURST, notifyMethods } from "../src/team/methods/notify.js";
 import type { MethodContext } from "../src/team/methods.js";
 import { TEAM_METHODS } from "../src/team/protocol.js";
 import { useTemporaryRoots } from "./temporary.js";
@@ -393,6 +393,94 @@ describe("digest", () => {
     expect(posted).toHaveLength(1);
     const again = await sendDigest(database, bob, 40_000);
     expect(again.count).toBe(0);
+  });
+});
+
+describe("what an account is told, once it can no longer see what it was about", () => {
+  it("is not listed, not counted and not mailed, and comes back with the place", async () => {
+    const { database, user, project } = await team();
+    const bob = user("bob");
+    const ada = user("ada");
+    notify(database, [bob.id], { kind: "mention", projectId: project.id, actorId: ada.id, summary: "the ending, which nobody outside has read" }, 10_000);
+    notify(database, [bob.id], { kind: "mention", actorId: ada.id, summary: "nothing to do with a project" }, 10_001);
+    const listed = () => listNotifications(database, bob.id, { unreadOnly: false, limit: 50 });
+    expect(listed()).toMatchObject({ unread: 2 });
+    expect(listed().notifications).toHaveLength(2);
+
+    // A summary is a line of the project: the first words of a comment, a commit's message.
+    removeProjectMember(database, project.id, bob.id);
+    expect(listed().unread).toBe(1);
+    expect(listed().notifications.map((notification) => notification.summary)).toEqual(["nothing to do with a project"]);
+    expect(listNotifications(database, bob.id, { unreadOnly: true, limit: 1 }).cursor).toBeUndefined();
+    const digest = composeDigest(database, bob, 5000)!;
+    expect(digest.count).toBe(1);
+    expect(digest.text).not.toContain("the ending");
+    expect(digest.text).not.toContain("harbour");
+
+    setProjectMember(database, { projectId: project.id, userId: bob.id, role: "viewer", addedBy: ada.id });
+    expect(listed().unread).toBe(2);
+    expect(composeDigest(database, bob, 5000)?.text).toContain("the ending");
+  });
+});
+
+describe("a browser's subscription", () => {
+  it("is not taken over by another account that names the same endpoint", async () => {
+    const { database, user } = await team();
+    setPolicy(database, WEBHOOKS_ALLOW_PRIVATE, "on");
+    const bobs = browser();
+    const adas = browser();
+    const endpoint = "https://push.example.com/bobs-browser";
+    await subscribe(database, user("bob").id, { endpoint, p256dh: bobs.p256dh, auth: bobs.auth });
+    // With her keys on his endpoint his browser could read nothing sent to it, and he would
+    // have stopped being told anything without being told that.
+    await expect(subscribe(database, user("ada").id, { endpoint, p256dh: adas.p256dh, auth: adas.auth })).rejects.toThrow(/another account/);
+    expect([subscriptionCount(database, user("bob").id), subscriptionCount(database, user("ada").id)]).toEqual([1, 0]);
+    expect(database.prepare("SELECT p256dh FROM push_subscriptions").get()).toEqual({ p256dh: bobs.p256dh });
+    // The same account naming it again is the browser renewing its keys.
+    const renewed = browser();
+    await subscribe(database, user("bob").id, { endpoint, p256dh: renewed.p256dh, auth: renewed.auth });
+    expect(database.prepare("SELECT p256dh FROM push_subscriptions").get()).toEqual({ p256dh: renewed.p256dh });
+  });
+});
+
+describe("a digest asked for now", () => {
+  it("says only that it could not be mailed, writes why in the log, and is not sent over and over", async () => {
+    const { database, user, project } = await team();
+    setPolicy(database, SMTP_HOST, "relay.invalid");
+    setPolicy(database, SMTP_PORT, "25");
+    setPolicy(database, SMTP_FROM, "NarraLeaf <team@example.com>");
+    // What a relay says when it fails is a description of the operator's network.
+    setSmtpConnect(() => {
+      throw new Error("connect ECONNREFUSED 10.9.8.7:25 (mail.internal.example)");
+    });
+    const lines: string[] = [];
+    setBackgroundLog((line) => lines.push(line));
+    cleanups.push(() => setBackgroundLog(undefined));
+    const bob = user("bob");
+    const now = notifyMethods().find((method) => method.name === TEAM_METHODS.notificationsDigestNow)!;
+    const ask = async () => {
+      notify(database, [bob.id], { kind: "mention", projectId: project.id, actorId: user("ada").id, summary: "看看" });
+      const context = {
+        options: { database } as unknown as MethodContext["options"],
+        user: bob,
+        account: { username: bob.username, displayName: bob.displayName } as unknown as MethodContext["account"],
+        publish: () => {},
+        connection: { id: "c", kernel: { agree: () => {}, forget: () => {}, agreed: () => true } },
+        presence: {} as MethodContext["presence"],
+      } satisfies MethodContext;
+      return (await now.handle({ period: "daily" }, context)) as { count: number; mailed?: boolean; errors: string[] };
+    };
+
+    const first = await ask();
+    expect(first).toMatchObject({ count: 1, mailed: false });
+    expect(first.errors).toHaveLength(1);
+    expect(first.errors.join(" ")).not.toMatch(/10\.9\.8\.7|internal|ECONNREFUSED/);
+    expect(first.errors[0]).toMatch(/could not be mailed/);
+    expect(lines.some((line) => line.includes("10.9.8.7") && line.includes("bob"))).toBe(true);
+
+    // Each one is a letter through the operator's relay to an address the account chose.
+    for (let i = 1; i < DIGEST_NOW_BURST; i += 1) await ask();
+    await expect(ask()).rejects.toMatchObject({ code: "unavailable", message: expect.stringMatching(/a few minutes/) });
   });
 });
 
