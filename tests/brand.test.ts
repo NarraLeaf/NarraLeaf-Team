@@ -1,8 +1,10 @@
 /**
  * A team's look: an accent and a logo, set by an operator, shown to everybody.
  */
+import { readdir } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -69,7 +71,7 @@ async function serve(options: { empty?: boolean } = {}) {
       call.on("error", reject);
       call.end(body);
     });
-  return { database, ask, cookieFor, origin: `https://127.0.0.1:${port}`, discovery };
+  return { root, database, ask, cookieFor, origin: `https://127.0.0.1:${port}`, discovery };
 }
 
 describe("a team's brand", () => {
@@ -112,6 +114,51 @@ describe("a team's brand", () => {
     expect(storedSigninLook(team.database).image).toBeDefined();
     const after = JSON.parse((await team.ask("GET", "/api/console/v1/look")).body);
     expect(after.signinImageUrl).toBe(url);
+  });
+
+  it("keeps the logo and the sign-in picture it shows, and not the ones it showed", async () => {
+    // Each is a file named by its digest, and replacing one left the last where it was for ever.
+    const team = await serve();
+    const operator = { cookie: team.cookieFor("root"), origin: team.origin };
+    const picture = (seed: number) => Buffer.concat([PNG, Buffer.from(`picture ${seed}`)]);
+    const kept = async () => (await readdir(join(team.root, "brand")).catch(() => [] as string[])).sort();
+    const fileOf = (url: string) => url.slice(url.lastIndexOf("/") + 1);
+
+    await team.ask("PUT", "/api/console/v1/brand/logo", operator, picture(1));
+    const logo = fileOf(JSON.parse((await team.ask("PUT", "/api/console/v1/brand/logo", operator, picture(2))).body).logoUrl as string);
+    expect(await kept()).toEqual([logo]);
+
+    await team.ask("PUT", "/api/console/v1/brand/signin-image", operator, picture(3));
+    const image = fileOf(JSON.parse((await team.ask("PUT", "/api/console/v1/brand/signin-image", operator, picture(4))).body).imageUrl as string);
+    expect(await kept()).toEqual([logo, image].sort());
+
+    expect((await team.ask("DELETE", "/api/console/v1/brand/logo", operator)).status).toBe(200);
+    expect(await kept()).toEqual([image]);
+    expect((await team.ask("DELETE", "/api/console/v1/brand/signin-image", operator)).status).toBe(200);
+    expect(await kept()).toEqual([]);
+  });
+
+  it("leaves a file that is both the logo and the sign-in picture until neither is", async () => {
+    // The two are kept in one directory under one kind of name, so one picture used as both is one file.
+    const team = await serve();
+    const operator = { cookie: team.cookieFor("root"), origin: team.origin };
+    const kept = async () => (await readdir(join(team.root, "brand")).catch(() => [] as string[])).sort();
+    const both = JSON.parse((await team.ask("PUT", "/api/console/v1/brand/logo", operator, PNG)).body).logoUrl as string;
+    const image = JSON.parse((await team.ask("PUT", "/api/console/v1/brand/signin-image", operator, PNG)).body).imageUrl as string;
+    expect(await kept()).toHaveLength(1);
+
+    expect((await team.ask("DELETE", "/api/console/v1/brand/logo", operator)).status).toBe(200);
+    expect(await kept()).toHaveLength(1);
+    expect((await team.ask("GET", image)).status).toBe(200);
+    expect((await team.ask("GET", both)).status).toBe(404);
+
+    await team.ask("PUT", "/api/console/v1/brand/logo", operator, PNG);
+    expect((await team.ask("DELETE", "/api/console/v1/brand/signin-image", operator)).status).toBe(200);
+    expect(await kept()).toHaveLength(1);
+    expect((await team.ask("GET", both)).status).toBe(200);
+
+    expect((await team.ask("DELETE", "/api/console/v1/brand/logo", operator)).status).toBe(200);
+    expect(await kept()).toEqual([]);
   });
 
   it("keeps the watermark off until somebody turns it on, and tells the signed-in page", async () => {

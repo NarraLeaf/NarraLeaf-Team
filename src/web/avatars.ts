@@ -15,9 +15,16 @@
  * named by their SHA-256, so an avatar's address changes when it does and can
  * be cached for ever; served with `nosniff` and a sandbox, to signed-in callers
  * only.
+ *
+ * A file is kept for as long as something names it and no longer: when a
+ * picture is replaced or taken away, the file it was goes with it unless
+ * another account has the same one. The same is so of the logo and the sign-in
+ * picture, which share a directory and so may share a file. Before this each
+ * file stayed for ever, and an account changing its picture in a loop was an
+ * account filling the disk half a megabyte at a time.
  */
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
@@ -43,7 +50,90 @@ export const SIGNIN_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 /** The largest image accepted: a re-encoded square, not a photograph. */
 export const AVATAR_MAX_BYTES = 512 * 1024;
 
+/**
+ * How many pictures one account may put up in an hour.
+ *
+ * Twenty. Choosing a picture is trying a crop, looking at it and trying
+ * another, and twenty is one every three minutes for an hour of that. What an
+ * account can hold on the disk is bounded apart from this, by its having one
+ * picture; this bounds what holding it costs, which is a write of up to
+ * {@link AVATAR_MAX_BYTES} and a removal each time: 10 MiB an hour at most.
+ */
+export const AVATAR_CHANGES_PER_HOUR = 20;
+
+const HOUR_MS = 60 * 60 * 1000;
+
 const TYPES: Readonly<Record<string, string>> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
+
+/** The only shape of name this module writes, and so the only one it will remove. */
+const PICTURE_NAME = /^[0-9a-f]{64}\.(png|jpg|webp)$/;
+
+/**
+ * When each account last put up a picture, within the hour. Held in memory: a
+ * restart forgets it, which costs one more hour's allowance and nothing else.
+ * An entry is at most {@link AVATAR_CHANGES_PER_HOUR} numbers and there is one
+ * for each account that has ever changed its picture, so it grows with the
+ * accounts and not with what they send.
+ */
+const changes = new Map<string, number[]>();
+
+/**
+ * Whether an account may put up another picture now, counting it if so. A
+ * refusal says how long until the oldest of the hour's pictures is an hour old,
+ * and is not itself counted: asking again does not put the hour off.
+ */
+export function allowAvatarChange(accountId: string, now: number): { allowed: true } | { allowed: false; seconds: number } {
+  const recent = (changes.get(accountId) ?? []).filter((at) => at > now - HOUR_MS);
+  changes.set(accountId, recent);
+  const oldest = recent[0];
+  if (oldest !== undefined && recent.length >= AVATAR_CHANGES_PER_HOUR) {
+    return { allowed: false, seconds: Math.max(1, Math.ceil((oldest + HOUR_MS - now) / 1000)) };
+  }
+  recent.push(now);
+  return { allowed: true };
+}
+
+/**
+ * One change to the pictures under a storage root at a time.
+ *
+ * A file is named by what is in it, so two accounts with one picture have one
+ * file, and it is removed when the last of them stops naming it. Were writing a
+ * file, naming it and removing its predecessor free to interleave, one account
+ * could remove a file that another had just written again and was about to
+ * name. So the three are one step, and the steps wait their turn.
+ */
+const turns = new Map<string, Promise<void>>();
+
+function inTurn<T>(service: TeamService, work: () => Promise<T>): Promise<T> {
+  const done = (turns.get(service.root) ?? Promise.resolve()).then(work);
+  // The next waits for this one to end, however it ends: its failure is its own caller's.
+  const ended = done.then(
+    () => undefined,
+    () => undefined,
+  );
+  turns.set(service.root, ended);
+  void ended.then(() => {
+    if (turns.get(service.root) === ended) {
+      turns.delete(service.root);
+    }
+  });
+  return done;
+}
+
+/**
+ * Remove a picture's file if nothing names it any more.
+ *
+ * The name comes out of the database and is joined to a path here, so it is
+ * held to the shape this module writes before it is. A file that cannot be
+ * removed is left: the change that orphaned it is already made, and what is
+ * left costs its size and answers nobody, since only a named file is served.
+ */
+async function forget(directory: string, name: string | undefined, named: (name: string) => boolean): Promise<void> {
+  if (name === undefined || !PICTURE_NAME.test(name) || named(name)) {
+    return;
+  }
+  await rm(join(directory, name), { force: true }).catch(() => undefined);
+}
 
 /** What the bytes are, by their first few, or undefined for anything else. */
 export function imageKind(bytes: Buffer): "png" | "jpg" | "webp" | undefined {
@@ -57,6 +147,18 @@ export function imageKind(bytes: Buffer): "png" | "jpg" | "webp" | undefined {
 
 function avatarsDir(service: TeamService): string {
   return join(service.root, "avatars");
+}
+
+/** Name an account's picture, or clear it with `null`, and remove the file it had if no account has it now. */
+async function setAvatar(service: TeamService, userId: string, name: string | null): Promise<void> {
+  // Read here and not taken from whoever was identified: this is inside a turn, and that was before it.
+  const before = service.database.prepare("SELECT avatar FROM users WHERE id = ?").get(userId) as { avatar: string | null } | undefined;
+  service.database.prepare("UPDATE users SET avatar = ? WHERE id = ?").run(name, userId);
+  await forget(
+    avatarsDir(service),
+    before?.avatar ?? undefined,
+    (file) => service.database.prepare("SELECT 1 FROM users WHERE avatar = ? LIMIT 1").get(file) !== undefined,
+  );
 }
 
 function caller(service: TeamService, request: IncomingMessage): UserRecord | undefined {
@@ -138,7 +240,7 @@ async function change(service: TeamService, request: IncomingMessage, response: 
     return;
   }
   if (request.method === "DELETE") {
-    service.database.prepare("UPDATE users SET avatar = NULL WHERE id = ?").run(user.id);
+    await inTurn(service, () => setAvatar(service, user.id, null));
     sendJson(response, 200, {});
     return;
   }
@@ -159,10 +261,20 @@ async function change(service: TeamService, request: IncomingMessage, response: 
     refuse(response, 415, "an avatar has to be a PNG, JPEG or WebP image");
     return;
   }
+  // Counted here, after everything that refuses a picture for what it is: only one that would be
+  // kept is one of the hour's.
+  const allowed = allowAvatarChange(user.id, Date.now());
+  if (!allowed.allowed) {
+    response.setHeader("retry-after", String(allowed.seconds));
+    refuse(response, 429, "you have changed your picture as often as this server takes in an hour; try again later");
+    return;
+  }
   const name = `${createHash("sha256").update(bytes).digest("hex")}.${kind}`;
-  await mkdir(avatarsDir(service), { recursive: true });
-  await writeFile(join(avatarsDir(service), name), bytes);
-  service.database.prepare("UPDATE users SET avatar = ? WHERE id = ?").run(name, user.id);
+  await inTurn(service, async () => {
+    await mkdir(avatarsDir(service), { recursive: true });
+    await writeFile(join(avatarsDir(service), name), bytes);
+    await setAvatar(service, user.id, name);
+  });
   sendJson(response, 200, { avatarUrl: `${SERVE_PREFIX}${encodeURIComponent(user.username)}/${name}` });
 }
 
@@ -185,7 +297,7 @@ async function serve(service: TeamService, request: IncomingMessage, response: S
   const owner = username === undefined ? undefined : findUser(service.database, username);
   // Only the account's current picture, and only by its own name: nothing here
   // is a path anybody chose.
-  if (owner?.avatar === undefined || file !== owner.avatar || !/^[0-9a-f]{64}\.(png|jpg|webp)$/.test(file)) {
+  if (owner?.avatar === undefined || file !== owner.avatar || !PICTURE_NAME.test(file)) {
     refuse(response, 404, "there is no such picture");
     return;
   }
@@ -212,6 +324,19 @@ function brandDir(service: TeamService): string {
 }
 
 /**
+ * Remove a file under brand/ if neither the logo nor the sign-in picture is it.
+ * Both are asked, because the two are kept in the one directory under the one
+ * kind of name: a picture used as both is one file.
+ */
+async function forgetBrandFile(service: TeamService, name: string | undefined): Promise<void> {
+  await forget(
+    brandDir(service),
+    name,
+    (file) => storedBrand(service.database).logo === file || storedSigninLook(service.database).image === file,
+  );
+}
+
+/**
  * The team's logo: uploaded by an operator from the console, served to anybody
  * — the sign-in page shows it before anybody has signed in. The same checks as
  * an avatar: an image by its magic number, small, content-addressed.
@@ -231,7 +356,11 @@ async function changeLogo(service: TeamService, request: IncomingMessage, respon
     return;
   }
   if (request.method === "DELETE") {
-    setBrandLogo(service.database, null);
+    await inTurn(service, async () => {
+      const before = storedBrand(service.database).logo;
+      setBrandLogo(service.database, null);
+      await forgetBrandFile(service, before);
+    });
     sendJson(response, 200, {});
     return;
   }
@@ -249,9 +378,13 @@ async function changeLogo(service: TeamService, request: IncomingMessage, respon
     return;
   }
   const name = `${createHash("sha256").update(bytes).digest("hex")}.${kind}`;
-  await mkdir(brandDir(service), { recursive: true });
-  await writeFile(join(brandDir(service), name), bytes);
-  setBrandLogo(service.database, name);
+  await inTurn(service, async () => {
+    await mkdir(brandDir(service), { recursive: true });
+    await writeFile(join(brandDir(service), name), bytes);
+    const before = storedBrand(service.database).logo;
+    setBrandLogo(service.database, name);
+    await forgetBrandFile(service, before);
+  });
   sendJson(response, 200, { logoUrl: `${LOGO_SERVE_PREFIX}${name}` });
 }
 
@@ -301,7 +434,11 @@ async function changeSigninImage(service: TeamService, request: IncomingMessage,
     return;
   }
   if (request.method === "DELETE") {
-    setSigninImage(service.database, null);
+    await inTurn(service, async () => {
+      const before = storedSigninLook(service.database).image;
+      setSigninImage(service.database, null);
+      await forgetBrandFile(service, before);
+    });
     sendJson(response, 200, {});
     return;
   }
@@ -319,9 +456,13 @@ async function changeSigninImage(service: TeamService, request: IncomingMessage,
     return;
   }
   const name = `${createHash("sha256").update(bytes).digest("hex")}.${kind}`;
-  await mkdir(brandDir(service), { recursive: true });
-  await writeFile(join(brandDir(service), name), bytes);
-  setSigninImage(service.database, name);
+  await inTurn(service, async () => {
+    await mkdir(brandDir(service), { recursive: true });
+    await writeFile(join(brandDir(service), name), bytes);
+    const before = storedSigninLook(service.database).image;
+    setSigninImage(service.database, name);
+    await forgetBrandFile(service, before);
+  });
   sendJson(response, 200, { imageUrl: `${SIGNIN_IMAGE_SERVE_PREFIX}${name}` });
 }
 
