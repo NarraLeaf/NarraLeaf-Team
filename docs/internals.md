@@ -105,8 +105,8 @@ epic_urc.UrcAuthApi/CheckUserPermission     may this caller reach these?
 epic_urc.UrcAuthApi/LookupUserPermissions   what may this caller reach?
 epic_urc.UrcAuthApi/ExchangeExternalTokenForUserToken       sign in
 epic_urc.UrcAuthApi/ExchangeUserTokenForMultiresourceToken  a token for the data connection
-ucs.auth.RebacApi/CreateResource            a repository now exists
-ucs.auth.RebacApi/DeleteResource            a repository is gone
+ucs.auth.RebacApi/CreateResource            may this caller make this repository?
+ucs.auth.RebacApi/DeleteResource            may this caller delete it?
 ```
 
 They are served on one listener, 54080, over TLS. A client reaches it and so
