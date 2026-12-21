@@ -1,9 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.4]
 
 A security review of everything since 0.1.0. What an operator or a member will
 notice is under Changes; `docs/security.md` has the rules and the reasons.
+
+**Back up before upgrading, with the server stopped.** The database moves to a
+new schema on the first start, and 1.1.3 does not open it afterwards: a backup
+is the only way back.
 
 ### _Changes_
 
