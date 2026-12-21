@@ -5911,6 +5911,57 @@ describe("a team project's documents, with this server as their authority", () =
     expect(await ada.value(TEAM_METHODS.docIntent, put("honest", { transferId: "t1", digest, size: 3 }))).toMatchObject({ kind: "effect" });
   });
 
+  it("refuses an asset made or replaced with no well-formed word about its bytes", async () => {
+    // The kernel reads `bytes.from` of every asset such an edit names, each
+    // time the project is opened, and throws where there is none: one edit
+    // like this in the log was a project nobody could open again.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    const asset = "ab12cd34-0000-4000-8000-000000000001";
+    const digest = "b".repeat(64);
+    const part = { path: null, transferId: "t1", size: 3, digest };
+    const send = (clientId: string, op: Record<string, unknown>) => ada.call(TEAM_METHODS.docIntent, {
+      project,
+      clientId,
+      document: { doc: "assets", assetType: "image" },
+      op: { assetType: "image", ...op },
+      basedOn: 0,
+    });
+    const create = (bytes?: unknown, record: unknown = { id: asset, name: "bg" }) => ({
+      op: "create-assets",
+      creates: [{ record, ...(bytes === undefined ? {} : { bytes }) }],
+    });
+
+    const malformed: Array<Record<string, unknown>> = [
+      create(),
+      create(null),
+      create("transfer"),
+      create({}),
+      create({ from: "transfer" }),
+      create({ from: "transfer", parts: "t1" }),
+      create({ from: "transfer", parts: [null] }),
+      create({ from: "transfer", parts: [{ ...part, transferId: 7 }] }),
+      create({ from: "transfer", parts: [{ ...part, size: -1 }] }),
+      create({ from: "transfer", parts: [{ ...part, size: "3" }] }),
+      create({ from: "transfer", parts: [{ ...part, digest: undefined }] }),
+      create({ from: "transfer", parts: [{ ...part, path: 5 }] }),
+      create({ from: "transfer", parts: [part] }, null),
+      { op: "create-assets", creates: "all of them" },
+      { op: "create-assets", creates: [null] },
+      { op: "replace-asset-content", assetId: asset, record: { id: asset } },
+      { op: "replace-asset-content", assetId: asset, record: { id: asset }, bytes: { from: "transfer", parts: [{ ...part, size: 1.5 }] } },
+    ];
+    for (const [index, op] of malformed.entries()) {
+      expect({ index, code: (await send(`bad-${index}`, op)).code }).toEqual({ index, code: "bad-params" });
+    }
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+
+    // What Studio sends lands: bytes on their way as a transfer, and bytes that are somewhere else.
+    expect((await send("good-1", create({ from: "transfer", parts: [part, { ...part, transferId: "t2", path: "textures/skin.png" }] }))).code).toBeUndefined();
+    expect((await send("good-2", create({ from: "elsewhere" }, { id: "cd34ef56-0000-4000-8000-000000000002", name: "remote" }))).code).toBeUndefined();
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 2 });
+  });
+
   it("hides the capability from a server holding no authorities", async () => {
     const { ada, project } = await withTwo();
     expect(ada.hello?.capabilities).not.toContain("documents");

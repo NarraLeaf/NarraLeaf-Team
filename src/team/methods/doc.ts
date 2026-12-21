@@ -275,6 +275,10 @@ export function docMethods(): TeamMethod[] {
             throw new MethodError("bad-params", fault);
           }
         }
+        const bytes = assetBytesFault(op as Record<string, unknown>);
+        if (bytes !== undefined) {
+          throw new MethodError("bad-params", bytes);
+        }
         requireArea(context, projectId, areaOfEdit(document as DocIntent["document"]));
         requireUnlocked(context, projectId, document as DocIntent["document"], op as DocIntent["op"]);
         if (written !== undefined) {
@@ -535,6 +539,77 @@ function transferFault(content: unknown): string | undefined {
   return Object.keys(blob).every((key) => TRANSFER_FIELDS.has(key))
     ? undefined
     : "a file's transfer names its id, its digest and its size, and nothing else";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Why an edit that makes assets, or replaces the content of one, may not be taken for what it
+ * says of their bytes - or undefined, for those and for every other edit.
+ *
+ * The kernel applies these two verbs reading only the records, and reads `bytes` afterwards, for
+ * the transfers the edit names, without asking that there is one: `bytes.from` of nothing. That
+ * read is made of every effect in the log whenever the project is opened, so an asset made with
+ * no `bytes` was, once logged, a project that could not be opened. The authority no longer falls
+ * over it (src/authority/manager.ts); here it is kept out of the log.
+ *
+ * What is asked is what the kernel goes on to read: that `bytes` says where it comes `from`, and
+ * that a transfer lists parts which each name a transfer, its digest, its size, and the file of
+ * the asset it is - null for the asset's own. Another `from` is taken as it is: the kernel reads
+ * no more of it, and Studio may have a source this build has not heard of.
+ */
+function assetBytesFault(op: Record<string, unknown>): string | undefined {
+  if (op["op"] === "replace-asset-content") {
+    return bytesFault(op["bytes"]);
+  }
+  if (op["op"] !== "create-assets") {
+    return undefined;
+  }
+  const creates = op["creates"];
+  if (!Array.isArray(creates)) {
+    return "create-assets lists the assets it makes";
+  }
+  for (const create of creates) {
+    if (!isRecord(create) || !isRecord(create["record"])) {
+      return "each asset is made with its record";
+    }
+    const fault = bytesFault(create["bytes"]);
+    if (fault !== undefined) {
+      return fault;
+    }
+  }
+  return undefined;
+}
+
+function bytesFault(bytes: unknown): string | undefined {
+  if (!isRecord(bytes) || typeof bytes["from"] !== "string") {
+    return "an asset's bytes say where they come from";
+  }
+  if (bytes["from"] !== "transfer") {
+    return undefined;
+  }
+  const parts = bytes["parts"];
+  if (!Array.isArray(parts)) {
+    return "bytes that come from a transfer list its parts";
+  }
+  for (const part of parts) {
+    const size = isRecord(part) ? part["size"] : undefined;
+    if (
+      !isRecord(part)
+      || typeof part["transferId"] !== "string"
+      || part["transferId"] === ""
+      || typeof part["digest"] !== "string"
+      || typeof size !== "number"
+      || !Number.isInteger(size)
+      || size < 0
+      || !(part["path"] === null || part["path"] === undefined || typeof part["path"] === "string")
+    ) {
+      return "each part of a transfer names the transfer, its digest, its size, and the file of the asset it is";
+    }
+  }
+  return undefined;
 }
 
 function areaOfEdit(document: DocIntent["document"]): ProjectArea | undefined {

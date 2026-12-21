@@ -251,7 +251,9 @@ interface OwedTransfer {
  */
 function owedBy(document: KernelDocument, op: KernelOp, dropped: (why: string) => void): OwedTransfer[] {
   const owed: OwedTransfer[] = assetBytesOf(op).flatMap((part) => {
-    const path = assetContentPath(part.assetId, part.path);
+    const path = typeof part.transferId === "string" && typeof part.assetId === "string" && (part.path === null || typeof part.path === "string")
+      ? assetContentPath(part.assetId, part.path)
+      : undefined;
     return path === undefined ? [] : [{ transferId: part.transferId, path, replace: false, kept: false }];
   });
   const file = fileBytesOf(document, op);
@@ -823,11 +825,28 @@ export class ProjectAuthorities {
     return entry;
   }
 
-  /** The transfers one edit names ({@link owedBy}), with a line in the log for each that will not be written. */
+  /**
+   * The transfers one edit names ({@link owedBy}), with a line in the log for each that will not
+   * be written.
+   *
+   * ❗ **Never throws.** The kernel reads an edit for its transfers without asking whether the edit
+   * is the shape it expects - an asset made with no `bytes` is `undefined.from` - and this is
+   * called for every effect in the log each time a project is opened, and after an edit has been
+   * written to the log and before anybody is told of it. A throw at the first was a project that
+   * could not be opened again; at the second, an edit that landed and was answered as an error.
+   * An edit that cannot be read for its transfers owes none.
+   */
   #owedBy(projectId: string, seq: number, document: KernelDocument, op: KernelOp): OwedTransfer[] {
-    return owedBy(document, op, (why) => {
-      this.#options.log?.(`authority: ${projectId} edit ${seq} owes no bytes for its file: ${why}`);
-    });
+    try {
+      return owedBy(document, op, (why) => {
+        this.#options.log?.(`authority: ${projectId} edit ${seq} owes no bytes for its file: ${why}`);
+      });
+    } catch (error) {
+      this.#options.log?.(
+        `authority: ${projectId} edit ${seq} could not be read for the bytes it owes, and owes none: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
   }
 
   #authorityFrom(projectId: string, entry: Loaded, files: ReadonlyMap<string, unknown>, seq: number): ProjectAuthority {

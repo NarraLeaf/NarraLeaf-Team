@@ -328,6 +328,54 @@ describe("where the bytes of a whole file are written", () => {
   });
 });
 
+describe("an edit that names its bytes badly", () => {
+  const ASSET = "ab12cd34-0000-4000-8000-000000000001";
+  const ASSETS = { doc: "assets", assetType: "image" };
+  /** What the kernel reads for transfers and does not check: an asset made with no word about its bytes. */
+  const NO_BYTES = { op: "create-assets", assetType: "image", creates: [{ record: { id: ASSET, name: "bg" } }] };
+
+  it("does not stop a project opening when one is already in the log", async () => {
+    // The kernel reads `create.bytes.from` of every asset an edit makes, and
+    // throws where there is no `bytes`. That read happens for every effect in
+    // the log each time a project is opened, so one such effect was a project
+    // nobody could open again.
+    const db = await database();
+    const repository = new FakeRepository();
+    appendEffect(db, PROJECT, { seq: 1, clientId: "old-1", accountId: "u1", by: "Mallory", document: ASSETS, op: NO_BYTES, at: 1 });
+    appendEffect(db, PROJECT, {
+      seq: 2, clientId: "old-2", accountId: "u1", by: "Mallory", at: 2,
+      document: ASSETS,
+      op: { op: "replace-asset-content", assetType: "image", assetId: ASSET, record: { id: ASSET, name: "bg2" } },
+    });
+
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    expect(await server.load(PROJECT)).toBe(true);
+
+    expect(lines.filter((line) => line.includes("could not be read for the bytes it owes"))).toHaveLength(2);
+    expect(await server.intent(PROJECT, insert("a"))).toMatchObject({ kind: "effect", effect: { seq: 3 } });
+    await server.snapshot(PROJECT);
+    expect(rowsOf(repository)).toEqual(["a"]);
+  });
+
+  it("is answered, published and owes nothing when one gets as far as the authorities", async () => {
+    // The read also happened after the edit was written to the log and before
+    // anybody was told: the sender got an error for an edit that had landed,
+    // and everybody following the project missed a seq.
+    const db = await database();
+    const events: DocTopicEvent[] = [];
+    const lines: string[] = [];
+    const server = authorities(db, new FakeRepository(), events, { now: 0 }, { log: (line) => lines.push(line) });
+
+    const answer = await server.intent(PROJECT, { clientId: "n1", accountId: "u1", by: "Mallory", document: ASSETS, op: NO_BYTES });
+
+    expect(answer).toMatchObject({ kind: "effect", effect: { seq: 1 } });
+    expect(events).toMatchObject([{ kind: "doc-effect", effect: { seq: 1 } }]);
+    expect(lines.some((line) => line.includes("could not be read for the bytes it owes"))).toBe(true);
+    expect(server.status()[0]?.owedFiles).toBe(0);
+  });
+});
+
 describe("the ids the authorities mint for themselves", () => {
   it("cannot be taken by an edit, so a restore is never refused its own step in the log", async () => {
     // A restore is written to the log under an id made of the project and the
