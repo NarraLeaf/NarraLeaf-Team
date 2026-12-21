@@ -416,13 +416,14 @@ export async function up(
       retainMs: () => (database === undefined ? undefined : storedRetentionDays(database) * 24 * 60 * 60_000),
       open: async (projectId) => {
         const options = await projects.workingCopyOptions(projectId);
-        return options === undefined ? undefined : openProjectFiles(options);
+        return options === undefined ? undefined : openProjectFiles(options, (line) => stdout(`${line}\n`));
       },
       openAt: (projectId, revision) =>
         projects.revisionFiles(projectId, revision, async (tree) => ({
           ...(await loadProjectFiles(
-            tree.files.map((file) => file.path),
+            tree.files,
             async (path) => tree.read(path),
+            { log: (line) => stdout(`${line}\n`) },
           )),
           revision: tree.revision,
         }), { clone: true }),

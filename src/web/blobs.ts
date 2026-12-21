@@ -29,6 +29,20 @@
  * the instance rather than about a room, it goes on being answerable after a room has ended, which
  * is what lets a transfer resume across a session boundary.
  *
+ * That much is who may **read**, and it is every role that can see the project. Writing is
+ * narrower, because the old channel could not keep anything and this one does:
+ *
+ *   - POST, PATCH and DELETE are an owner's or an editor's. A viewer has the project open like
+ *     anybody else, and that says they may look.
+ *   - PATCH is the installation's that reserved the object, and nobody else's: see `BlobHolder`
+ *     in src/team/blobs.ts.
+ *   - DELETE is that installation's or an owner's. Every machine in a room sends one when an
+ *     import is cancelled, and the one that offered the file is among them, so the object still
+ *     goes; what has changed is that the others are told no rather than obeyed.
+ *
+ * And a project the caller has no role in is not there, whatever is still announced: the role is
+ * read from the table on every request, as everything else about a caller is.
+ *
  * And, before either of those, a deployment that is a collaboration server at all. A file for a
  * live session is a collaboration service, so `server.collaboration` shuts these addresses along
  * with the rest - checked here on the setting rather than left to the capability disappearing,
@@ -36,8 +50,9 @@
  * src/team/collaboration.ts.
  */
 import { bearerToken, describeRefusal, identifyToken } from "../identity/bearer.js";
+import { projectRole, type ProjectRole } from "../projects/members.js";
 import { findProject } from "../projects/registry.js";
-import { isBlobName, type TeamBlobStore } from "../team/blobs.js";
+import { isBlobDigest, isBlobName, type BlobHolder, type TeamBlobStore } from "../team/blobs.js";
 import { judgeBlobRoute } from "../team/collaboration.js";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -93,8 +108,14 @@ export function serveTeamBlobs(
   if (allowed === undefined) {
     return true;
   }
+  if (WRITES.has(request.method ?? "") && allowed.role !== "owner" && allowed.role !== "editor") {
+    refuse(response, 403, "only an owner or an editor of this project puts a file down here or takes one away.");
+    // Drained rather than left: a PATCH is still sending, and would otherwise never read this.
+    request.resume();
+    return true;
+  }
 
-  const work = answer(options, request, response, named);
+  const work = answer(options, request, response, named, allowed);
   void work.catch((cause: unknown) => {
     options.service.log?.(
       `blob request failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -111,23 +132,34 @@ export function serveTeamBlobs(
   return true;
 }
 
+/** The verbs that change what this server holds. */
+const WRITES: ReadonlySet<string> = new Set(["POST", "PATCH", "DELETE"]);
+
+/** Who a request was admitted as. */
+interface Admitted {
+  /** The object's holder, if this request reserves one, and what is compared with it if not. */
+  readonly holder: BlobHolder;
+  readonly role: ProjectRole;
+}
+
 async function answer(
   options: BlobRoutesOptions,
   request: IncomingMessage,
   response: ServerResponse,
   named: { project: string; transfer: string },
+  admitted: Admitted,
 ): Promise<void> {
   switch (request.method) {
     case "POST":
-      return reserve(options, request, response, named);
+      return reserve(options, request, response, named, admitted);
     case "PATCH":
-      return append(options, request, response, named);
+      return append(options, request, response, named, admitted);
     case "GET":
       return read(options, request, response, named);
     case "HEAD":
       return head(options, response, named);
     case "DELETE":
-      return drop(options, response, named);
+      return drop(options, response, named, admitted);
     default:
       response.writeHead(405, {
         allow: "POST, PATCH, GET, HEAD, DELETE",
@@ -146,19 +178,36 @@ async function reserve(
   request: IncomingMessage,
   response: ServerResponse,
   named: { project: string; transfer: string },
+  admitted: Admitted,
 ): Promise<void> {
   const query = new URL(request.url ?? "/", "http://team.invalid").searchParams;
   const length = wholeNumber(query.get("length"));
   const digest = query.get("digest") ?? "";
-  if (length === undefined || digest === "" || digest.length > 128) {
-    refuse(response, 400, "a reservation names how long the file is and what it hashes to.");
+  // A SHA-256 and nothing else, because it is no longer only carried: the object is held to it at
+  // its last byte, and a digest this server cannot compute is one it could not hold anything to.
+  if (length === undefined || !isBlobDigest(digest)) {
+    refuse(response, 400, "a reservation names how long the file is and what it hashes to, as a SHA-256 in hex.");
     return;
   }
 
-  const made = await options.store.reserve({ ...named, length, digest });
+  const made = await options.store.reserve({ ...named, length, digest, by: admitted.holder });
   if (!made.ok) {
     if (made.refusal.kind === "taken") {
       refuse(response, 409, "a different file is already reserved under that name.");
+      return;
+    }
+    if (made.refusal.kind === "used") {
+      refuse(response, 409, "that name has been used for a file here already; a file is offered under a name of its own.");
+      return;
+    }
+    if (made.refusal.kind === "digest") {
+      refuse(response, 400, "a file of no bytes does not hash to that.");
+      return;
+    }
+    if (made.refusal.kind === "count") {
+      // 429 and not the 507 below, which a client reads as a number of bytes: what there are too
+      // many of here is files, and the sentence is the whole of what an author can act on.
+      refuse(response, 429, `this project has as many files in flight as it may (${made.refusal.limit.toLocaleString("en-US")}).`);
       return;
     }
     // 507, and not 413: what is full is this server, and the sentence has to be one an author can
@@ -184,6 +233,7 @@ async function append(
   request: IncomingMessage,
   response: ServerResponse,
   named: { project: string; transfer: string },
+  admitted: Admitted,
 ): Promise<void> {
   const offset = wholeNumber(header(request, OFFSET_HEADER));
   if (offset === undefined) {
@@ -191,7 +241,7 @@ async function append(
     return;
   }
 
-  const outcome = await options.store.append({ ...named, offset, source: request });
+  const outcome = await options.store.append({ ...named, offset, source: request, by: admitted.holder });
   if (outcome.ok) {
     sendJson(response, 200, options.store.describe(named.project, named.transfer) ?? {});
     return;
@@ -209,6 +259,16 @@ async function append(
       return;
     case "over":
       refuse(response, 400, "that is more than was reserved.");
+      return;
+    case "digest":
+      // The object has gone with this answer, so the sender's next question is answered "nothing
+      // is reserved under that name", which is what stops it.
+      refuse(response, 400, "what arrived does not hash to what was reserved, so it was not kept.");
+      return;
+    case "holder":
+      refuse(response, 403, "only the installation that reserved a file appends to it.");
+      // Drained rather than left: the body is still arriving and nothing here is going to read it.
+      request.resume();
       return;
     case "busy":
       refuse(response, 409, "something is already appending to that file.");
@@ -298,7 +358,20 @@ async function drop(
   options: BlobRoutesOptions,
   response: ServerResponse,
   named: { project: string; transfer: string },
+  admitted: Admitted,
 ): Promise<void> {
+  const holder = options.store.holderOf(named.project, named.transfer);
+  // An owner answers for the project and may clear anything out of it. Anybody else drops what
+  // their own installation put down: a cancel reaches this from every machine in a room, and the
+  // machine that offered the file is the one whose word it is.
+  if (
+    holder !== undefined &&
+    admitted.role !== "owner" &&
+    (holder.account !== admitted.holder.account || holder.instance !== admitted.holder.instance)
+  ) {
+    refuse(response, 403, "only the installation that reserved a file, or an owner of the project, takes it away.");
+    return;
+  }
   await options.store.drop(named.project, named.transfer);
   // 204 whether or not there was anything there. A cancel reaches this from every machine in the
   // room, and the second one to arrive has not failed at anything.
@@ -320,7 +393,7 @@ function permit(
   request: IncomingMessage,
   response: ServerResponse,
   project: string,
-): { instance: string } | undefined {
+): Admitted | undefined {
   const authorization = request.headers["authorization"];
   const token = bearerToken(Array.isArray(authorization) ? authorization[0] : authorization);
   const identified = identifyToken(
@@ -346,7 +419,12 @@ function permit(
     return undefined;
   }
 
-  if (findProject(options.service.database, project) === undefined) {
+  const found = findProject(options.service.database, project);
+  // Read from the table now, and not taken from the announcement below: an announcement lasts as
+  // long as its socket, and an account taken out of a project has no role in it from that moment.
+  // No role is "not there", in the words a project that does not exist is refused in.
+  const role = found === undefined ? undefined : projectRole(options.service.database, found.id, identified.user);
+  if (role === undefined) {
     refuse(response, 404, "this server has no project by that name.");
     return undefined;
   }
@@ -363,7 +441,7 @@ function permit(
     refuse(response, 403, "that installation does not have this project open on this server.");
     return undefined;
   }
-  return { instance };
+  return { holder: { account: identified.user.id, instance }, role };
 }
 
 /** The project and transfer an address names, or undefined for one that names neither. */

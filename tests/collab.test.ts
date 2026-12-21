@@ -1,8 +1,10 @@
 /**
  * Activity, to-dos, notifications and avatars: who sees what.
  */
+import { readdir } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,6 +35,7 @@ import type { MethodContext } from "../src/team/methods.js";
 import { TEAM_METHODS } from "../src/team/protocol.js";
 import { judgeTopic } from "../src/team/topics.js";
 import type { TeamService } from "../src/team/service.js";
+import { allowAvatarChange, AVATAR_CHANGES_PER_HOUR } from "../src/web/avatars.js";
 import { webHandler } from "../src/web/router.js";
 import { useTemporaryRoots } from "./temporary.js";
 
@@ -471,5 +474,110 @@ describe("avatars", () => {
     expect(big.status).toBe(413);
     expect(t.database.prepare("SELECT avatar FROM users WHERE username = 'ada'").get()).toEqual({ avatar: null });
     expect((await t.ask("PUT", "/api/console/v1/avatar", { cookie: t.cookie, origin: "https://evil.example" }, PNG)).status).toBe(403);
+  });
+
+  /** A picture that is its own: the same header, and a body no other has. */
+  const picture = (seed: number) => Buffer.concat([PNG, Buffer.from(`picture ${seed}`)]);
+  /** The files kept under avatars/, which is every picture this server is holding for anybody. */
+  const kept = async (root: string) => (await readdir(join(root, "avatars")).catch(() => [] as string[])).sort();
+  const fileOf = (url: string) => url.slice(url.lastIndexOf("/") + 1);
+
+  it("keeps the picture an account has, and not the ones it had", async () => {
+    // Each was a file of up to half a megabyte, named by its digest, and each stayed for ever: an
+    // account changing its picture in a loop was an account filling the disk.
+    const t = await serve();
+    const headers = { cookie: t.cookie, origin: t.origin };
+    const first = JSON.parse((await t.ask("PUT", "/api/console/v1/avatar", headers, picture(1))).body.toString()).avatarUrl as string;
+    expect(await kept(t.root)).toEqual([fileOf(first)]);
+
+    const second = JSON.parse((await t.ask("PUT", "/api/console/v1/avatar", headers, picture(2))).body.toString()).avatarUrl as string;
+
+    expect(await kept(t.root)).toEqual([fileOf(second)]);
+    expect((await t.ask("GET", second, { cookie: t.cookie })).status).toBe(200);
+  });
+
+  it("keeps a picture that is sent again as the picture it is", async () => {
+    const t = await serve();
+    const headers = { cookie: t.cookie, origin: t.origin };
+    await t.ask("PUT", "/api/console/v1/avatar", headers, picture(1));
+    const again = JSON.parse((await t.ask("PUT", "/api/console/v1/avatar", headers, picture(1))).body.toString()).avatarUrl as string;
+
+    expect(await kept(t.root)).toEqual([fileOf(again)]);
+    expect((await t.ask("GET", again, { cookie: t.cookie })).status).toBe(200);
+  });
+
+  it("removes the file when a picture is taken away", async () => {
+    const t = await serve();
+    const headers = { cookie: t.cookie, origin: t.origin };
+    await t.ask("PUT", "/api/console/v1/avatar", headers, picture(1));
+
+    expect((await t.ask("DELETE", "/api/console/v1/avatar", headers)).status).toBe(200);
+
+    expect(await kept(t.root)).toEqual([]);
+    expect(t.database.prepare("SELECT avatar FROM users WHERE username = 'ada'").get()).toEqual({ avatar: null });
+  });
+
+  it("leaves a file that another account still has as its picture", async () => {
+    // A file is named by what is in it, so two accounts with one picture have one file between them.
+    const t = await serve();
+    const ada = { cookie: t.cookie, origin: t.origin };
+    const bob = { cookie: `${WEB_SESSION_COOKIE}=${createWebSession(t.database, t.user("bob")).cookie}`, origin: t.origin };
+    await t.ask("PUT", "/api/console/v1/avatar", ada, picture(1));
+    const bobs = JSON.parse((await t.ask("PUT", "/api/console/v1/avatar", bob, picture(1))).body.toString()).avatarUrl as string;
+
+    const adas = JSON.parse((await t.ask("PUT", "/api/console/v1/avatar", ada, picture(2))).body.toString()).avatarUrl as string;
+    expect(await kept(t.root)).toEqual([fileOf(bobs), fileOf(adas)].sort());
+    expect((await t.ask("GET", bobs, { cookie: t.cookie })).status).toBe(200);
+
+    // And it goes with the last account that had it.
+    expect((await t.ask("DELETE", "/api/console/v1/avatar", bob)).status).toBe(200);
+    expect(await kept(t.root)).toEqual([fileOf(adas)]);
+  });
+
+  it("holds one file for an account however many pictures arrive at once", async () => {
+    const t = await serve();
+    const headers = { cookie: t.cookie, origin: t.origin };
+    const answers = await Promise.all([1, 2, 3, 4, 5, 6].map((seed) => t.ask("PUT", "/api/console/v1/avatar", headers, picture(seed))));
+    expect(answers.map((answer) => answer.status)).toEqual([200, 200, 200, 200, 200, 200]);
+
+    const { avatar } = t.database.prepare("SELECT avatar FROM users WHERE username = 'ada'").get() as { avatar: string };
+    expect(await kept(t.root)).toEqual([avatar]);
+  });
+
+  it("takes only so many pictures from one account in an hour, and says so", async () => {
+    const t = await serve();
+    const headers = { cookie: t.cookie, origin: t.origin };
+    for (let seed = 0; seed < AVATAR_CHANGES_PER_HOUR; seed += 1) {
+      expect((await t.ask("PUT", "/api/console/v1/avatar", headers, picture(seed))).status).toBe(200);
+    }
+    const last = (t.database.prepare("SELECT avatar FROM users WHERE username = 'ada'").get() as { avatar: string }).avatar;
+
+    const refused = await t.ask("PUT", "/api/console/v1/avatar", headers, picture(1000));
+    expect(refused.status).toBe(429);
+    expect(JSON.parse(refused.body.toString()).error).toContain("as often as this server takes in an hour");
+    expect(Number(refused.headers["retry-after"])).toBeGreaterThan(0);
+    // Nothing of the one that was refused is kept, and the picture is the last one that was taken.
+    expect(await kept(t.root)).toEqual([last]);
+
+    // One account's count is its own, and taking a picture away is not putting one up.
+    const bob = { cookie: `${WEB_SESSION_COOKIE}=${createWebSession(t.database, t.user("bob")).cookie}`, origin: t.origin };
+    expect((await t.ask("PUT", "/api/console/v1/avatar", bob, picture(1))).status).toBe(200);
+    expect((await t.ask("DELETE", "/api/console/v1/avatar", headers)).status).toBe(200);
+  });
+
+  it("counts an hour from each picture, so the first to be taken is the first to be forgotten", () => {
+    const hour = 60 * 60 * 1000;
+    const start = 1_000_000_000;
+    for (let taken = 0; taken < AVATAR_CHANGES_PER_HOUR; taken += 1) {
+      expect(allowAvatarChange("somebody", start + taken * 1000)).toEqual({ allowed: true });
+    }
+    const refused = allowAvatarChange("somebody", start + 30 * 60 * 1000);
+    expect(refused).toEqual({ allowed: false, seconds: 30 * 60 });
+    expect(allowAvatarChange("somebody else", start + 30 * 60 * 1000)).toEqual({ allowed: true });
+
+    // A refusal is not a picture: it does not put the hour off.
+    expect(allowAvatarChange("somebody", start + hour - 1)).toEqual({ allowed: false, seconds: 1 });
+    expect(allowAvatarChange("somebody", start + hour)).toEqual({ allowed: true });
+    expect(allowAvatarChange("somebody", start + hour + 1)).toEqual({ allowed: false, seconds: 1 });
   });
 });

@@ -14,8 +14,23 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseArgs } from "../src/args.js";
-import { createBackup, exportProject, listBackups, PID_FILE, pruneBackups, restoreBackup, writePidFile } from "../src/backup.js";
+import {
+  createBackup,
+  exportProject,
+  listBackups,
+  PID_FILE,
+  PROJECT_EXPORT,
+  PROJECT_EXPORT_LEFT_OUT,
+  pruneBackups,
+  restoreBackup,
+  writePidFile,
+} from "../src/backup.js";
+import { recordActivity } from "../src/collab/activity.js";
 import { recordBuild, storageRoom, storageView } from "../src/collab/builds.js";
+import { notify } from "../src/collab/notifications.js";
+import { createTodo } from "../src/collab/todos.js";
+import { setWatch } from "../src/collab/watches.js";
+import { createWebhook, recordWebhookDelivery } from "../src/collab/webhooks.js";
 import { addComment, createThread, deleteComment, editComment } from "../src/comments/store.js";
 import { createApiToken, identifyApiToken, listApiTokens, revokeApiToken } from "../src/identity/apitokens.js";
 import { pageDecisions, recordDecision } from "../src/identity/audit.js";
@@ -528,6 +543,132 @@ describe("backups", () => {
       expect(comments).toHaveLength(3);
       expect.soft(data.tables.comments).toEqual(comments);
     }
+  });
+
+  /** A project's export, as the tables its project.json holds. */
+  async function exported(root: string, database: DatabaseSync, projectId: string): Promise<{ tables: Record<string, Array<Record<string, unknown>>>; text: string }> {
+    const archive = join(root, `${projectId}.tar.gz`);
+    const target = join(root, `${projectId}-export`);
+    await exportProject(root, database, projectId, createWriteStream(archive), 500);
+    await extractTarGz(archive, target);
+    const text = await readFile(join(target, "project.json"), "utf-8");
+    return { tables: (JSON.parse(text) as { tables: Record<string, Array<Record<string, unknown>>> }).tables, text };
+  }
+
+  it("leaves out of a project's export what is one account's alone", async () => {
+    // The export is its owner's to download, and it took every row that named the project: so an
+    // owner was handed the to-dos other members had kept private, which this server answers to
+    // their owner and nobody else, and what it had told each of them, and what each was watching.
+    const { root, database, ada, eve, project } = await team();
+    createTodo(database, eve, { title: "Eve's private errand", projectId: project.id }, 100);
+    createTodo(database, eve, { title: "Record the harbour bell", projectId: project.id, visibility: "project" }, 100);
+    recordActivity(database, { accountId: eve.id, projectId: project.id, kind: "todo-done", ref: "x", summary: "Eve's private errand", private: true });
+    recordActivity(database, { accountId: eve.id, projectId: project.id, kind: "thread", ref: "t1", summary: "a thread everybody saw" });
+    notify(database, [eve.id], { kind: "mention", projectId: project.id, ref: "t1", actorId: ada.id, summary: "a word for Eve alone" });
+    setWatch(database, eve.id, project.id, "scene:the-one-eve-watches", true);
+    database.prepare("INSERT INTO watch_touched (project_id, scope, account_id, at) VALUES (?, ?, ?, ?)").run(project.id, "scene:the-one-eve-watches", ada.id, 100);
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(tables["todos"]?.map((row) => row["title"])).toEqual(["Record the harbour bell"]);
+    expect(tables["activity"]?.map((row) => row["summary"])).toContain("a thread everybody saw");
+    expect(tables["activity"]?.every((row) => row["private"] === 0)).toBe(true);
+    expect(Object.keys(tables)).not.toEqual(expect.arrayContaining(["notifications"]));
+    expect(tables["notifications"]).toBeUndefined();
+    expect(tables["watches"]).toBeUndefined();
+    expect(tables["watch_touched"]).toBeUndefined();
+    for (const kept of ["private errand", "a word for Eve alone", "the-one-eve-watches"]) {
+      expect(text, kept).not.toContain(kept);
+    }
+    // What the project's members share is all still there.
+    expect(tables["project_members"]?.map((row) => row["user_id"]).sort()).toEqual([ada.id, eve.id].sort());
+  });
+
+  it("gives a webhook's address as where it is and not what opens it, and keeps to the project's own", async () => {
+    // A chat service's webhook address is the credential for posting to it: the token is its path.
+    const { root, database, ada, project } = await team();
+    const hook = createWebhook(database, ada, {
+      projectId: project.id,
+      url: "https://hooks.chat.example:8443/services/T000/the-token-in-the-path?key=and-in-the-query",
+      format: "json",
+      events: ["commit"],
+    });
+    // One an operator made for every project. Its deliveries name this project and are not this project's.
+    const everybodys = createWebhook(database, ada, { url: "https://ops.example/hook/the-operators-token", format: "json", events: ["commit"] });
+    const event = { type: "commit", projectId: project.id, summary: "ada committed: tidy chapter 3" } as const;
+    const delivered = recordWebhookDelivery(database, hook, event);
+    recordWebhookDelivery(database, everybodys, event);
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(tables["webhooks"]).toEqual([expect.objectContaining({ id: hook.id, url: "https://hooks.chat.example:8443" })]);
+    expect(tables["webhook_deliveries"]).toEqual([expect.objectContaining({ id: delivered.id, webhook_id: hook.id, summary: event.summary })]);
+    expect(Object.keys(tables["webhook_deliveries"]?.[0] ?? {})).not.toContain("signature");
+    for (const kept of ["the-token-in-the-path", "and-in-the-query", "the-operators-token", "ops.example", hook.secret, everybodys.secret, everybodys.id, delivered.signature]) {
+      expect(text, kept).not.toContain(kept);
+    }
+  });
+
+  it("exports no table that has not been given a rule, whatever it says it is about", async () => {
+    const { root, database, eve, project } = await team();
+    // Tomorrow's table, with the one column that used to be all it took.
+    database.exec("CREATE TABLE diaries (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, account_id TEXT NOT NULL, body TEXT NOT NULL) STRICT");
+    database.prepare("INSERT INTO diaries (project_id, account_id, body) VALUES (?, ?, ?)").run(project.id, eve.id, "what Eve wrote to herself");
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(tables["diaries"]).toBeUndefined();
+    expect(text).not.toContain("what Eve wrote to herself");
+  });
+
+  it("has decided about every table this server keeps, so that a new one is a question and not an export", async () => {
+    // When this fails a table has been added: give it a rule in PROJECT_EXPORT, or a reason in
+    // PROJECT_EXPORT_LEFT_OUT. Until then it is left out, which is the safe way round.
+    const { database } = await team();
+    const kept = (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((table) => table.name);
+
+    expect([...Object.keys(PROJECT_EXPORT), ...Object.keys(PROJECT_EXPORT_LEFT_OUT)].sort()).toEqual(kept.sort());
+    for (const reason of Object.values(PROJECT_EXPORT_LEFT_OUT)) {
+      expect(reason.length).toBeGreaterThan(10);
+    }
+  });
+
+  it("still exports everything a project's members share", async () => {
+    // A row in each table the export has a rule for, by the plainest means, so that a rule that
+    // selects nothing (a misspelt column, a clause that is never true) is seen here.
+    const { root, database, ada, eve, project } = await team();
+    createTodo(database, eve, { title: "Record the harbour bell", projectId: project.id, visibility: "project" }, 100);
+    recordActivity(database, { accountId: eve.id, projectId: project.id, kind: "thread", ref: "t1", summary: "a thread everybody saw" });
+    const { thread } = createThread(database, { projectId: project.id, anchor: { document: "story.json", element: "opening", revision: "v1" }, kind: "comment", createdBy: ada.id, body: "Opening", now: 100 });
+    const hook = createWebhook(database, ada, { projectId: project.id, url: "https://hooks.chat.example/x", format: "json", events: ["commit"] });
+    recordWebhookDelivery(database, hook, { type: "commit", projectId: project.id, summary: "ada committed" });
+    const insert = (table: string, row: Record<string, string | number | null>) =>
+      database.prepare(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`).run(...Object.values(row));
+    insert("overlay", { id: "o1", project_id: project.id, revision: "v1", kind: "mark", body: "{}", author_id: ada.id, created_at: 1, updated_at: 1 });
+    insert("reviews", { id: "r1", project_id: project.id, reviewer_id: eve.id, to_revision: "v1", title: "Chapter 3", status: "open", created_at: 1, updated_at: 1 });
+    insert("milestones", { id: "m1", project_id: project.id, name: "Demo", revision: "v1", created_at: 1 });
+    insert("doc_effects", { project_id: project.id, seq: 1, client_id: "c1", by_label: "ada", document: "story.json", op: "{}", at: 1 });
+    insert("doc_snapshots", { project_id: project.id, seq: 1, at: 1 });
+    insert("doc_versions", { project_id: project.id, revision: "v1", seq: 1, from_seq: 0, auto: 0, participants: "[]", at: 1 });
+    insert("chat_messages", { project_id: project.id, author_id: ada.id, body: "hello", at: 1 });
+    insert("access_requests", { kind: "project", project_id: project.id, user_id: eve.id, role: "editor", at: 1 });
+    insert("approvals", { project_id: project.id, target: "scene:1", status: "approved", at: 1 });
+    insert("approval_history", { project_id: project.id, target: "scene:1", status: "approved", at: 1 });
+    insert("asset_locks", { project_id: project.id, asset_id: "a1", holder_id: ada.id, at: 1, expires_at: 2 });
+    insert("attachments", { id: "p1", project_id: project.id, type: "png", size: 1, created_at: 1 });
+    insert("builds", { id: "b1", project_id: project.id, name: "Demo", file: "demo.zip", size: 1, sha256: "00", created_at: 1 });
+    insert("glossary", { id: "g1", project_id: project.id, term: "harbour", created_at: 1, updated_at: 1 });
+    insert("voice_lines", { project_id: project.id, locale: "en", line: "l1", status: "recorded", updated_at: 1 });
+    insert("reactions", { project_id: project.id, target_kind: "chat", target_id: "1", account_id: eve.id, emoji: "+1", at: 1 });
+    insert("share_links", { id: "s1", project_id: project.id, token_hash: "a-token-hash", label: "For the press", scope: "project", revision: "v1", created_at: 1 });
+
+    const { tables, text } = await exported(root, database, project.id);
+
+    expect(Object.keys(tables).sort()).toEqual(Object.keys(PROJECT_EXPORT).sort());
+    expect(tables["comments"]).toHaveLength(1);
+    expect(tables["threads"]).toEqual([database.prepare("SELECT * FROM threads WHERE id = ?").get(thread.id)]);
+    expect(tables["share_links"]).toEqual([expect.objectContaining({ id: "s1", label: "For the press" })]);
+    expect(text).not.toContain("a-token-hash");
   });
 
   it("parses backup and restore on the command line", () => {
