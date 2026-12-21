@@ -110,6 +110,73 @@ describe("reading a project package", () => {
   });
 });
 
+describe("a package path that is one name where it was written and another where it lands", () => {
+  // The rule itself is src/projects/safePath.ts and is tested beside it. These
+  // are about a package holding to it: which spellings are left out with the
+  // folder they name, and which refuse the package.
+  const project: [string, Buffer] = ["game.nlproj", Buffer.from("p")];
+
+  it("leaves an excluded folder out however its name is cased", async () => {
+    const read = await readProjectPackage(await onDisk(pack([
+      project,
+      [".LORE/config.toml", Buffer.from("x")],
+      [".NlStudio/services/panels.json", Buffer.from("x")],
+      ["DIST/game.exe", Buffer.from("x")],
+      ["scripts/Node_Modules/x/index.js", Buffer.from("x")],
+      ["Editor/Cache/x.bin", Buffer.from("x")],
+      ["art/THUMBS.DB", Buffer.from("x")],
+    ])));
+
+    expect(read.files.map((file) => file.path)).toEqual(["game.nlproj"]);
+    expect(read.leftOut).toBe(6);
+  });
+
+  it("refuses the spellings Windows resolves to an excluded folder", async () => {
+    // Each of these passed a rule that compared names as text and was then
+    // written inside `.lore` or `.nlstudio`: the first two were measured on an
+    // NTFS volume, and the last two are dropped by any program that hands
+    // Windows the path as it stands.
+    for (const path of [
+      "LORE~1/config.toml",
+      ".lore::$INDEX_ALLOCATION/config.toml",
+      "NLSTUD~1/services/panels.json",
+      ".lore./config.toml",
+      ".lore /config.toml",
+    ]) {
+      await expect(readProjectPackage(await onDisk(pack([project, [path, Buffer.from("x")]]))), path)
+        .rejects.toThrow("names a file this server does not take");
+    }
+  });
+
+  it("refuses a second stream, a device and a control character, and says which name", async () => {
+    await expect(readProjectPackage(await onDisk(pack([project, ["editor/notes.txt:hidden", Buffer.from("x")]]))))
+      .rejects.toThrow("the name notes.txt:hidden has a colon in it");
+    await expect(readProjectPackage(await onDisk(pack([project, ["assets/nul.txt", Buffer.from("x")]]))))
+      .rejects.toThrow("the name nul.txt is the name of a device on Windows");
+    await expect(readProjectPackage(await onDisk(pack([project, ["a\nb.txt", Buffer.from("x")]]))))
+      .rejects.toThrow("the name a\\u000ab.txt has a control character in it");
+  });
+
+  it("refuses two entries that are one file on a host that folds names", async () => {
+    // The same letter written as one code point and as a letter and a
+    // combining accent: one file on a Mac, and the second write would win.
+    await expect(readProjectPackage(await onDisk(pack([project, ["art/caf\u00e9.png", Buffer.from("x")], ["art/cafe\u0301.png", Buffer.from("y")]]))))
+      .rejects.toThrow("twice");
+  });
+
+  it("compares a left-out name folded, whoever asks", () => {
+    // `isLeftOut` is exported, and a caller need not have refused these first.
+    expect(isLeftOut(".lore./x")).toBe(true);
+    expect(isLeftOut(".GIT /config")).toBe(true);
+    expect(isLeftOut("scripts/.NarraLeaf./x")).toBe(true);
+    expect(isLeftOut("art/.DS_Store")).toBe(true);
+    expect(isLeftOut("Old.NLSPKG")).toBe(true);
+    // And still not a name that merely starts the same way.
+    expect(isLeftOut(".loreignore")).toBe(false);
+    expect(isLeftOut("distribution/x")).toBe(false);
+  });
+});
+
 describe("a package whose index is built to cost more than it weighs", () => {
   // Any account that may make a project may upload a package, and by default
   // that is every account. The index is the one part of a package this server

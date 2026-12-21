@@ -26,7 +26,9 @@ import { mkdir, open, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { pipeline } from "node:stream/promises";
 
+import { forLog } from "../identity/audit.js";
 import { decodeMsgpack, MsgpackBudgetError, MsgpackError } from "./msgpack.js";
+import { checkProjectPath, foldName } from "./safePath.js";
 
 export const PROJECT_PACKAGE_EXTENSION = ".nlspkg";
 const PROJECT_PACKAGE_FORMAT = "narraleaf-studio.project-package";
@@ -194,8 +196,9 @@ function describe(index: unknown, bodyLength: number): ProjectPackage {
       leftOut += 1;
       continue;
     }
-    // Two entries for one file would be two writes to one path, the second silently winning.
-    const key = path.toLowerCase();
+    // Two entries for one file would be two writes to one path, the second silently winning. Compared
+    // folded, because which spellings are one file is decided by the host this is written on.
+    const key = path.split("/").map(foldName).join("/");
     if (seen.has(key)) {
       throw new ProjectPackageError(`that package names ${path} twice`);
     }
@@ -235,17 +238,28 @@ function describe(index: unknown, bodyLength: number): ProjectPackage {
  * segment that is empty or climbs. A package is a file somebody uploaded, so a
  * path in it is checked here rather than trusted - the working copy checks
  * again before it writes.
+ *
+ * And one rule more than Studio's, which is ./safePath.ts: no name that is a
+ * different name, or no name at all, on some host a project is written on.
+ * `LORE~1/x` is inside `.lore` on Windows and is not `.lore` to anything that
+ * compares text, so it cannot be left out by {@link isLeftOut} the way `.lore/x`
+ * is; it is refused, with the name and the reason. Held on every host, because
+ * the host a package was made on is not the one it is imported on.
  */
 export function packagePath(value: string): string {
   const normalized = value.replace(/\\/g, "/");
-  if (normalized.trim() === "" || normalized.includes("\0") || normalized.startsWith("/") || /^[a-zA-Z]:\//.test(normalized)) {
+  if (normalized.includes("\0") || /^[a-zA-Z]:\//.test(normalized)) {
     throw new ProjectPackageError(`that package names a file outside the project: ${value}`);
   }
-  const segments = normalized.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw new ProjectPackageError(`that package names a file outside the project: ${value}`);
+  const checked = checkProjectPath(normalized);
+  if (!checked.ok) {
+    throw new ProjectPackageError(
+      checked.kind === "outside"
+        ? `that package names a file outside the project: ${value}`
+        : `that package names a file this server does not take, because ${checked.reason}: ${forLog(value)}`,
+    );
   }
-  return segments.join("/");
+  return checked.names.join("/");
 }
 
 /**
@@ -256,9 +270,13 @@ export function packagePath(value: string): string {
  * package is an uploaded file. `.lore` above all: a team project's repository is
  * this server's, made fresh, and a repository's own store files written into it
  * would be written into the working copy's.
+ *
+ * Every name is compared folded (see `foldName` in ./safePath.ts): `.LORE` and
+ * `.lore.` are `.lore` to a host that folds case or drops the dots a name ends
+ * in, so they are `.lore` here.
  */
 export function isLeftOut(path: string): boolean {
-  const segments = path.toLowerCase().split("/");
+  const segments = path.split("/").map(foldName);
   const fileName = segments.at(-1) ?? "";
   if (fileName === ".ds_store" || fileName === "thumbs.db" || fileName.endsWith(PROJECT_PACKAGE_EXTENSION)) return true;
   if (segments[0] === ".lore" || segments[0] === ".git" || segments[0] === ".nlstudio" || segments[0] === "dist") return true;
