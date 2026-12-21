@@ -34,6 +34,7 @@ import {
   type OAuthError,
 } from "../identity/oauth.js";
 import { mintToken } from "../identity/tokens.js";
+import { SECOND_STEP_FIRST_MESSAGE, secondStepOwed } from "../identity/totp.js";
 import { describeWebSessionRefusal, identifyWebSession, webSessionCookie } from "../identity/websessions.js";
 import type { UserRecord } from "../identity/users.js";
 import { mintingConfig, type TeamService } from "../team/service.js";
@@ -241,6 +242,25 @@ function signedIn(service: TeamService, request: IncomingMessage, response: Serv
   return identified.user;
 }
 
+/**
+ * Refuse an approval from an account that is asked for a second step and has
+ * not set one up, and say whether that happened.
+ *
+ * The console lets such an account in, because the console is where a second
+ * step is set up, and then holds every call it makes until it has. Approving a
+ * sign-in is not one of those calls: it arrives here, by the cookie, and what
+ * it hands out is a token and a refresh token for Studio. Without this the
+ * requirement was met by signing in to the console and pressing Approve.
+ */
+function owesSecondStep(service: TeamService, response: ServerResponse, user: UserRecord, what: string): boolean {
+  if (!secondStepOwed(service.database, user)) {
+    return false;
+  }
+  service.log?.(`oauth: ${user.username} may not approve ${what}: two-step sign-in is required and not set up`);
+  refuse(response, 403, SECOND_STEP_FIRST_MESSAGE);
+  return true;
+}
+
 async function consoleAuthorize(
   service: TeamService,
   request: IncomingMessage,
@@ -282,6 +302,7 @@ async function consoleAuthorize(
     sendJson(response, 200, { redirect: denyAuthorization(checked) });
     return;
   }
+  if (owesSecondStep(service, response, user, `${checked.clientName} on ${checked.deviceName}`)) return;
   service.log?.(`oauth: ${user.username} approved ${checked.clientName} on ${checked.deviceName}`);
   sendJson(response, 200, { redirect: approveAuthorization(service.database, user, checked) });
 }
@@ -315,6 +336,8 @@ async function consoleDevice(service: TeamService, request: IncomingMessage, res
     return;
   }
   const code = typeof body["code"] === "string" ? body["code"] : "";
+  // Only an approval is held. Saying no to a device hands nobody anything.
+  if (body["approve"] === true && owesSecondStep(service, response, user, "a device")) return;
   if (!decideDevice(service.database, code, user, body["approve"] === true)) {
     refuse(response, 404, "that code is not one waiting here; check it, or start again on the device");
     return;

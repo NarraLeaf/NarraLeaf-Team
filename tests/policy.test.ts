@@ -25,7 +25,7 @@ import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
 import { mintToken } from "../src/identity/tokens.js";
-import { twoFactorRequired } from "../src/identity/totp.js";
+import { beginTotp, confirmTotp, SECOND_STEP_FIRST_MESSAGE, totpCode, twoFactorRequired } from "../src/identity/totp.js";
 import { createUser, requireUser } from "../src/identity/users.js";
 import { createWebSession, WEB_SESSION_COOKIE } from "../src/identity/websessions.js";
 import { STUDIO_CONFIG_MAX_BYTES, STUDIO_CONFIG_PATH } from "../src/team/protocol.js";
@@ -171,6 +171,25 @@ describe("Studio settings on the server", () => {
     expect((await t.ask("GET", bearer("repository"))).status).toBe(401);
     expect((await t.ask("PUT", bearer("repository"), DOCUMENT)).status).toBe(401);
     expect((await t.ask("GET", bearer("reader"))).status).toBe(401);
+  });
+
+  it("is held for an account that still owes this server a second step", async () => {
+    const t = await serve();
+    const bearer = { authorization: `Bearer ${mintToken(t.ada, t.keys.signingKey, t.config).token}` };
+    setPolicy(t.database, REQUIRE_TWO_FACTOR, "true");
+
+    // By the cookie and by Studio's token alike: a token issued before the
+    // switch was thrown is still in Studio's hands.
+    for (const headers of [{ cookie: t.cookie }, bearer]) {
+      const held = await t.ask("GET", headers);
+      expect(held.status).toBe(403);
+      expect(JSON.parse(held.body.toString())).toEqual({ error: SECOND_STEP_FIRST_MESSAGE });
+    }
+    expect((await t.ask("PUT", { ...bearer, "content-type": "application/json" }, DOCUMENT)).status).toBe(403);
+
+    const secret = beginTotp(t.database, t.ada.id);
+    expect(confirmTotp(t.database, t.ada.id, totpCode(secret))).toBeDefined();
+    expect((await t.ask("GET", bearer)).status).toBe(404);
   });
 
   it("refuses what is not JSON, what is too large, a write from elsewhere, and what the policy forbids", async () => {

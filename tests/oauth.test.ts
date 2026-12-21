@@ -28,7 +28,9 @@ import {
   type AuthorizeRequest,
 } from "../src/identity/oauth.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
 import { SignInLimiter } from "../src/identity/signin.js";
+import { beginTotp, confirmTotp, SECOND_STEP_FIRST_MESSAGE, totpCode } from "../src/identity/totp.js";
 import { mintToken } from "../src/identity/tokens.js";
 import { createPasswordReset, usePasswordReset } from "../src/identity/resets.js";
 import { createUser, disableUser, enableUser, requireUser, revokeUserTokens } from "../src/identity/users.js";
@@ -449,6 +451,43 @@ describe("over HTTP", () => {
       kind: "refused",
       reason: "revoked-grant",
     });
+  });
+
+  it("does not approve a sign-in for an account that still owes this server a second step", async () => {
+    const team = await serve();
+    // Switched on after ada signed in to the console, which is how it reaches
+    // an account that is already there.
+    setPolicy(team.database, REQUIRE_TWO_FACTOR, "true");
+    const write = { ...team.json, cookie: team.session };
+    const query = authorizeQuery(pkce().challenge).toString();
+    const waiting = startDevice(team.database, { clientId: "narraleaf-studio", deviceName: "build box" });
+    if ("error" in waiting) throw new Error(waiting.description);
+    const approve = () => team.ask("POST", "/api/console/v1/oauth/authorize", write, JSON.stringify({ query, approve: true }));
+    const approveDevice = () =>
+      team.ask("POST", "/api/console/v1/oauth/device", write, JSON.stringify({ code: waiting.userCode, approve: true }));
+
+    // Every other door holds this account until it has set a second step up.
+    // Approving here handed Studio a token and a refresh token regardless.
+    const refused = await approve();
+    expect(refused.status).toBe(403);
+    expect(JSON.parse(refused.body)).toEqual({ error: SECOND_STEP_FIRST_MESSAGE });
+    const refusedDevice = await approveDevice();
+    expect(refusedDevice.status).toBe(403);
+    expect(JSON.parse(refusedDevice.body)).toEqual({ error: SECOND_STEP_FIRST_MESSAGE });
+    expect(pollDevice(team.database, { deviceCode: waiting.deviceCode, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "authorization_pending",
+    });
+    expect(listGrants(team.database, team.ada().id)).toEqual([]);
+
+    // Saying no is not something to be held for.
+    const denied = await team.ask("POST", "/api/console/v1/oauth/authorize", write, JSON.stringify({ query, approve: false }));
+    expect(denied.status).toBe(200);
+
+    // Set up, the same requests go through.
+    const secret = beginTotp(team.database, team.ada().id);
+    expect(confirmTotp(team.database, team.ada().id, totpCode(secret))).toBeDefined();
+    expect((await approve()).status).toBe(200);
+    expect((await approveDevice()).status).toBe(200);
   });
 
   it("answers a bad grant in RFC 6749's shape", async () => {

@@ -29,7 +29,10 @@ import { authUrl, identityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
+import { setAccountPolicy } from "../src/identity/accountPolicy.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
+import { beginTotp, confirmTotp, SECOND_STEP_FIRST_MESSAGE, totpCode } from "../src/identity/totp.js";
 import { setTokenLifetimes } from "../src/identity/settings.js";
 import { mintToken, verifyToken, type MintOptions } from "../src/identity/tokens.js";
 import {
@@ -691,7 +694,7 @@ describe("the token this server's own reader signs in with", () => {
   it("is not a way to be the project's owner anywhere a person signs in", async () => {
     const { team, reader } = await withReaderToken();
     const session = (await team.exchange(reader))?.userToken ?? "";
-    const keys = await KeyStore.open(identityLayout(team.root).keysDir);
+    const keys = team.keys;
 
     // The library keeps the session in a file under this server's root. It
     // names a person, the project's owner, and it has to be worth nothing to
@@ -760,6 +763,81 @@ describe("how long an exchanged token lasts", () => {
 
     const now = Math.floor(Date.now() / 1000);
     expect((issued?.expiresAt ?? 0) - now).toBeLessThanOrEqual(3600);
+  });
+});
+
+describe("an account that still owes this server a second step", () => {
+  /** Two-step sign-in asked of everybody, an account that has none, and a project of its own. */
+  async function owing() {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    // Minted first: a token from before the switch was thrown is what Studio
+    // is still holding when it is.
+    const held = team.tokenFor(ada);
+    setPolicy(team.database, REQUIRE_TWO_FACTOR, "true");
+    const multiresource = (token: string): Promise<Buffer> =>
+      unaryCall({
+        url: team.server.url,
+        path: METHOD_EXCHANGE_MULTIRESOURCE_TOKEN,
+        message: encodeExchangeUserTokenForMultiresourceTokenRequest({ resourceIds: [resourceIdOf(project.id)] }),
+        authorization: `Bearer ${token}`,
+        timeoutMs: 5000,
+      });
+    return { team, ada, project, held, multiresource };
+  }
+
+  it("is given neither a session nor a repository token until it has set one up", async () => {
+    const { team, ada, held, multiresource } = await owing();
+    const refusal = { status: GRPC_PERMISSION_DENIED, statusMessage: SECOND_STEP_FIRST_MESSAGE };
+
+    // The socket and the password door both hold this account. These two were
+    // open, and they are the whole of what version control needs.
+    await expect(team.exchange(held)).rejects.toMatchObject(refusal);
+    await expect(multiresource(held)).rejects.toMatchObject(refusal);
+    expect(team.log.filter((line) => line.includes("two-step sign-in is required"))).toHaveLength(2);
+
+    const secret = beginTotp(team.database, ada.id);
+    expect(confirmTotp(team.database, ada.id, totpCode(secret))).toBeDefined();
+    const session = await team.exchange(held);
+    expect(session?.userId).toBe(ada.id);
+    await expect(multiresource(session?.userToken ?? "")).resolves.toBeDefined();
+  });
+
+  it("is asked when the requirement is its own, and nobody else is", async () => {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const bob = await team.user("bob");
+    setAccountPolicy(team.database, ada.id, { policy: { requireTwoFactor: true } }, "root");
+
+    await expect(team.exchange(team.tokenFor(ada))).rejects.toMatchObject({ status: GRPC_PERMISSION_DENIED });
+    expect((await team.exchange(team.tokenFor(bob)))?.userId).toBe(bob.id);
+  });
+
+  it("does not hold a service account, which nobody signs in to and so has no second step to set up", async () => {
+    const team = await harness();
+    const robot = await createUser(team.database, hasher, {
+      username: "build-robot",
+      password: "a password nobody guesses",
+      displayName: "Build robot",
+      isServiceAccount: true,
+    });
+    setPolicy(team.database, REQUIRE_TWO_FACTOR, "true");
+
+    expect((await team.exchange(team.tokenFor(robot)))?.userId).toBe(robot.id);
+  });
+
+  it("does not hold this server's own reader, which is not that person signing in", async () => {
+    const { team, ada, project, multiresource } = await owing();
+    const readings = new ProjectReadings({ root: team.root, database: team.database, config: identityConfig() });
+    const reader = (await readings.workingCopyOptions(project.id))?.token ?? "";
+
+    // Read as ada because ada may open the repository. Whether ada has got
+    // round to an authenticator app does not decide whether this server can
+    // show the project's files to everybody else.
+    const session = await team.exchange(reader);
+    expect(session?.userId).toBe(ada.id);
+    await expect(multiresource(session?.userToken ?? "")).resolves.toBeDefined();
   });
 });
 

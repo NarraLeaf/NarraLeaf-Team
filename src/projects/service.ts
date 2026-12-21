@@ -80,6 +80,7 @@ import type { IdentityConfig } from "../identity/config.js";
 import type { KeyStore } from "../identity/keys.js";
 import { storedTokenLifetimes, type TokenLifetimes } from "../identity/settings.js";
 import { mintToken, type ResourceClaim } from "../identity/tokens.js";
+import { SECOND_STEP_FIRST_MESSAGE, secondStepOwed } from "../identity/totp.js";
 import {
   createProject,
   findProject,
@@ -294,6 +295,47 @@ function refusedResource(
  */
 const SIGNING_IN = { accept: ["reader"] as const };
 
+/**
+ * Refuse an exchange to a caller this server's sign-in rules hold, whoever
+ * they proved to be.
+ *
+ * The two exchanges are where a client signs in for version control, and they
+ * were the one sign-in that asked nothing but the token: the socket and the
+ * password door both hold an account that is asked for a second step and has
+ * not set one up, and these went on handing it sessions and repository tokens.
+ *
+ * Asked after the caller is identified, because the answer is about an
+ * account. That also makes the sentence safe to say: only somebody holding a
+ * token for the account hears it, and they could already ask this server who
+ * they are.
+ *
+ * This server's own reader is not asked. It exchanges in the name of a
+ * project's owner because a repository is read as somebody who may open it,
+ * not because that person is signing in from anywhere, and holding it would
+ * make whether Team can show a project's files to anybody depend on one
+ * person's authenticator app.
+ */
+function holdExchange(
+  context: AuthorizationContext,
+  caller: Extract<CallerIdentification, { kind: "identified" }>,
+  exchange: "exchange" | "multiresource",
+  resource: string,
+): void {
+  if (caller.claims.use === "reader") {
+    return;
+  }
+  if (secondStepOwed(context.database, caller.user)) {
+    const why = "two-step sign-in is required for this account and not set up";
+    decided(context, `auth: ${exchange} ${caller.user.username}: refused, ${why}`, {
+      username: caller.user.username,
+      resource,
+      allowed: false,
+      detail: why,
+    });
+    throw new GrpcStatusError(GRPC_PERMISSION_DENIED, SECOND_STEP_FIRST_MESSAGE);
+  }
+}
+
 async function identify(
   context: AuthorizationContext,
   call: GrpcCall,
@@ -503,6 +545,8 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
     );
   }
 
+  holdExchange(context, caller, "exchange", SIGN_IN);
+
   // Every project this account may reach, named in the token.
   //
   // A client opens its data connection and authorizes it with this token,
@@ -619,6 +663,8 @@ function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCal
       "the token presented for exchange was not accepted",
     );
   }
+
+  holdExchange(context, caller, "multiresource", DATA_CONNECTION);
 
   // Every resource, not merely one of them: the token being asked for covers
   // all of them at once, and handing one out for a set that includes something
