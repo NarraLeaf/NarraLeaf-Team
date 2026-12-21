@@ -1,6 +1,6 @@
 {
   "name": "@narraleaf/team",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "private": true,
   "description": "Self-hosted project server for teams using NarraLeaf Studio",
   "license": "MIT",
