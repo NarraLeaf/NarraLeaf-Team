@@ -42,7 +42,7 @@ import {
   SIGN_IN_REFUSED_MESSAGE,
   type UserRecord,
 } from "../identity/users.js";
-import { LDAP_BIND, LDAP_URL, readPolicy } from "../identity/policy.js";
+import { LDAP_BIND, LDAP_PLAINTEXT, LDAP_URL, policySwitch, readPolicy } from "../identity/policy.js";
 import { bindDnFor, ldapBind } from "../identity/ldap.js";
 import { externalAccount } from "../identity/sso.js";
 import { totpEnabled, twoFactorRequired, verifySecondFactor } from "../identity/totp.js";
@@ -435,7 +435,13 @@ async function directorySignIn(
     return undefined;
   }
   const name = normaliseUsername(username);
-  if (!(await ldapBind(url, bindDnFor(template, name), password))) {
+  const accepted = await ldapBind(url, bindDnFor(template, name), password, {
+    plaintext: policySwitch(options.database, LDAP_PLAINTEXT),
+    // Said in the log because nobody at the sign-in form can act on it: it is the
+    // operator's directory, or their setting, that has to change.
+    refused: (why) => options.log?.(`studio: directory sign-in: ${why}`),
+  });
+  if (!accepted) {
     return undefined;
   }
   const matched = await externalAccount(options.database, { provider: "ldap", subject: name, username: name });

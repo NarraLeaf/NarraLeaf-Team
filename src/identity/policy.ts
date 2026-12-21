@@ -55,6 +55,11 @@ export const OIDC_CREATE = "sso.oidc_create_accounts";
 export const OIDC_LABEL = "sso.oidc_button";
 export const LDAP_URL = "sso.ldap_url";
 export const LDAP_BIND = "sso.ldap_bind_dn";
+/**
+ * Let an `ldap://` directory be bound to without encryption. Off: the directory
+ * is asked for StartTLS first and is sent no password if it will not.
+ */
+export const LDAP_PLAINTEXT = "sso.ldap_plaintext";
 
 export const POLICIES: readonly PolicyDefinition[] = [
   { key: RETAIN_NOTIFICATIONS, label: "notifications kept (days)", group: "retention", kind: "days", fallback: "90", min: 0, max: 3650 },
@@ -87,6 +92,7 @@ export const POLICIES: readonly PolicyDefinition[] = [
   { key: OIDC_LABEL, label: "oidc button text", group: "sso", kind: "text", fallback: "" },
   { key: LDAP_URL, label: "ldap url", group: "sso", kind: "text", fallback: "" },
   { key: LDAP_BIND, label: "ldap bind dn", group: "sso", kind: "text", fallback: "" },
+  { key: LDAP_PLAINTEXT, label: "ldap without encryption", group: "sso", kind: "switch", fallback: "off" },
 ];
 
 export class InvalidPolicyError extends Error {

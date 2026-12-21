@@ -755,6 +755,7 @@ const SETTING_PHRASE: Record<string, Phrase> = {
   "oidc button text": "setOidcButton",
   "ldap url": "setLdapUrl",
   "ldap bind dn": "setLdapBind",
+  "ldap without encryption": "setLdapPlaintext",
 };
 const GROUP_PHRASE: Record<string, Phrase> = {
   server: "groupServer",
