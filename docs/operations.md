@@ -18,7 +18,7 @@ unpacked, so nothing is downloaded on first start.
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.1.2
+    image: ghcr.io/narraleaf/team:1.1.3
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
@@ -197,7 +197,8 @@ cache.
 binary reports the version Team expects, writes the configuration, starts the
 version-control server, and waits for its health check to answer. It then runs
 until it is interrupted, restarting the version-control server if it exits, and
-stopping it on the way out.
+stopping it on the way out. Stopping takes a few seconds: loreserver writes what it
+was last sent to disk a moment after answering, and is given the time to.
 
 ## Ports
 
@@ -465,7 +466,7 @@ GET /.well-known/nlteam
   "data": { "url": "lore://team.example.com:41337" },
   "capabilities": ["session", "comments", "clients", "live", "overlay", "admin"],
   "authority": { "sha256": "3D:38:9F:E6:..." },
-  "version": "1.1.2"
+  "version": "1.1.3"
 }
 ```
 
@@ -606,7 +607,7 @@ nlteam status --server team.example.com:54080
 ```
 
 ```
-nlteam 1.1.2 under /srv/team
+nlteam 1.1.3 under /srv/team
 as of 2026-08-27T09:12:33.001Z, and an answer is kept for 10 seconds
 
 loreserver 0.8.6, answering
@@ -1002,18 +1003,41 @@ nothing.
 
 ### Making a project from a Studio project package
 
-A local project becomes a team project from the console, not from Studio's
-project window. Its author exports it in Studio (File › Export Project, a
-`.nlspkg`), and on the console's Projects page "Import a project package" makes
-the project and uploads the package to it. The button is shown to accounts the
-server lets create projects.
+Export a `.nlspkg` in Studio (File › Export Project). On the console's Projects
+page, accounts allowed to create projects can choose "Import a project package".
 
 ```
-PUT /api/team/v1/projects/{project}/package    the package's bytes, for an owner of the project
+POST /api/team/v1/projects/import             create a new project from package bytes
+PUT  /api/team/v1/projects/{project}/package  seed an existing empty project as its owner
 ```
 
-The package is streamed to `<root>/imports/` and removed once it is read, then
-copied file by file into the project's working copy and committed and pushed as
+POST takes the project name in `X-Project-Name` and an optional percent-encoded
+UTF-8 description in `X-Project-Description`. The body is the package itself.
+Team validates the package before reserving a new name and generating an ID.
+A successful response includes `projectId`, `files`, `leftOut` and the first
+`revision` when available. On failure, check `cleanup` before retrying.
+
+- `not-created` means this HTTP request created no new project. Check the
+  reason for refusal. A browser may repeat a POST after losing the first
+  response. A 409 name conflict on the repeat can mean the first POST
+  succeeded. The console reports the import outcome as unknown in this case.
+  Check the project list and the same-name project's history before retrying.
+  If Team identifies a removed project's repository by `heldRepositoryId`,
+  the console offers to restore that project.
+- `cleaned` means Team removed its own empty reservation. Retry with the same name.
+- `retained` means Team kept the project. Check its history for concurrent work.
+- `unknown` or a missing response means the operation may have completed. Check
+  the project list and history before retrying, including after cancelling an upload.
+
+Automatic cleanup applies only to the new reservation before remote creation
+or after a definite refusal to create it. It checks the original reservation,
+metadata, membership and related rows in one write transaction. An acknowledged
+repository or an uncertain remote outcome ends eligibility for cleanup. PUT
+leaves the existing project in place on every failure. Neither route grants
+permission to delete projects.
+
+Team streams the package to `<root>/imports/`, stages new project files there,
+and removes temporary files after processing. The files are committed and pushed as
 the repository's first revision. It is taken only by a project whose repository
 has no revision and whose log holds no edit; anything else is refused with 409,
 so a package never writes over a project's history. A package larger than
@@ -1080,9 +1104,11 @@ may delete one of those, since nobody owns it any more. Before deleting such a
 repository Team looks it up by id and checks that it carries the name given, and
 deletes nothing if it does not. There is no `nlteam project delete`.
 
-A package import that the server refuses deletes the project it made for the
-package in the same way, so a failed import leaves no repository holding the
-name.
+Package imports can release only their own empty reservation. They never
+invoke `projects.delete`. Only `cleaned` confirms that Team released the
+reservation so you can retry with the same name. See
+[Making a project from a Studio project package](#making-a-project-from-a-studio-project-package)
+for the cleanup conditions and how to check an uncertain outcome.
 
 ## Backups
 
@@ -1094,7 +1120,7 @@ nlteam backup --root /srv/team
 prints its path; the time is UTC. It can be taken while the server runs: the
 database is copied with `VACUUM INTO`, a consistent copy, and everything else
 under the root is copied file by file. `cache/`, `logs/` and `backups/`
-themselves are left out. A repository written during the backup may contribute
+themselves are left out, and so are the lock files loreserver holds on its stores. A repository written during the backup may contribute
 half of a push, which is an object nothing points to yet.
 
 Two server policies, set in the web console's back office, govern the rest:

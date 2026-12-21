@@ -42,6 +42,7 @@ import { ensureInstalled } from "./loreserver/install.js";
 import { canReach, unreachableNotice } from "./loreserver/reach.js";
 import { loreserverTrustFile } from "./loreserver/trust.js";
 import {
+  LORESERVER_SETTLE_MS,
   instanceLayout,
   writeInstance,
   type LoreserverAuth,
@@ -49,6 +50,7 @@ import {
 } from "./loreserver/layout.js";
 import { LORESERVER_VERSION, resolveArtifact } from "./loreserver/pin.js";
 import { Supervisor, describeExit } from "./loreserver/supervisor.js";
+import { projectCleanupJob } from "./projects/delete.js";
 import { ProjectReadings } from "./projects/refresh.js";
 import { startAuthorizationService } from "./projects/service.js";
 import { TeamBlobStore } from "./team/blobs.js";
@@ -387,6 +389,7 @@ export async function up(
     housekeeping = new Housekeeping(database);
     // Daily and weekly digests: whoever is due when the hour comes round.
     housekeeping.add(digestJob);
+    housekeeping.add(projectCleanupJob(identity.root, (line) => stderr(`${line}\n`)));
     // Scheduled backups, when `backup.every_hours` asks for them.
     housekeeping.add(backupJob(identity.root, (line) => stdout(`${line}\n`)));
     housekeeping.start();
@@ -534,7 +537,7 @@ export async function up(
       identity: identityRoutes,
       studio,
       blobs: { store: blobStore, presence: socket.presence, service: studio },
-      console: { service: studio, root: consoleRoot(), publish: (topic, payload) => socket.hub.publish(topic, payload) },
+      console: { service: studio, root: consoleRoot(), publish: (topic, payload, audience) => socket.hub.publish(topic, payload, audience) },
     });
     const upgradeTeam = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
       if (team?.handleUpgrade(request, socket, head) === true) {
@@ -676,6 +679,7 @@ export async function up(
       command: install.binaryPath,
       args: ["--config", layout.configDir],
       logPath: layout.logPath,
+      settleMs: LORESERVER_SETTLE_MS,
       // See the note on loreserverTrustAnchor: without this, loreserver cannot
       // reach the https `auth_url` it was configured with, and every repository
       // access fails.

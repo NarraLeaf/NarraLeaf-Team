@@ -10,9 +10,10 @@
  * surface, raised, overlay. Three foregrounds: fg, fg-muted, fg-subtle.
  *
  * `--nl-primary` is the accent as a fill. `--nl-primary-ink` is the accent as
- * text or a hairline, which on the light ladder has to be darker to be read —
- * Studio derives it from the accent at runtime; here the brand accent's light
- * ink is written down.
+ * text or a hairline, which on the light ladder has to be darker to be read.
+ * As in Studio, the console derives it and `--nl-on-primary` from the accent at
+ * runtime; the values written here are the brand anchor's fallback until the
+ * look arrives.
  *
  * Until this package is published, Studio keeps its own copy; when it is, both
  * import this file and the copy goes.

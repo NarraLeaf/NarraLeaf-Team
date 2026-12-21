@@ -5,16 +5,16 @@
  * what it holds as a new revision - a history version. Between the two everything happens in the
  * authority, and nothing is written to the repository except by a snapshot.
  */
-import { commitSnapshot, ensureWorkingCopy, readWorkingBytes, workingCopyHead, type SnapshotResult, type WorkingCopyOptions } from "../projects/workingCopy.js";
+import { commitSnapshot, ensureWorkingCopy, readWorkingBytes, workingCopyHistory, type SnapshotResult, type WorkingCopyOptions } from "../projects/workingCopy.js";
 import { listCheckedOutFiles, loadProjectFiles, type LoadedProject } from "./projectFiles.js";
 import { ProjectAuthority } from "./projectAuthority.js";
 
 /** The project's documents at the latest revision of its repository, read as bytes so a picture stays one. */
 export async function openProjectFiles(options: WorkingCopyOptions): Promise<LoadedProject> {
   const copy = await ensureWorkingCopy(options);
-  const revision = await workingCopyHead(copy, options);
+  const history = await workingCopyHistory(copy, options);
   const loaded = await loadProjectFiles(await listCheckedOutFiles(copy.path), (path) => readWorkingBytes(copy, path));
-  return { ...loaded, ...(revision === undefined ? {} : { revision }) };
+  return { ...loaded, history, ...(history[0] === undefined ? {} : { revision: history[0] }) };
 }
 
 /** Start a project's authority from the latest revision of its repository. */
@@ -24,7 +24,7 @@ export async function openProjectAuthority(
 ): Promise<{ authority: ProjectAuthority; unreadable: LoadedProject["unreadable"] }> {
   const loaded = await openProjectFiles(options);
   return {
-    authority: new ProjectAuthority({ files: loaded.files, ...(settings.clock === undefined ? {} : { clock: settings.clock }) }),
+    authority: new ProjectAuthority({ files: loaded.files, unreadable: loaded.unreadable, ...(settings.clock === undefined ? {} : { clock: settings.clock }) }),
     unreadable: loaded.unreadable,
   };
 }
@@ -38,5 +38,6 @@ export async function snapshotProject(
   const message = label === undefined || label.trim() === ""
     ? `Team snapshot at seq ${authority.seq}`
     : `${label.trim()}\n\nTeam snapshot at seq ${authority.seq}`;
-  return commitSnapshot({ ...options, removeMissing: true }, authority.serialize(), message);
+  const keep = new Set([...authority.notes().keys(), ...authority.unreadable()]);
+  return commitSnapshot({ ...options, removeMissing: true }, authority.serialize(), message, [], keep);
 }

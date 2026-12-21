@@ -166,7 +166,12 @@ function toProject(row: Row): ProjectRecord {
   };
 }
 
-const SELECT_PROJECT = "SELECT id, name, description, created_by, created_at, title, archived_at FROM projects";
+const SELECT_ALL = "SELECT id, name, description, created_by, created_at, title, archived_at FROM projects";
+// A reservation belongs to one live import. After a restart an interrupted
+// import is visible for inspection and no request can resume its cleanup.
+export const IMPORT_PREFIX = `package-import:${randomUUID()}:`;
+const VISIBLE = `(client_id IS NULL OR client_id NOT GLOB '${IMPORT_PREFIX}*')`;
+const SELECT_PROJECT = `${SELECT_ALL} WHERE ${VISIBLE}`;
 
 /** What a new project is made from. */
 export interface NewProject {
@@ -229,7 +234,7 @@ export function createProject(database: DatabaseSync, input: NewProject): Projec
   }
 
   seedProjectMembers(database, input.id, input.createdBy);
-  return requireProject(database, input.id);
+  return toProject(database.prepare(`${SELECT_ALL} WHERE id = ?`).get(input.id)!);
 }
 
 /**
@@ -253,7 +258,7 @@ export function listProjects(database: DatabaseSync): ProjectRecord[] {
 
 /** How many projects this server holds, for a count beside a bounded list. */
 export function countProjects(database: DatabaseSync): number {
-  const row = database.prepare("SELECT COUNT(*) AS total FROM projects").get();
+  const row = database.prepare(`SELECT COUNT(*) AS total FROM projects WHERE ${VISIBLE}`).get();
   return row === undefined ? 0 : integerColumn(row as Row, "total");
 }
 
@@ -268,7 +273,7 @@ export function findProject(
   reference: string,
 ): ProjectRecord | undefined {
   const row = database
-    .prepare(`${SELECT_PROJECT} WHERE id = ? OR name = ?`)
+    .prepare(`${SELECT_PROJECT} AND (id = ? OR name = ?)`)
     .get(reference.toLowerCase(), reference);
   return row === undefined ? undefined : toProject(row);
 }
@@ -286,7 +291,7 @@ export function findProjectById(
   database: DatabaseSync,
   projectId: string,
 ): ProjectRecord | undefined {
-  const row = database.prepare(`${SELECT_PROJECT} WHERE id = ?`).get(projectId);
+  const row = database.prepare(`${SELECT_PROJECT} AND id = ?`).get(projectId);
   return row === undefined ? undefined : toProject(row);
 }
 
@@ -304,7 +309,7 @@ export function findProjectByClientId(
   clientId: string,
 ): ProjectRecord | undefined {
   const row = database
-    .prepare(`${SELECT_PROJECT} WHERE created_by = ? AND client_id = ?`)
+    .prepare(`${SELECT_PROJECT} AND created_by = ? AND client_id = ?`)
     .get(createdBy, clientId);
   return row === undefined ? undefined : toProject(row);
 }

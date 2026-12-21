@@ -14,10 +14,10 @@
  * the database copy is the part that has to be exact, and is.
  */
 import { randomBytes } from "node:crypto";
-import { readdir, rename, rm, stat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
-import type { Writable } from "node:stream";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import type { Writable } from "node:stream";
 
 import { attachmentsDir, buildsDir } from "./collab/builds.js";
 import type { HousekeepingJob } from "./identity/housekeeping.js";
@@ -47,28 +47,56 @@ function stamp(at: number): string {
   return `${d.getUTCFullYear()}${two(d.getUTCMonth() + 1)}${two(d.getUTCDate())}-${two(d.getUTCHours())}${two(d.getUTCMinutes())}${two(d.getUTCSeconds())}`;
 }
 
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function readFailure(path: string, cause: unknown): Error {
+  return new Error(`cannot back up ${path}: ${message(cause)}`, { cause });
+}
+
+/** A backup must supply the bytes promised by its header, even if the source shrinks. */
+function backupBody(path: string, size: number): () => AsyncIterable<Buffer> {
+  return async function* () {
+    let read = 0;
+    try {
+      for await (const chunk of fileBody(path)()) {
+        read += chunk.length;
+        yield chunk;
+      }
+      if (read < size) throw new Error(`read ${read} of ${size} bytes`);
+    } catch (error) {
+      throw readFailure(path, error);
+    }
+  };
+}
+
 async function* walk(root: string, relative: string, top: boolean): AsyncGenerator<TarEntry> {
-  let names: string[];
-  try {
-    names = (await readdir(join(root, relative))).sort();
-  } catch {
-    return;
-  }
-  for (const name of names) {
+  const directory = join(root, relative);
+  const names = await readdir(directory).catch((error) => {
+    throw readFailure(directory, error);
+  });
+  for (const name of names.sort()) {
     if (top && (LEFT_OUT.has(name) || name.startsWith(ASIDE_PREFIX))) continue;
-    if (name.endsWith(".lock") || name.endsWith(".part")) continue;
+    const temporary = name.endsWith(".lock") || name.endsWith(".part");
     const path = relative === "" ? name : `${relative}/${name}`;
+    // Held by loreserver for as long as it runs, and on Windows a held lock is one nobody else can
+    // read: every backup of a running server failed on it. It says nothing about the data, and
+    // loreserver makes it again.
+    if (name === "lock" && path.startsWith("loreserver/")) continue;
+    const source = join(root, path);
     let info;
     try {
-      info = await stat(join(root, path));
-    } catch {
-      continue;
+      info = await stat(source);
+    } catch (error) {
+      if (temporary && (error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw readFailure(source, error);
     }
     if (info.isDirectory()) {
       yield { name: path, size: 0, directory: true, mtime: info.mtimeMs, mode: 0o700 };
       yield* walk(root, path, false);
-    } else if (info.isFile()) {
-      yield { name: path, size: info.size, mtime: info.mtimeMs, mode: info.mode & 0o777, body: fileBody(join(root, path)) };
+    } else if (info.isFile() && !temporary) {
+      yield { name: path, size: info.size, mtime: info.mtimeMs, mode: info.mode & 0o777, body: backupBody(source, info.size) };
     }
   }
 }
@@ -83,25 +111,34 @@ export async function createBackup(root: string, database: DatabaseSync, now = D
   const directory = join(root, BACKUP_DIR);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const name = `nlteam-backup-${stamp(now)}.tar.gz`;
-  const copy = join(directory, `.db-${randomBytes(6).toString("hex")}.part`);
-  const partial = join(directory, `${name}.part`);
+  const id = randomBytes(6).toString("hex");
+  const copy = join(directory, `.db-${id}.part`);
+  const partial = join(directory, `${name}.${id}.part`);
   try {
-    copyDatabase(database, copy);
-    const copied = await stat(copy);
+    try {
+      copyDatabase(database, copy);
+    } catch (error) {
+      throw readFailure(join(root, DATABASE_FILE), error);
+    }
+    const copied = await stat(copy).catch((error) => {
+      throw readFailure(copy, error);
+    });
     const manifest = Buffer.from(JSON.stringify({ format: "nlteam-backup", version: 1, createdAt: now, server: VERSION }, null, 2));
     async function* entries(): AsyncGenerator<TarEntry> {
       yield { name: MANIFEST, size: manifest.length, body: manifest, mtime: now };
-      yield { name: DATABASE_FILE, size: copied.size, body: fileBody(copy), mtime: now, mode: 0o600 };
+      yield { name: DATABASE_FILE, size: copied.size, body: backupBody(copy, copied.size), mtime: now, mode: 0o600 };
       yield* walk(root, "", true);
     }
     await writeTarGzFile(entries(), partial);
+    const info = await stat(partial).catch((error) => {
+      throw readFailure(partial, error);
+    });
     await rename(partial, join(directory, name));
+    return { name, size: info.size, createdAt: now };
   } finally {
     await rm(copy, { force: true });
     await rm(partial, { force: true });
   }
-  const info = await stat(join(directory, name));
-  return { name, size: info.size, createdAt: now };
 }
 
 /** The backups under this root, newest first. */
@@ -109,7 +146,8 @@ export async function listBackups(root: string): Promise<BackupInfo[]> {
   let names: string[];
   try {
     names = await readdir(join(root, BACKUP_DIR));
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw readFailure(join(root, BACKUP_DIR), error);
     return [];
   }
   const out: BackupInfo[] = [];
@@ -118,8 +156,8 @@ export async function listBackups(root: string): Promise<BackupInfo[]> {
     try {
       const info = await stat(join(root, BACKUP_DIR, name));
       out.push({ name, size: info.size, createdAt: info.mtimeMs });
-    } catch {
-      // Removed between the two reads.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw readFailure(join(root, BACKUP_DIR, name), error);
     }
   }
   return out.sort((a, b) => b.name.localeCompare(a.name));
@@ -147,14 +185,17 @@ export function backupJob(root: string, log?: (line: string) => void): Housekeep
   return async (database: DatabaseSync, now: number) => {
     const hours = policyNumber(database, BACKUP_EVERY_HOURS);
     if (!(hours > 0) || running) return;
-    const newest = (await listBackups(root))[0];
-    // A few minutes' slack, so an hourly tick that lands a little early still takes it.
-    if (newest !== undefined && now - newest.createdAt < hours * 3_600_000 - 5 * 60_000) return;
     running = true;
     try {
+      const newest = (await listBackups(root))[0];
+      // A few minutes' slack, so an hourly tick that lands a little early still takes it.
+      if (newest !== undefined && now - newest.createdAt < hours * 3_600_000 - 5 * 60_000) return;
       const made = await createBackup(root, database, now);
       const removed = await pruneBackups(root, policyNumber(database, BACKUP_KEEP));
       log?.(`team: scheduled backup ${made.name} (${made.size} bytes)${removed > 0 ? `, removed ${removed} old` : ""}`);
+    } catch (error) {
+      log?.(`team: scheduled backup failed: ${message(error)}`);
+      throw error;
     } finally {
       running = false;
     }
@@ -182,7 +223,8 @@ export async function runningServer(root: string): Promise<number | undefined> {
   let pid: number;
   try {
     pid = Number((await readFile(join(root, PID_FILE), "utf-8")).trim());
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return undefined;
   }
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
@@ -204,63 +246,93 @@ export type RestoreOutcome =
   | { readonly kind: "restored"; readonly files: number; readonly bytes: number; readonly movedAside?: string }
   | { readonly kind: "refused"; readonly reason: string };
 
-/**
- * Put a backup back under a root.
- *
- * Refused while a server runs there. A root with files in it is refused too,
- * unless `force`, in which case what was there is moved aside rather than
- * deleted, to `<root>/before-restore-<time>/`. Inside the root rather than
- * beside it: in the container the root is a mounted volume, which cannot be
- * renamed, under a parent the server's account cannot write. A backup taken
- * afterwards leaves that directory out.
- *
- * The archive may be one of the root's own backups; it moves aside with the
- * rest and is read from where it went.
- */
+/** Never replace an entry left in place by a failed move or created during restore. */
+async function moveEntry(from: string, to: string, name: string): Promise<void> {
+  const destination = join(to, name);
+  try {
+    await lstat(destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    await rename(join(from, name), destination);
+    return;
+  }
+  throw new Error(`${destination} already exists`);
+}
+
+/** Keep the mounted root in place. Undo completed moves in reverse order on failure. */
+async function installRestore(target: string, stage: string, existing: string[], incoming: string[], now: number): Promise<string | undefined> {
+  const aside = join(target, `${ASIDE_PREFIX}${stamp(now)}`);
+  const moved: string[] = [];
+  const installed: string[] = [];
+  if (existing.length > 0) await mkdir(aside, { mode: 0o700 });
+  try {
+    for (const name of existing) {
+      await moveEntry(target, aside, name);
+      moved.push(name);
+    }
+    for (const name of incoming) {
+      await moveEntry(stage, target, name);
+      installed.push(name);
+    }
+    return existing.length > 0 ? aside : undefined;
+  } catch (error) {
+    const failures: string[] = [];
+    for (const name of installed.reverse()) {
+      await moveEntry(target, stage, name).catch((cause) => failures.push(message(cause)));
+    }
+    for (const name of moved.reverse()) {
+      await moveEntry(aside, target, name).catch((cause) => failures.push(message(cause)));
+    }
+    if (existing.length > 0 && failures.length === 0) await rmdir(aside).catch((cause) => failures.push(message(cause)));
+    const location = failures.length === 0 ? `original data restored at ${target}`
+      : `rollback incomplete (${failures.join(", ")}); check ${target}${existing.length > 0 ? ` and ${aside}` : ""} for original data`;
+    throw new Error(`restore switch failed: ${message(error)}; ${location}`, { cause: error });
+  }
+}
+
+/** Stage on the mounted volume, including when the archive is in the root's own backups. */
 export async function restoreBackup(archive: string, root: string, force: boolean, now = Date.now()): Promise<RestoreOutcome> {
   const target = resolve(root);
-  const pid = await runningServer(target);
-  if (pid !== undefined) {
-    return { kind: "refused", reason: `a server is running under ${target} (pid ${pid}); stop it first` };
-  }
-  let source = resolve(archive);
+  const source = resolve(archive);
+  let stage: string | undefined;
   try {
-    await stat(source);
-  } catch {
-    return { kind: "refused", reason: `there is no file at ${archive}` };
-  }
-  let existing: string[] = [];
-  try {
-    existing = await readdir(target);
-  } catch {
-    // Not there yet, which is fine.
-  }
-  let movedAside: string | undefined;
-  if (existing.length > 0) {
-    if (!force) {
+    const pid = await runningServer(target);
+    if (pid !== undefined) {
+      return { kind: "refused", reason: `a server is running under ${target} (pid ${pid}); stop it first` };
+    }
+    if (!(await stat(source)).isFile()) throw new Error(`${source} is not a file`);
+    await mkdir(target, { recursive: true, mode: 0o700 });
+    const existing = (await readdir(target)).sort();
+    if (existing.length > 0 && !force) {
       return { kind: "refused", reason: `${target} is not empty; pass --force to move what is there aside first` };
     }
-    const aside = `${ASIDE_PREFIX}${stamp(now)}`;
-    movedAside = join(target, aside);
-    await mkdir(movedAside, { mode: 0o700 });
-    for (const name of existing) {
-      await rename(join(target, name), join(movedAside, name));
+    stage = await mkdtemp(join(target, `${ASIDE_PREFIX}staging-`));
+    const result = await extractTarGz(source, stage);
+    if (result.skipped > 0) throw new Error(`cannot restore ${result.skipped} skipped archive entries`);
+    const manifestPath = join(stage, MANIFEST);
+    try {
+      const manifest = JSON.parse(await readFile(manifestPath, "utf-8")) as { format?: string; version?: number };
+      if (manifest.format !== "nlteam-backup" || manifest.version !== 1) throw new Error("unsupported manifest");
+    } catch {
+      throw new Error("that archive is not a supported nlteam backup (missing or invalid manifest)");
     }
-    const within = relative(target, source);
-    if (within !== "" && !within.startsWith("..") && !isAbsolute(within)) {
-      source = join(movedAside, within);
+    const db = await lstat(join(stage, DATABASE_FILE));
+    if (!db.isFile() || db.size === 0) throw new Error(`invalid ${DATABASE_FILE} in backup`);
+    await rm(manifestPath);
+    const incoming = (await readdir(stage)).sort();
+    if (incoming.some((name) => name.startsWith(ASIDE_PREFIX))) throw new Error("reserved restore directory in backup");
+    const stagingName = basename(stage);
+    const current = (await readdir(target)).filter((name) => name !== stagingName).sort();
+    if (current.length !== existing.length || current.some((name, i) => name !== existing[i]) || await runningServer(target) !== undefined) {
+      throw new Error(`${target} changed during restore`);
     }
+    const movedAside = await installRestore(target, stage, existing, incoming, now);
+    return { kind: "restored", files: result.files, bytes: result.bytes, ...(movedAside === undefined ? {} : { movedAside }) };
+  } catch (error) {
+    return { kind: "refused", reason: `cannot restore ${archive} under ${target}: ${message(error)}` };
+  } finally {
+    if (stage !== undefined) await rm(stage, { recursive: true, force: true }).catch(() => {});
   }
-  await mkdir(target, { recursive: true, mode: 0o700 });
-  const result = await extractTarGz(source, target);
-  try {
-    const manifest = JSON.parse(await readFile(join(target, MANIFEST), "utf-8")) as { format?: string };
-    if (manifest.format !== "nlteam-backup") throw new Error("not a backup");
-  } catch {
-    return { kind: "refused", reason: "that archive is not an nlteam backup (no manifest); what it held was unpacked anyway" };
-  }
-  await rm(join(target, MANIFEST), { force: true });
-  return { kind: "restored", files: result.files, bytes: result.bytes, ...(movedAside === undefined ? {} : { movedAside }) };
 }
 
 /* ---------------------------------------------------------- project export */
@@ -282,11 +354,20 @@ export function projectRows(database: DatabaseSync, projectId: string): Record<s
     .all() as Array<{ name: string }>;
   for (const { name } of tables) {
     const columns = (database.prepare(`PRAGMA table_info("${name.replace(/"/g, '""')}")`).all() as Array<{ name: string }>).map((c) => c.name);
-    const key = name === "projects" ? "id" : columns.includes("project_id") ? "project_id" : undefined;
-    if (key === undefined) continue;
+    let selection: string;
+    if (name === "projects") {
+      selection = "id = ?";
+    } else if (name === "comments") {
+      // A thread owns its comments. Preserve reply order even when timestamps tie.
+      selection = "thread_id IN (SELECT id FROM threads WHERE project_id = ?) ORDER BY thread_id, created_at, rowid";
+    } else if (columns.includes("project_id")) {
+      selection = "project_id = ?";
+    } else {
+      continue;
+    }
     const shown = columns.filter((column) => !HIDDEN_COLUMN.test(column));
     const rows = database
-      .prepare(`SELECT ${shown.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ")} FROM "${name.replace(/"/g, '""')}" WHERE "${key}" = ?`)
+      .prepare(`SELECT ${shown.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ")} FROM "${name.replace(/"/g, '""')}" WHERE ${selection}`)
       .all(projectId) as Array<Record<string, unknown>>;
     if (rows.length === 0) continue;
     out[name] = rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, jsonValue(v)])));

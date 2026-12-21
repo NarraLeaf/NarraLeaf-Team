@@ -4,6 +4,7 @@
  * LDAP bind codec, and the OIDC id_token check.
  */
 import { createSign, generateKeyPairSync, type JsonWebKey } from "node:crypto";
+import { createWriteStream } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -15,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseArgs } from "../src/args.js";
 import { createBackup, exportProject, listBackups, PID_FILE, pruneBackups, restoreBackup, writePidFile } from "../src/backup.js";
 import { recordBuild, storageRoom, storageView } from "../src/collab/builds.js";
+import { addComment, createThread, deleteComment, editComment } from "../src/comments/store.js";
 import { createApiToken, identifyApiToken, listApiTokens, revokeApiToken } from "../src/identity/apitokens.js";
 import { pageDecisions, recordDecision } from "../src/identity/audit.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
@@ -320,6 +322,44 @@ describe("backups", () => {
     expect(text).toContain("README.txt");
     expect(text).toContain('"format": "nlteam-project"');
     expect(text).not.toMatch(/token_hash|password_hash/);
+  });
+
+  it("exports only the project's comments, replies and suggestions through their threads", async () => {
+    const { root, database, ada, eve, project, other } = await team();
+    // Both projects have the same authors and anchor. Only the thread identifies the project.
+    const conversations = [project, other].map(({ id, name }) => {
+      const { thread } = createThread(database, {
+        projectId: id,
+        anchor: { document: "story.json", element: "opening", revision: "v1" },
+        kind: "suggestion",
+        createdBy: ada.id,
+        body: `Opening in ${name}`,
+        suggestion: JSON.stringify({ replace: name }),
+        clientId: `open-${name}`,
+        now: 100,
+      });
+      const { comment } = addComment(database, {
+        threadId: thread.id, authorId: eve.id, body: "Draft", clientId: `reply-${name}`, now: 100,
+      });
+      editComment(database, comment.id, `Reply in ${name}`, JSON.stringify({ insert: name }), 200);
+      const withdrawn = addComment(database, { threadId: thread.id, authorId: ada.id, body: "Withdrawn", now: 300 });
+      deleteComment(database, withdrawn.comment.id, 400);
+      return thread;
+    });
+
+    for (const thread of conversations) {
+      const archive = join(root, `${thread.projectId}.tar.gz`);
+      const target = join(root, thread.projectId);
+      await exportProject(root, database, thread.projectId, createWriteStream(archive), 500);
+      await extractTarGz(archive, target);
+      const data = JSON.parse(await readFile(join(target, "project.json"), "utf-8"));
+      expect(data).toMatchObject({ format: "nlteam-project", version: 1, exportedAt: 500 });
+      expect(data.tables.projects).toEqual([expect.objectContaining({ id: thread.projectId })]);
+      expect(data.tables.threads).toEqual([database.prepare("SELECT * FROM threads WHERE id = ?").get(thread.id)]);
+      const comments = database.prepare("SELECT * FROM comments WHERE thread_id = ? ORDER BY created_at, rowid").all(thread.id);
+      expect(comments).toHaveLength(3);
+      expect.soft(data.tables.comments).toEqual(comments);
+    }
   });
 
   it("parses backup and restore on the command line", () => {

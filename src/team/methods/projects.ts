@@ -209,7 +209,7 @@ export function requireOwner(context: MethodContext, project: ProjectRecord, doi
 }
 
 /** Whether the caller may make a project, as `project.create_by` stands now. */
-export function mayCreateProjects(context: MethodContext): boolean {
+export function mayCreateProjects(context: Pick<MethodContext, "options" | "user">): boolean {
   switch (storedProjectCreators(context.options.database)) {
     case "everyone":
       return true;
