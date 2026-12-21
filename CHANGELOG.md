@@ -65,9 +65,10 @@ notice is under Changes; `docs/security.md` has the rules and the reasons.
   sent as an answer stayed open when the answer was cut short.
 - **A browser's push subscription could be taken over** by another account
   that knew its address.
-- **An export of one project carried rows of every project** from tables added
-  since the list was written. The list now names what is exported, and a table
-  nobody has placed fails a test.
+- **A project's export handed its owner what members kept to themselves**:
+  private to-dos and activity, what each member had been told and was watching,
+  and the full address of every webhook. Each table now has a rule for what is
+  exported, and a table with no rule is left out.
 - **CI workflows name actions by commit and hold only the permissions they
   use.**
 
