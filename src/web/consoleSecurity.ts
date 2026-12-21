@@ -10,7 +10,6 @@
  * account's own second step is not asked for again on this path.
  */
 import { createHash, createPublicKey, randomBytes, verify, type JsonWebKey, type KeyObject } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { TLSSocket } from "node:tls";
@@ -35,6 +34,7 @@ import { projectRole } from "../projects/members.js";
 import { findProject } from "../projects/registry.js";
 import type { TeamService } from "../team/service.js";
 import { sameOrigin } from "./origin.js";
+import { sendFileBody } from "./streams.js";
 import { answering, onlyMethods, readJson, refuse, sendJson } from "./studio.js";
 import { decodeSegment, UNREADABLE_TARGET } from "./target.js";
 
@@ -415,7 +415,7 @@ async function downloadBackup(service: TeamService, request: IncomingMessage, re
     response.end();
     return;
   }
-  createReadStream(path).pipe(response);
+  sendFileBody(path, response, service.log);
 }
 
 async function downloadExport(service: TeamService, request: IncomingMessage, response: ServerResponse, ref: string): Promise<void> {
