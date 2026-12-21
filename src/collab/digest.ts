@@ -23,7 +23,7 @@ import { logBackground } from "./background.js";
 import { stillVisible } from "./notifications.js";
 import { categoriesOn, digestSettings, hookFormatOf, kindsOf } from "./prefs.js";
 import { plainAddress, sendMail, smtpSettings } from "./smtp.js";
-import { chatMessage, webhookAddressRefusal, webhookFetch, WEBHOOK_TIMEOUT_MS } from "./webhooks.js";
+import { chatMessage, postToWebhook } from "./webhooks.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A tick an hour, so a digest a few minutes early is still the one that is due. */
@@ -125,20 +125,15 @@ function hookBody(url: string, text: string): string {
 
 /** Post text to a personal hook. Answers the status, 0 for none; a refused address is 0 too. */
 export async function postToHook(database: DatabaseSync, url: string, text: string): Promise<{ status: number; error?: string }> {
-  const refusal = await webhookAddressRefusal(database, url);
-  if (refusal !== undefined) return { status: 0, error: refusal };
-  try {
-    const answer = await webhookFetch()(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "NarraLeaf-Team" },
-      body: hookBody(url, text),
-      redirect: "manual",
-      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
-    });
-    return { status: answer.status };
-  } catch (error) {
-    return { status: 0, error: error instanceof Error ? error.message : String(error) };
-  }
+  // Checked and posted as every webhook is. What a failed connection said used to come back
+  // word for word, and for an address somebody typed that is a description of whatever is
+  // listening there; it is one of two sentences now.
+  const outcome = await postToWebhook(database, url, {
+    headers: { "content-type": "application/json", "user-agent": "NarraLeaf-Team" },
+    body: hookBody(url, text),
+  });
+  const error = outcome.refusal ?? outcome.error;
+  return { status: outcome.status, ...(error === undefined ? {} : { error }) };
 }
 
 /** Said to the account when its digest could not be mailed; the reason is in the server's log. */

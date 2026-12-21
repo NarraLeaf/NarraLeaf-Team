@@ -37,7 +37,8 @@ import { readSetting, writeSetting } from "../identity/settings.js";
 import { findProjectById } from "../projects/registry.js";
 import type { TeamNotification } from "../team/protocol.js";
 import { detached, logBackground } from "./background.js";
-import { webhookAddressRefusal, type WebhookResolver } from "./webhooks.js";
+import { postOutbound } from "./outbound.js";
+import { checkedAddresses, webhookAddressRefusal, type WebhookResolver } from "./webhooks.js";
 
 const VAPID_SETTING = "push.vapid_private_jwk";
 /** How long a push waits at the push service for a browser that is off, in seconds. */
@@ -258,7 +259,7 @@ export function unsubscribe(database: DatabaseSync, accountId: string, endpoint:
 
 export type PushFetch = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: Buffer; redirect: "manual"; signal: AbortSignal },
+  init: { method: string; headers: Record<string, string>; body: Buffer; redirect: "manual"; signal: AbortSignal; addresses?: readonly string[] },
 ) => Promise<{ status: number }>;
 
 interface PushTransport {
@@ -310,11 +311,13 @@ export function pushMessageOf(database: DatabaseSync, notification: TeamNotifica
 export async function pushTo(database: DatabaseSync, subscription: PushSubscriptionRecord, message: PushMessage, now = Date.now()): Promise<number> {
   let body = Buffer.from(JSON.stringify(message));
   if (body.length > PUSH_PAYLOAD_LIMIT) body = Buffer.from(JSON.stringify({ ...message, summary: undefined }));
-  const refusal = await addressRefusal(database, subscription.endpoint);
-  if (refusal !== undefined) return 0;
+  // Checked at each send and not only when the browser subscribed, and sent to the addresses
+  // that were checked: the endpoint is an address an account handed over, like a webhook's.
+  const checked = await checkedAddresses(database, subscription.endpoint, transport.resolver);
+  if ("refusal" in checked) return 0;
   let status = 0;
   try {
-    const answer = await (transport.fetch ?? (fetch as unknown as PushFetch))(subscription.endpoint, {
+    const answer = await (transport.fetch ?? postOutbound)(subscription.endpoint, {
       method: "POST",
       headers: {
         authorization: vapidAuthorization(database, subscription.endpoint, now),
@@ -326,6 +329,7 @@ export async function pushTo(database: DatabaseSync, subscription: PushSubscript
       body: encryptPayload(body, subscription.p256dh, subscription.auth),
       redirect: "manual",
       signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+      ...(checked.addresses === undefined ? {} : { addresses: checked.addresses }),
     });
     status = answer.status;
   } catch {

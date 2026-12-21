@@ -18,7 +18,8 @@ import { isReaction, REACTION_TARGETS_LIMIT, reactionsOnMany, targetInProject, t
 import { listWatches, setWatch, WatchRefusal } from "../../collab/watches.js";
 import { WebhookRefusal } from "../../collab/webhooks.js";
 import { accountPolicy, FIXED_BY_ADMIN } from "../../identity/accountPolicy.js";
-import { findUserById } from "../../identity/users.js";
+import { policySwitch, WEBHOOKS_ALLOW_PRIVATE } from "../../identity/policy.js";
+import { findUserById, isOperator } from "../../identity/users.js";
 import { projectRole } from "../../projects/members.js";
 import { findProject } from "../../projects/registry.js";
 import { flag, MethodError, oneOf, optionalText, paramsObject, projectVisible, requiredText, type MethodContext, type TeamMethod } from "../methods.js";
@@ -50,6 +51,16 @@ const KEY_LIMIT = 256;
  */
 export const DIGEST_NOW_BURST = 3;
 const digestPace = new Pace(DIGEST_NOW_BURST, 1 / 300);
+
+/**
+ * How many times in a row an account may try a hook, and after that one every twenty seconds.
+ *
+ * A try is a request this server makes to an address the account typed, with nothing between
+ * one and the next, so a loop of them was this server knocking on somebody's door as fast as
+ * a socket carries calls. Five is typing an address wrong a few times.
+ */
+export const HOOK_TEST_BURST = 5;
+const hookTestPace = new Pace(HOOK_TEST_BURST, 1 / 20);
 
 function projectRef(context: MethodContext, reference: string): string {
   const project = findProject(context.options.database, reference);
@@ -147,9 +158,16 @@ export function notifyMethods(): TeamMethod[] {
         const prefs = readPrefs(context.options.database, currentUser(context));
         const url = optionalText(read, "url", URL_LIMIT) ?? prefs.hook;
         if (url === undefined) throw new MethodError("bad-params", "set an address first, or name one to try");
+        if (!hookTestPace.take(context.user.id)) {
+          throw new MethodError("unavailable", "that address was tried a moment ago; wait a little before trying again");
+        }
         const answer = await postToHook(context.options.database, url, `NarraLeaf Team：@${context.user.username} 的通知地址可以用了。`);
         if (answer.error !== undefined) throw new MethodError("unavailable", answer.error);
-        return { status: answer.status };
+        // Where the operator lets hooks reach addresses inside, what answered at one is a
+        // description of the operator's network: which ports are open, and what each said. An
+        // account that is not an operator hears whether its hook worked and nothing finer.
+        const inside = policySwitch(context.options.database, WEBHOOKS_ALLOW_PRIVATE) && !isOperator(context.user.groups);
+        return { status: inside && !(answer.status >= 200 && answer.status < 300) ? 0 : answer.status };
       },
     },
     {

@@ -25,6 +25,7 @@ import { findUserById, type UserRecord } from "../identity/users.js";
 import { findProjectById } from "../projects/registry.js";
 import { isPrivateAddress, parseIp, policySwitch, WEBHOOKS_ALLOW_PRIVATE } from "../identity/policy.js";
 import { detached } from "./background.js";
+import { postOutbound } from "./outbound.js";
 import {
   TEAM_WEBHOOK_EVENTS,
   TEAM_WEBHOOK_FORMATS,
@@ -36,6 +37,18 @@ import {
 
 export const WEBHOOK_TIMEOUT_MS = 5_000;
 const URL_LIMIT = 2048;
+
+/**
+ * How many webhooks one project may have, and how many there may be for every project.
+ *
+ * An event is posted to each webhook that hears it, so the count is how many requests this
+ * server makes, and how many deliveries it writes, each time anybody in a project does
+ * anything. A project's owner makes its webhooks, and with no ceiling a few hundred of them
+ * turned every chat message into a few hundred requests. A team posts to a chat room or two
+ * and perhaps a build machine.
+ */
+export const WEBHOOKS_PER_PROJECT = 20;
+export const WEBHOOKS_FOR_EVERY_PROJECT = 50;
 
 export interface WebhookRecord {
   readonly id: string;
@@ -142,6 +155,18 @@ export function createWebhook(
     throw new WebhookRefusal("not-found", "there is no project of that id on this server");
   }
   if (input.events.length === 0) throw new WebhookRefusal("bad-params", "name at least one event");
+  const most = input.projectId === undefined ? WEBHOOKS_FOR_EVERY_PROJECT : WEBHOOKS_PER_PROJECT;
+  const held = database
+    .prepare(input.projectId === undefined ? "SELECT COUNT(*) AS n FROM webhooks WHERE project_id IS NULL" : "SELECT COUNT(*) AS n FROM webhooks WHERE project_id = ?")
+    .get(...(input.projectId === undefined ? [] : [input.projectId])) as Row;
+  if (integerColumn(held, "n") >= most) {
+    throw new WebhookRefusal(
+      "bad-params",
+      input.projectId === undefined
+        ? `there are at most ${most} webhooks for every project; delete one first`
+        : `a project has at most ${most} webhooks; delete one first`,
+    );
+  }
   const id = randomUUID();
   const secret = randomBytes(24).toString("base64url");
   database
@@ -199,7 +224,18 @@ export function webhookBody(hook: Pick<WebhookRecord, "format" | "secret">, even
   return { body, signature: `sha256=${createHmac("sha256", hook.secret).update(body).digest("hex")}` };
 }
 
-export type WebhookFetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; redirect: "manual"; signal: AbortSignal }) => Promise<{ status: number }>;
+export type WebhookFetch = (
+  url: string,
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body: string;
+    redirect: "manual";
+    signal: AbortSignal;
+    /** The addresses the host was checked at, which the connection is then made to. See ./outbound.ts. */
+    addresses?: readonly string[];
+  },
+) => Promise<{ status: number }>;
 
 /** Waits before each retry, in seconds: five more tries over about thirteen minutes. */
 export const WEBHOOK_RETRY_SECONDS: readonly number[] = [1, 5, 30, 120, 600];
@@ -216,36 +252,102 @@ export type WebhookResolver = (host: string) => Promise<readonly string[]>;
 const resolveHost: WebhookResolver = async (host) => (await lookup(host, { all: true, verbatim: true })).map((entry) => entry.address);
 
 /**
- * Refuse an address on this machine or its network, unless the operator allows them.
- * Answers the reason, or undefined to go ahead. A name is looked up and every address it has is
- * checked, so a public name pointing inside does not get through.
- *
- * ⚠ There is a gap between this lookup and the one fetch makes. A name that answers differently
- * the second time could still reach inside; the guard is for mistakes and casual misuse, and the
- * operator's firewall is still the boundary.
+ * How long a name may take to look up. The platform's lookup has no clock of its own and runs on
+ * a small pool of threads the whole process shares, so a name served by a resolver that never
+ * answers would otherwise hold one of them for as long as that resolver liked.
  */
-export async function webhookAddressRefusal(database: DatabaseSync, raw: string, resolver: WebhookResolver = resolveHost): Promise<string | undefined> {
-  if (policySwitch(database, WEBHOOKS_ALLOW_PRIVATE)) return undefined;
-  let host: string;
+const LOOKUP_TIMEOUT_MS = 5_000;
+
+const INSIDE = "this server does not post to addresses on its own network";
+const NO_ADDRESS = "no address found for that host";
+
+/** Why an address is not posted to, or the addresses it was checked at (none where nothing is checked). */
+export type CheckedAddresses = { readonly refusal: string } | { readonly addresses?: readonly string[] };
+
+/**
+ * Look at where an address leads before anything is sent to it.
+ *
+ * An address on this machine or its network is refused unless the operator allows them
+ * (`webhooks.allow_private`). A name is looked up, every address it has is checked, and one
+ * address inside refuses the name. What comes back for a name that passed is those addresses,
+ * and the request is then made to them and not to whatever the name answers a moment later
+ * (./outbound.ts): checking one answer and connecting to another was the way round this.
+ */
+export async function checkedAddresses(
+  database: DatabaseSync,
+  raw: string,
+  resolver: WebhookResolver = resolveHost,
+  lookupTimeoutMs = LOOKUP_TIMEOUT_MS,
+): Promise<CheckedAddresses> {
+  if (policySwitch(database, WEBHOOKS_ALLOW_PRIVATE)) return {};
+  let url: URL;
   try {
-    host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
+    url = new URL(raw);
   } catch {
-    return "that is not an address";
+    return { refusal: "that is not an address" };
   }
-  if (host === "localhost" || host.endsWith(".localhost")) return "this server does not post to addresses on its own network";
+  if (url.protocol !== "https:" && url.protocol !== "http:") return { refusal: "a webhook posts to http or https" };
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return { refusal: INSIDE };
   let addresses: readonly string[];
   if (parseIp(host) !== undefined) {
     addresses = [host];
   } else {
+    let timer: NodeJS.Timeout | undefined;
     try {
-      addresses = await resolver(host);
+      addresses = await Promise.race([
+        resolver(host),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("the lookup took too long")), lookupTimeoutMs);
+        }),
+      ]);
     } catch {
-      return "no address found for that host";
+      return { refusal: NO_ADDRESS };
+    } finally {
+      clearTimeout(timer);
     }
   }
-  if (addresses.length === 0) return "no address found for that host";
-  if (addresses.some(isPrivateAddress)) return "this server does not post to addresses on its own network";
-  return undefined;
+  if (addresses.length === 0) return { refusal: NO_ADDRESS };
+  if (addresses.some(isPrivateAddress)) return { refusal: INSIDE };
+  return { addresses };
+}
+
+/** {@link checkedAddresses}, for a caller that only needs to know whether to go ahead. */
+export async function webhookAddressRefusal(database: DatabaseSync, raw: string, resolver: WebhookResolver = resolveHost): Promise<string | undefined> {
+  const checked = await checkedAddresses(database, raw, resolver);
+  return "refusal" in checked ? checked.refusal : undefined;
+}
+
+/**
+ * Check an address and post to it, once: what every sender here does, in one place.
+ *
+ * Answers the status, 0 when nothing answered. `refusal` is this server declining to send;
+ * `error` is one of two sentences about the far end, because whatever more a failed connection
+ * says is a description of a network the caller may not be on.
+ */
+export async function postToWebhook(
+  database: DatabaseSync,
+  url: string,
+  message: { readonly headers: Record<string, string>; readonly body: string },
+  options: { readonly fetchImpl?: WebhookFetch; readonly resolver?: WebhookResolver } = {},
+): Promise<{ status: number; refusal?: string; error?: string }> {
+  // A test that hands over its own fetch and no resolver is posting to nothing real.
+  const checked: CheckedAddresses =
+    options.fetchImpl !== undefined && options.resolver === undefined ? {} : await checkedAddresses(database, url, options.resolver);
+  if ("refusal" in checked) return { status: 0, refusal: checked.refusal };
+  try {
+    const answer = await (options.fetchImpl ?? webhookFetch())(url, {
+      method: "POST",
+      headers: message.headers,
+      body: message.body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+      ...(checked.addresses === undefined ? {} : { addresses: checked.addresses }),
+    });
+    return { status: answer.status };
+  } catch (failure) {
+    return { status: 0, error: failure instanceof Error && failure.name === "TimeoutError" ? "no answer in time" : "could not connect" };
+  }
 }
 
 export interface WebhookDeliveryRecord {
@@ -341,27 +443,18 @@ export async function attemptDelivery(database: DatabaseSync, deliveryId: number
   const hook = findWebhook(database, delivery.webhookId);
   if (hook === undefined) return 0;
   const now = options.now ?? Date.now();
-  const fetchImpl = options.fetchImpl ?? (fetch as unknown as WebhookFetch);
-  let status = 0;
-  let error: string | undefined;
-  const refusal = options.fetchImpl !== undefined && options.resolver === undefined ? undefined : await webhookAddressRefusal(database, hook.url, options.resolver);
-  if (refusal !== undefined) {
-    error = refusal;
-  } else {
-    try {
-      const answer = await fetchImpl(hook.url, {
-        method: "POST",
-        headers: { "content-type": "application/json", "user-agent": "nlteam-webhook", "x-nlteam-event": delivery.event, "x-nlteam-signature": delivery.signature, "x-nlteam-delivery": String(delivery.id) },
-        body: delivery.body,
-        redirect: "manual",
-        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
-      });
-      status = answer.status;
-      if (status >= 300) error = `answered ${status}`;
-    } catch (failure) {
-      error = failure instanceof Error && failure.name === "TimeoutError" ? "no answer in time" : "could not connect";
-    }
-  }
+  const outcome = await postToWebhook(
+    database,
+    hook.url,
+    {
+      headers: { "content-type": "application/json", "user-agent": "nlteam-webhook", "x-nlteam-event": delivery.event, "x-nlteam-signature": delivery.signature, "x-nlteam-delivery": String(delivery.id) },
+      body: delivery.body,
+    },
+    options,
+  );
+  const status = outcome.status;
+  const refusal = outcome.refusal;
+  const error = refusal ?? outcome.error ?? (status >= 300 ? `answered ${status}` : undefined);
   const attempts = delivery.attempts + 1;
   // A refusal will refuse again; nothing else is worth more tries than the schedule has.
   const wait = refusal === undefined && worthRetrying(status) ? WEBHOOK_RETRY_SECONDS[attempts - 1] : undefined;
@@ -410,7 +503,7 @@ export function setWebhookFetch(next: WebhookFetch | undefined): void {
 
 /** What posts to an outside address now: the test's, or the platform's. Personal digest hooks use it too. */
 export function webhookFetch(): WebhookFetch {
-  return fetchForEvents ?? (fetch as unknown as WebhookFetch);
+  return fetchForEvents ?? postOutbound;
 }
 
 const retryTimers = new Map<number, NodeJS.Timeout>();
