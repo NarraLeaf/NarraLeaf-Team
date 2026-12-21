@@ -7,6 +7,7 @@
  * that account (src/team/topics.ts), and a project's by its members.
  */
 import { activityHeatmap, listActivity, recordActivity } from "../../collab/activity.js";
+import { isStorableMoment, NOT_A_MOMENT } from "../../collab/moments.js";
 import { listNotifications, markRead, notify } from "../../collab/notifications.js";
 import { emitWebhookEvent } from "../../collab/webhooks.js";
 import {
@@ -148,10 +149,10 @@ function todoInput(context: MethodContext, read: Record<string, unknown>): TodoI
   if (read["status"] !== undefined) input.status = oneOf(read, "status", TODO_STATUSES);
   if (read["dueAt"] !== undefined) {
     const due = read["dueAt"];
-    if (due !== null && (typeof due !== "number" || !Number.isFinite(due))) {
-      throw new MethodError("bad-params", "dueAt has to be a time in milliseconds, or null");
+    if (due !== null && !isStorableMoment(due)) {
+      throw new MethodError("bad-params", `dueAt ${NOT_A_MOMENT}, or null`);
     }
-    input.dueAt = due as number | null;
+    input.dueAt = due;
   }
   if (read["doneRevision"] !== undefined) input.doneRevision = requiredText(read, "doneRevision", ANCHOR_FIELD_LIMIT);
   if (read["kind"] !== undefined) input.kind = oneOf(read, "kind", TODO_KINDS);

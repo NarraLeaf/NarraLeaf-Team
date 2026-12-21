@@ -16,10 +16,11 @@ import {
   recordCommits,
   recordEdit,
 } from "../src/collab/activity.js";
+import { createMilestone, listMilestones } from "../src/collab/milestones.js";
 import { listNotifications, markRead, mentionsIn, notify } from "../src/collab/notifications.js";
 import { createTodo, listTodos, TodoRefusal, updateTodo } from "../src/collab/todos.js";
 import { identityConfig } from "../src/identity/config.js";
-import { openMigratedDatabase } from "../src/identity/database.js";
+import { migrate, openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
@@ -27,6 +28,9 @@ import { createUser, requireUser } from "../src/identity/users.js";
 import { createWebSession, WEB_SESSION_COOKIE } from "../src/identity/websessions.js";
 import { removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
+import { collabMethods } from "../src/team/methods/collab.js";
+import type { MethodContext } from "../src/team/methods.js";
+import { TEAM_METHODS } from "../src/team/protocol.js";
 import { judgeTopic } from "../src/team/topics.js";
 import type { TeamService } from "../src/team/service.js";
 import { webHandler } from "../src/web/router.js";
@@ -62,6 +66,37 @@ async function team() {
   removeProjectMember(database, project.id, user("nora").id);
   return { root, database, user, project };
 }
+
+/** What a handler announced, and to whom, where it narrowed that. */
+interface Told {
+  readonly topic: string;
+  readonly payload: unknown;
+  readonly audience?: ReadonlySet<string>;
+}
+
+function contextFor(database: DatabaseSync, name: string, told: Told[] = []): MethodContext {
+  const user = requireUser(database, name);
+  return {
+    options: { database } as unknown as MethodContext["options"],
+    user,
+    account: { username: user.username, displayName: user.displayName } as unknown as MethodContext["account"],
+    publish: (topic, payload, audience) => told.push({ topic, payload, ...(audience === undefined ? {} : { audience }) }),
+    connection: { id: "c", kernel: { agree: () => {}, forget: () => {}, agreed: () => true } },
+    presence: {} as MethodContext["presence"],
+  };
+}
+
+function method(name: string) {
+  const found = collabMethods().find((candidate) => candidate.name === name);
+  if (found === undefined) throw new Error(`no method ${name}`);
+  return (params: unknown, context: MethodContext) => Promise.resolve().then(() => found.handle(params, context)) as Promise<Record<string, unknown>>;
+}
+
+/**
+ * The migration that clears the dates an older build stored out of range. Renumber it here when
+ * the migration is renumbered: everything from it onwards is replayed below.
+ */
+const DATE_REPAIR_MIGRATION = 33;
 
 describe("activity", () => {
   it("leaves out the versions a team project's server wrote, which are under the server's own account", async () => {
@@ -192,6 +227,59 @@ describe("to-dos", () => {
 
     const given = createTodo(database, user("ada"), { title: "look at it", projectId: project.id, visibility: "project", assigneeId: user("bob").id });
     expect(updateTodo(database, user("bob"), given.id, { status: "done" }).status).toBe("done");
+  });
+});
+
+describe("a to-do's due date", () => {
+  it("is a whole number of milliseconds a date can hold, and anything else is refused before it is stored", async () => {
+    const { database, user, project } = await team();
+    const create = method(TEAM_METHODS.todosCreate);
+    const update = method(TEAM_METHODS.todosUpdate);
+    const kept = createTodo(database, user("ada"), { title: "kept", projectId: project.id, visibility: "project", dueAt: 8.64e15 });
+    for (const dueAt of [-1e16, 1e16, 2 ** 53, 8.64e15 + 2, 1.5, Number.MAX_VALUE]) {
+      await expect(create({ title: "x", dueAt }, contextFor(database, "ada"))).rejects.toMatchObject({ code: "bad-params" });
+      await expect(update({ todo: kept.id, dueAt }, contextFor(database, "ada"))).rejects.toMatchObject({ code: "bad-params" });
+      // And underneath, for a caller that is not a session: a template being applied, a test.
+      expect(() => createTodo(database, user("ada"), { title: "x", dueAt })).toThrow(TodoRefusal);
+      expect(() => updateTodo(database, user("ada"), kept.id, { dueAt })).toThrow(TodoRefusal);
+    }
+    // Nothing was written on the way to being refused, and the list every member reads still reads.
+    expect(listTodos(database, user("bob"), { projectId: project.id, includeDone: true }).map((todo) => [todo.title, todo.dueAt])).toEqual([
+      ["kept", 8.64e15],
+    ]);
+    const made = await create({ title: "before the epoch", dueAt: -86_400_000 }, contextFor(database, "ada"));
+    expect(made["todo"]).toMatchObject({ dueAt: -86_400_000 });
+    expect((await update({ todo: kept.id, dueAt: null }, contextFor(database, "ada")))["todo"]).not.toHaveProperty("dueAt");
+  });
+
+  it("is cleared by a migration where an older build stored one no read can hand back", async () => {
+    const { database, user, project } = await team();
+    const todo = createTodo(database, user("ada"), { title: "poisoned", projectId: project.id, visibility: "project", dueAt: 5 });
+    const fine = createTodo(database, user("ada"), { title: "fine", projectId: project.id, visibility: "project", dueAt: 7 });
+    const milestone = createMilestone(database, user("ada"), { projectId: project.id, name: "Demo", revision: "r1", dueAt: 9 });
+    createMilestone(database, user("ada"), { projectId: project.id, name: "Fest", revision: "r2", dueAt: 11 });
+    // As `todos.create {dueAt: -1e16}` left it before the check: the column takes it, and no read gives it back.
+    database.prepare("UPDATE todos SET due_at = ? WHERE id = ?").run(-1e16, todo.id);
+    database.prepare("UPDATE milestones SET due_at = ? WHERE id = ?").run(1e16, milestone.id);
+    expect(() => listTodos(database, user("bob"), { projectId: project.id, includeDone: true })).toThrow(/too large/);
+    expect(() => listMilestones(database, user("bob"), project.id)).toThrow(/too large/);
+    expect(() => updateTodo(database, user("ada"), todo.id, { dueAt: null })).toThrow(/too large/);
+
+    database.prepare("DELETE FROM schema_version WHERE version >= ?").run(DATE_REPAIR_MIGRATION);
+    migrate(database);
+
+    expect(new Map(listTodos(database, user("bob"), { projectId: project.id, includeDone: true }).map((each) => [each.id, each.dueAt]))).toEqual(
+      new Map([
+        [todo.id, undefined],
+        [fine.id, 7],
+      ]),
+    );
+    expect(new Map(listMilestones(database, user("bob"), project.id).map((each) => [each.name, each.dueAt]))).toEqual(
+      new Map([
+        ["Demo", undefined],
+        ["Fest", 11],
+      ]),
+    );
   });
 });
 

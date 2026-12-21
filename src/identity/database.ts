@@ -1200,6 +1200,23 @@ const MIGRATIONS: readonly Migration[] = [
        ) STRICT`,
     ],
   },
+  {
+    version: 33,
+    description: "due dates no read could hand back are cleared",
+    statements: [
+      // A due date was once taken as any finite number. A whole number past 2^53 went into the
+      // column and then failed every read of its row, because this process reads integers as
+      // JavaScript numbers and the driver will not round one: the lists it was on stopped
+      // answering, and the row could not be changed or removed, since both read it first.
+      // Dates are checked on the way in now (src/collab/moments.ts); this clears the ones
+      // already stored, which leaves each such to-do or milestone with no date rather than gone.
+      //
+      // A range rather than abs(): abs() of the smallest integer is an error in SQLite, and an
+      // error in a migration is a server that does not start.
+      "UPDATE todos SET due_at = NULL WHERE due_at NOT BETWEEN -9007199254740991 AND 9007199254740991",
+      "UPDATE milestones SET due_at = NULL WHERE due_at NOT BETWEEN -9007199254740991 AND 9007199254740991",
+    ],
+  },
 ];
 
 /** The schema version this build of Team writes and expects. */

@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createMilestone, deleteMilestone, listMilestones, MilestoneRefusal } from "../src/collab/milestones.js";
+import { createMilestone, deleteMilestone, listMilestones, MilestoneRefusal, updateMilestone } from "../src/collab/milestones.js";
 import { createReview, listReviews, ReviewRefusal, updateReview } from "../src/collab/reviews.js";
 import { createTodo, TodoRefusal, updateTodo } from "../src/collab/todos.js";
 import {
@@ -23,6 +23,9 @@ import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/pas
 import { createUser, requireUser } from "../src/identity/users.js";
 import { removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
+import { productionMethods } from "../src/team/methods/production.js";
+import type { MethodContext } from "../src/team/methods.js";
+import { TEAM_METHODS } from "../src/team/protocol.js";
 import { useTemporaryRoots } from "./temporary.js";
 
 const temporaryRoot = useTemporaryRoots("nlteam-production-");
@@ -45,6 +48,24 @@ async function team() {
   setProjectMember(database, { projectId: project.id, userId: user("vee").id, role: "viewer", addedBy: user("ada").id });
   removeProjectMember(database, project.id, user("nora").id);
   return { database, user, project };
+}
+
+function contextFor(database: DatabaseSync, name: string, published: unknown[] = []): MethodContext {
+  const user = requireUser(database, name);
+  return {
+    options: { database } as unknown as MethodContext["options"],
+    user,
+    account: { username: user.username, displayName: user.displayName } as unknown as MethodContext["account"],
+    publish: (_topic, payload) => published.push(payload),
+    connection: { id: "c", kernel: { agree: () => {}, forget: () => {}, agreed: () => true } },
+    presence: {} as MethodContext["presence"],
+  };
+}
+
+function method(name: string) {
+  const found = productionMethods().find((candidate) => candidate.name === name);
+  if (found === undefined) throw new Error(`no method ${name}`);
+  return (params: unknown, context: MethodContext) => Promise.resolve().then(() => found.handle(params, context)) as Promise<Record<string, unknown>>;
 }
 
 describe("review requests", () => {
@@ -88,6 +109,23 @@ describe("milestones", () => {
     expect(() => deleteMilestone(database, user("bob"), other.id)).toThrow(MilestoneRefusal);
     deleteMilestone(database, user("ada"), demo.id);
     expect(listMilestones(database, user("ada"), project.id).map((m) => m.name)).toEqual(["Fest"]);
+  });
+});
+
+describe("a milestone's due date", () => {
+  it("is a whole number of milliseconds a date can hold, and anything else is refused before it is stored", async () => {
+    const { database, user, project } = await team();
+    const create = method(TEAM_METHODS.milestonesCreate);
+    const update = method(TEAM_METHODS.milestonesUpdate);
+    const kept = createMilestone(database, user("ada"), { projectId: project.id, name: "Kept", revision: "r1", dueAt: 8.64e15 });
+    for (const dueAt of [1e16, 2 ** 53, 8.64e15 + 2, 1.5, -1, Number.MAX_VALUE]) {
+      await expect(create({ project: project.id, name: `at ${dueAt}`, dueAt }, contextFor(database, "ada"))).rejects.toMatchObject({ code: "bad-params" });
+      await expect(update({ milestone: kept.id, dueAt }, contextFor(database, "ada"))).rejects.toMatchObject({ code: "bad-params" });
+      expect(() => createMilestone(database, user("ada"), { projectId: project.id, name: `at ${dueAt}`, revision: "", dueAt })).toThrow(MilestoneRefusal);
+      expect(() => updateMilestone(database, user("ada"), kept.id, { dueAt })).toThrow(MilestoneRefusal);
+    }
+    // Nothing was written on the way to being refused, and the list every member reads still reads.
+    expect(listMilestones(database, user("vee"), project.id).map((milestone) => [milestone.name, milestone.dueAt])).toEqual([["Kept", 8.64e15]]);
   });
 });
 

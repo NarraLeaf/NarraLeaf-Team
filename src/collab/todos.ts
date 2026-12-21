@@ -14,6 +14,7 @@ import { integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, t
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole, visibleProjectIds } from "../projects/members.js";
 import type { TeamTodo, TeamTodoKind, TeamTodoPriority, TeamTodoStatus, TeamTodoVisibility } from "../team/protocol.js";
+import { isStorableMoment, NOT_A_MOMENT } from "./moments.js";
 
 export const TODO_STATUSES: readonly TeamTodoStatus[] = ["open", "doing", "done"];
 export const TODO_VISIBILITIES: readonly TeamTodoVisibility[] = ["private", "project"];
@@ -193,6 +194,13 @@ function refuseViewerShowing(database: DatabaseSync, actor: UserRecord, projectI
   }
 }
 
+/** Refuse a due date no read could hand back (see ./moments.ts). Absent and `null` are both no date. */
+function checkDue(dueAt: number | null | undefined): void {
+  if (dueAt !== undefined && dueAt !== null && !isStorableMoment(dueAt)) {
+    throw new TodoRefusal("bad-params", `dueAt ${NOT_A_MOMENT}, or null`);
+  }
+}
+
 /** Check that a to-do's shape holds together, for the caller making it so. */
 function checkShape(
   database: DatabaseSync,
@@ -250,6 +258,7 @@ export function createTodo(database: DatabaseSync, actor: UserRecord, input: Tod
   const kind = input.kind ?? "task";
   const locale = input.locale ?? undefined;
   const milestoneId = input.milestoneId ?? undefined;
+  checkDue(input.dueAt);
   checkShape(database, actor, { projectId, assigneeId, visibility, anchored: anchor !== undefined, kind, locale, milestoneId });
   if (visibility === "project") refuseViewerShowing(database, actor, projectId);
   const status = input.status ?? "open";
@@ -320,6 +329,7 @@ export function updateTodo(database: DatabaseSync, actor: UserRecord, id: string
   // A to-do moved to another project leaves its milestone behind.
   const milestoneId =
     input.milestoneId === undefined ? (next.projectId === current.projectId ? current.milestoneId : undefined) : (input.milestoneId ?? undefined);
+  checkDue(input.dueAt);
   checkShape(database, actor, { ...next, anchored: next.anchor !== undefined, kind, locale, milestoneId });
   if (next.visibility === "project" && (current.visibility !== "project" || next.projectId !== current.projectId)) {
     refuseViewerShowing(database, actor, next.projectId);

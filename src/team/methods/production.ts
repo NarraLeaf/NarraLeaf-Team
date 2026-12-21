@@ -5,6 +5,7 @@
  * reads parameters, asks, announces, notifies and tells the webhooks.
  */
 import { ChatRefusal, deleteChat, listChat, sendChat } from "../../collab/chat.js";
+import { isStorableMoment, NOT_A_MOMENT } from "../../collab/moments.js";
 import { mentionedAccounts, notify } from "../../collab/notifications.js";
 import { recordActivity } from "../../collab/activity.js";
 import {
@@ -121,8 +122,8 @@ function tellAccounts(context: MethodContext, written: Map<string, TeamNotificat
 function optionalTime(read: Record<string, unknown>, key: string): number | null | undefined {
   const value = read[key];
   if (value === undefined || value === null) return value;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    throw new MethodError("bad-params", `${key} has to be a time in milliseconds, or null`);
+  if (!isStorableMoment(value) || value < 0) {
+    throw new MethodError("bad-params", `${key} ${NOT_A_MOMENT}, or null`);
   }
   return value;
 }
