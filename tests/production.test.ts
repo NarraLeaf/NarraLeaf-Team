@@ -5,13 +5,17 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { setBackgroundLog } from "../src/collab/background.js";
 import { createMilestone, deleteMilestone, listMilestones, MilestoneRefusal, updateMilestone } from "../src/collab/milestones.js";
+import { Pace } from "../src/collab/pace.js";
 import { createReview, listReviews, ReviewRefusal, updateReview } from "../src/collab/reviews.js";
 import { createTodo, TodoRefusal, updateTodo } from "../src/collab/todos.js";
 import {
   checkWebhookUrl,
   createWebhook,
   deliverOne,
+  sendDelivery,
+  setWebhookFetch,
   webhookBody,
   webhooksFor,
   WebhookRefusal,
@@ -23,7 +27,7 @@ import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/pas
 import { createUser, requireUser } from "../src/identity/users.js";
 import { removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
-import { productionMethods } from "../src/team/methods/production.js";
+import { CHAT_BURST, productionMethods } from "../src/team/methods/production.js";
 import type { MethodContext } from "../src/team/methods.js";
 import { TEAM_METHODS } from "../src/team/protocol.js";
 import { useTemporaryRoots } from "./temporary.js";
@@ -196,7 +200,57 @@ describe("what a to-do asks for", () => {
   });
 });
 
+describe("the pace of a project's channel", () => {
+  it("takes a burst from one person and then asks them to slow down, and holds nobody else up", async () => {
+    const { database, user, project } = await team();
+    const other = createProject(database, { id: newProjectId(), name: "other", createdBy: user("ada").id });
+    const send = method(TEAM_METHODS.chatSend);
+    const told: unknown[] = [];
+    // A message is told to everybody with the channel open, so a loop of them is everybody's work.
+    for (let i = 0; i < CHAT_BURST; i += 1) await send({ project: project.id, body: `line ${i}` }, contextFor(database, "ada", told));
+    await expect(send({ project: project.id, body: "one too many" }, contextFor(database, "ada", told))).rejects.toMatchObject({
+      code: "unavailable",
+      message: expect.stringMatching(/slow down/),
+    });
+    expect(told).toHaveLength(CHAT_BURST);
+    expect(database.prepare("SELECT COUNT(*) AS n FROM chat_messages").get()).toEqual({ n: CHAT_BURST });
+    // It is hers in this channel: bob writes here, and she writes elsewhere.
+    await send({ project: project.id, body: "still here" }, contextFor(database, "bob"));
+    await send({ project: other.id, body: "and here" }, contextFor(database, "ada"));
+  });
+
+  it("refills at a steady rate, up to the burst and no further", () => {
+    const pace = new Pace(3, 0.5);
+    expect([pace.take("a", 0), pace.take("a", 0), pace.take("a", 0), pace.take("a", 0)]).toEqual([true, true, true, false]);
+    expect(pace.take("b", 0)).toBe(true);
+    // Asking while empty does not push the next one further off.
+    expect([pace.take("a", 1000), pace.take("a", 1999), pace.take("a", 2000), pace.take("a", 2001)]).toEqual([false, false, true, false]);
+    // A long silence is worth the burst again, not everything that could have been said in it.
+    expect([1, 2, 3, 4].map(() => pace.take("a", 3_600_000))).toEqual([true, true, true, false]);
+  });
+});
+
 describe("webhooks", () => {
+  it("log a delivery that fails where nobody is waiting, rather than ending the process", async () => {
+    const { database, user, project } = await team();
+    setWebhookFetch(async () => ({ status: 200 }));
+    createWebhook(database, user("ada"), { projectId: project.id, url: "https://a.example/", format: "json", events: ["commit"] });
+    const lines: string[] = [];
+    setBackgroundLog((line) => lines.push(line));
+    try {
+      // What a retry timer finds when it fires after the server has shut its database.
+      databases.splice(databases.indexOf(database), 1);
+      database.close();
+      sendDelivery(database, 1);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^nlteam: a webhook delivery failed: /);
+    } finally {
+      setBackgroundLog(undefined);
+      setWebhookFetch(undefined);
+    }
+  });
+
   it("post only to http and https, with no credentials in the address", () => {
     expect(checkWebhookUrl("https://hooks.example/abc?token=1")).toBe("https://hooks.example/abc?token=1");
     expect(() => checkWebhookUrl("file:///etc/passwd")).toThrow(WebhookRefusal);

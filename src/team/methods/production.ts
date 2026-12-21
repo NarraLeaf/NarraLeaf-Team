@@ -16,6 +16,7 @@ import {
   milestoneView,
   updateMilestone,
 } from "../../collab/milestones.js";
+import { Pace } from "../../collab/pace.js";
 import { APPROVAL_STATUSES, ApprovalRefusal, approvalHistory, approvalView, listApprovals, setApproval } from "../../collab/approvals.js";
 import { listLocks, lockAsset, LockRefusal, lockView, unlockAsset } from "../../collab/locks.js";
 import { deleteFilter, FilterRefusal, listFilters, saveFilter } from "../../collab/filters.js";
@@ -77,6 +78,20 @@ import {
 
 const ID_LIMIT = 128;
 const USERNAME_LIMIT = 64;
+
+/**
+ * How fast one account writes in one project's channel: this many at once, and then one every
+ * two seconds.
+ *
+ * A message costs more than its row. It is told to every member with the channel open, and
+ * everybody it names is notified and pushed to, so an account sending as fast as a socket carries
+ * them was work for the whole project and for every push service behind it, with nothing to stop
+ * it. Ten is a paragraph sent as ten lines; thirty a minute after that is faster than anybody
+ * types for long.
+ */
+export const CHAT_BURST = 10;
+const CHAT_PER_SECOND = 0.5;
+const chatPace = new Pace(CHAT_BURST, CHAT_PER_SECOND);
 const TITLE_LIMIT = 300;
 const NOTE_LIMIT = 8 * 1024;
 const NAME_LIMIT = 80;
@@ -167,6 +182,10 @@ export function productionMethods(): TeamMethod[] {
         const projectId = projectRef(context, requiredText(read, "project", ID_LIMIT));
         const body = read["body"];
         if (typeof body !== "string") throw new MethodError("bad-params", "a message has a body");
+        // `unavailable` is the code for "true now and not in a moment", which is what this is.
+        if (!chatPace.take(`${context.user.id}\u0000${projectId}`)) {
+          throw new MethodError("unavailable", "you are writing in this channel faster than it takes messages; slow down and send this one again in a few seconds");
+        }
         let message;
         try {
           message = sendChat(context.options.database, context.user, projectId, body);

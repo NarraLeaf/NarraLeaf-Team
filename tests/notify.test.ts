@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { setBackgroundLog } from "../src/collab/background.js";
 import { composeDigest, digestDue, digestJob, sendDigest } from "../src/collab/digest.js";
 import { listNotifications, notify, setNotificationAnnouncer } from "../src/collab/notifications.js";
 import { categoryOf, readPrefs, writePrefs } from "../src/collab/prefs.js";
@@ -14,6 +15,7 @@ import {
   base64url,
   encryptPayload,
   fromBase64url,
+  PUSH_IN_FLIGHT_LIMIT,
   pushNotification,
   setPushTransport,
   subscribe,
@@ -154,6 +156,68 @@ describe("web push", () => {
     const message = JSON.parse(decrypt(first.body, one).toString()) as Record<string, unknown>;
     expect(message).toMatchObject({ kind: "mention", actor: "ada", projectName: "harbour", summary: "look at scene 3" });
     expect(subscriptionCount(database, bob.id)).toBe(1);
+  });
+
+  it("has only so many pushes on their way at once, drops the rest, and says so in the log", async () => {
+    const { database, user, project } = await team();
+    setPolicy(database, WEBHOOKS_ALLOW_PRIVATE, "on");
+    const receiver = browser();
+    const bob = user("bob");
+    await subscribe(database, bob.id, { endpoint: "https://push.example.com/slow", p256dh: receiver.p256dh, auth: receiver.auth });
+    // A push service that does not answer: every delivery waits on it for as long as the timeout allows.
+    const waiting: (() => void)[] = [];
+    setPushTransport({ fetch: () => new Promise((resolve) => waiting.push(() => resolve({ status: 201 }))) });
+    const lines: string[] = [];
+    setBackgroundLog((line) => lines.push(line));
+    cleanups.push(() => setBackgroundLog(undefined));
+    const written = notify(database, [bob.id], { kind: "mention", projectId: project.id, summary: "x" }).get(bob.id)!;
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 15));
+    await settled();
+    expect(waiting).toHaveLength(1);
+
+    for (let i = 0; i < PUSH_IN_FLIGHT_LIMIT + 7; i += 1) pushNotification(database, bob.id, written);
+    await settled();
+    expect(waiting).toHaveLength(PUSH_IN_FLIGHT_LIMIT);
+    // Said once when it starts, not once a notification.
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(new RegExp(`^nlteam: push: ${PUSH_IN_FLIGHT_LIMIT} deliveries are already on their way`));
+
+    for (const answer of waiting.splice(0)) answer();
+    await settled();
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe("nlteam: push: 8 notifications were not pushed while deliveries were backed up");
+    // And then it carries on.
+    pushNotification(database, bob.id, written);
+    await settled();
+    expect(waiting).toHaveLength(1);
+    for (const answer of waiting.splice(0)) answer();
+    await settled();
+    expect(lines).toHaveLength(2);
+  });
+
+  it("logs a push that fails where nobody is waiting for it", async () => {
+    const { database, user, project } = await team();
+    const one = browser();
+    const two = browser();
+    const bob = user("bob");
+    setPolicy(database, WEBHOOKS_ALLOW_PRIVATE, "on");
+    await subscribe(database, bob.id, { endpoint: "https://push.example.com/one", p256dh: one.p256dh, auth: one.auth });
+    await subscribe(database, bob.id, { endpoint: "https://push.example.com/two", p256dh: two.p256dh, auth: two.auth });
+    const lines: string[] = [];
+    setBackgroundLog((line) => lines.push(line));
+    cleanups.push(() => setBackgroundLog(undefined));
+    // The server shuts its database while the first browser is being pushed to.
+    setPushTransport({
+      fetch: async () => {
+        databases.splice(databases.indexOf(database), 1);
+        database.close();
+        return { status: 201 };
+      },
+    });
+    notify(database, [bob.id], { kind: "mention", projectId: project.id, summary: "x" });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^nlteam: a push to an account's browsers failed: /);
   });
 
   it("refuses a subscription that is not https or whose keys are the wrong size", async () => {

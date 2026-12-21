@@ -24,6 +24,7 @@ import { integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, t
 import { findUserById, type UserRecord } from "../identity/users.js";
 import { findProjectById } from "../projects/registry.js";
 import { isPrivateAddress, parseIp, policySwitch, WEBHOOKS_ALLOW_PRIVATE } from "../identity/policy.js";
+import { detached } from "./background.js";
 import {
   TEAM_WEBHOOK_EVENTS,
   TEAM_WEBHOOK_FORMATS,
@@ -414,17 +415,25 @@ export function webhookFetch(): WebhookFetch {
 
 const retryTimers = new Map<number, NodeJS.Timeout>();
 
-/** Try a delivery, and keep trying on the schedule while it fails. */
+/**
+ * Try a delivery, and keep trying on the schedule while it fails.
+ *
+ * Nobody waits for it, and a retry is started by a timer with nobody to tell at all, so what
+ * goes wrong here is logged and goes no further: see ./background.ts.
+ */
 export function sendDelivery(database: DatabaseSync, deliveryId: number): void {
-  void attemptDelivery(database, deliveryId, fetchForEvents === undefined ? {} : { fetchImpl: fetchForEvents }).then(() => {
-    let next: WebhookDeliveryRecord | undefined;
-    try {
-      next = findWebhookDelivery(database, deliveryId);
-    } catch {
-      return;
-    }
-    if (next?.nextAt !== undefined) scheduleDelivery(database, next.id, next.nextAt);
-  });
+  detached(
+    attemptDelivery(database, deliveryId, fetchForEvents === undefined ? {} : { fetchImpl: fetchForEvents }).then(() => {
+      let next: WebhookDeliveryRecord | undefined;
+      try {
+        next = findWebhookDelivery(database, deliveryId);
+      } catch {
+        return;
+      }
+      if (next?.nextAt !== undefined) scheduleDelivery(database, next.id, next.nextAt);
+    }),
+    "a webhook delivery",
+  );
 }
 
 function scheduleDelivery(database: DatabaseSync, deliveryId: number, at: number): void {
