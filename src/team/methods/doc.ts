@@ -33,6 +33,7 @@ import {
 import { lockedAgainst } from "../../collab/locks.js";
 import { notifyWatchers, touchScenes } from "../../collab/watches.js";
 import { findUserById } from "../../identity/users.js";
+import { MAXIMUM_RAW_BYTES } from "../../web/files.js";
 import {
   boundedCount,
   MethodError,
@@ -57,6 +58,12 @@ const DEFAULT_EFFECTS = 500;
 const MAXIMUM_EFFECTS = 5000;
 /** One chunk of a base file, before base64: comfortably inside a page. */
 const BASE_CHUNK_BYTES = 512 * 1024;
+/**
+ * What a revision is named by, as the console's file route holds it to (src/web/files.ts): the id
+ * Lore gives one, or `head` for the newest this server has read. Asked here because the name is
+ * handed on to whatever opens the checkout, and nothing a client writes should be.
+ */
+const REVISION_ID = /^[A-Za-z0-9]{8,128}$/;
 
 export function docMethods(): TeamMethod[] {
   return [
@@ -200,6 +207,9 @@ export function docMethods(): TeamMethod[] {
         const read = paramsObject(params);
         const projectId = visibleProject(context, read);
         const revision = requiredText(read, "revision", ANCHOR_FIELD_LIMIT);
+        if (revision !== "head" && !REVISION_ID.test(revision)) {
+          throw new MethodError("bad-params", "revision has to be a revision id, or head");
+        }
         const path = optionalText(read, "path", ANCHOR_FIELD_LIMIT);
         const offset = read["offset"] ?? 0;
         if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
@@ -209,17 +219,33 @@ export function docMethods(): TeamMethod[] {
         if (reader === undefined) {
           throw new MethodError("unavailable", "this server reads no repositories");
         }
+        // Asked before anything is opened, let alone read: whether a path is one this method
+        // serves is a question about the path.
+        if (path !== undefined && !servedFromVersion(path)) {
+          throw new MethodError("not-found", "that version has no such document");
+        }
         const answer = await reader(projectId, revision, async (tree) => {
           if (path === undefined) {
             return {
               revision: tree.revision,
               files: tree.files
-                .filter((file) => isProjectDocumentPath(file.path) || isTeamFilePath(file.path))
+                .filter((file) => servedFromVersion(file.path))
                 .map((file) => ({ path: file.path, size: file.size })),
             };
           }
+          // The file is read whole to hand out one chunk of it, and it is read again for the
+          // next. The version's own list says how large it is before any of that, so a file
+          // nobody is handed in one piece anywhere on this server (the console's limit, the one
+          // its file route answers 413 past) is not read here half a megabyte at a time either.
+          const entry = tree.files.find((file) => file.path === path);
+          if (entry === undefined) {
+            throw new MethodError("not-found", "that version has no such document");
+          }
+          if (entry.size > MAXIMUM_RAW_BYTES) {
+            throw new MethodError("refused", "that file is larger than this server reads out of a version; it is in the project's repository");
+          }
           const bytes = await tree.read(path);
-          if (bytes === undefined || !(isProjectDocumentPath(path) || isTeamFilePath(path))) {
+          if (bytes === undefined) {
             throw new MethodError("not-found", "that version has no such document");
           }
           const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + BASE_CHUNK_BYTES));
@@ -539,6 +565,16 @@ function transferFault(content: unknown): string | undefined {
   return Object.keys(blob).every((key) => TRANSFER_FIELDS.has(key))
     ? undefined
     : "a file's transfer names its id, its digest and its size, and nothing else";
+}
+
+/** Whether a path is one `doc.files` serves out of a version: a document, or a file a team project shares. */
+function servedFromVersion(path: string): boolean {
+  try {
+    return isProjectDocumentPath(path) || isTeamFilePath(path);
+  } catch {
+    // The kernel throws at what it cannot read as a path at all, which is not a path served.
+    return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

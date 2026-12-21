@@ -5962,6 +5962,64 @@ describe("a team project's documents, with this server as their authority", () =
     expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 2 });
   });
 
+  it("reads a saved version's file only once it knows the path is one it serves, and the file one it hands out", async () => {
+    // The file was read whole into memory first and the path asked about
+    // afterwards, for every chunk of 512 KiB: any member of a project could
+    // have this server read any file of any version - a film, the repository's
+    // ignore file - as often as they cared to ask.
+    const { ada, project, team } = await withDocuments();
+    const reads: string[] = [];
+    const asked: string[] = [];
+    const files = [
+      { path: "editor/save-schema.json", size: 11 },
+      { path: "cutscenes/film.bin", size: 33 * 1024 * 1024 },
+      { path: ".loreignore", size: 4 },
+      { path: "editor/story-comments.json", size: 2 },
+    ];
+    (team.service as { readings?: unknown }).readings = {
+      revisionFiles: async (_project: string, revision: string, use: (tree: unknown) => Promise<unknown>) => {
+        asked.push(revision);
+        return use({
+          revision: "abcdef0123456789",
+          files,
+          read: async (path: string) => {
+            reads.push(path);
+            return files.some((file) => file.path === path) ? Buffer.from("{\"slots\":3}") : undefined;
+          },
+          close: async () => undefined,
+        });
+      },
+    };
+    const revision = "abcdef0123456789";
+
+    // A path this method does not serve is not read to find that out.
+    for (const path of [".loreignore", "editor/story-comments.json", "../outside", "a//b", "nowhere.txt"]) {
+      const refused = await ada.call(TEAM_METHODS.docFiles, { project, revision, path });
+      expect({ path, code: refused.code }).toEqual({ path, code: "not-found" });
+    }
+    expect(reads).toEqual([]);
+
+    // Nor is a file larger than this server hands out, which the list already gave the size of.
+    const large = await ada.call(TEAM_METHODS.docFiles, { project, revision, path: "cutscenes/film.bin" });
+    expect(large.code).toBe("refused");
+    expect(reads).toEqual([]);
+
+    // A revision is an id or `head`; anything else is not handed to the reader at all.
+    asked.length = 0;
+    for (const wrong of ["../../etc", "abc", "rev 1", "a".repeat(129), "head/../x"]) {
+      expect({ wrong, code: (await ada.call(TEAM_METHODS.docFiles, { project, revision: wrong })).code }).toEqual({ wrong, code: "bad-params" });
+    }
+    expect(asked).toEqual([]);
+
+    // What it serves, it serves as before: the list, and a file a chunk at a time.
+    const listed = await ada.value(TEAM_METHODS.docFiles, { project, revision: "head" });
+    expect((listed["files"] as { path: string }[]).map((file) => file.path)).toEqual(["editor/save-schema.json", "cutscenes/film.bin"]);
+    const file = await ada.value(TEAM_METHODS.docFiles, { project, revision, path: "editor/save-schema.json" });
+    expect(file).toMatchObject({ revision, path: "editor/save-schema.json", size: 11, offset: 0 });
+    expect(Buffer.from(file["chunk"] as string, "base64").toString("utf8")).toBe("{\"slots\":3}");
+    expect(reads).toEqual(["editor/save-schema.json"]);
+  });
+
   it("hides the capability from a server holding no authorities", async () => {
     const { ada, project } = await withTwo();
     expect(ada.hello?.capabilities).not.toContain("documents");
