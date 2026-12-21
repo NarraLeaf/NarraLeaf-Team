@@ -109,6 +109,31 @@ An organization that supplies its own certificate for the name people use remove
 this step. See
 [A certificate you already hold](operations.md#a-certificate-you-already-hold).
 
+### What the listener holds a connection to
+
+Most of what arrives on that port has presented nothing yet, so these limits are
+on the connection and not on the caller.
+
+A connection that sends nothing is closed after ten seconds, and a TLS handshake
+is given thirty. A request sent in the clear is told to use TLS and closed, on a
+deadline that sending slowly does not move. An HTTP/1.1 connection with no
+request in progress is closed after a minute; one that became a Team session is
+kept by that protocol's own heartbeat instead. A gRPC call on which nothing moves
+for two minutes is cancelled. The listener holds 2048 connections at once, and
+one HTTP/2 connection 100 calls.
+
+A message that arrives in pieces, on a gRPC call or on the socket, is put
+together at a cost that follows its length however small the pieces are.
+
+This process has no handler of last resort for an error nobody caught, and that
+is deliberate: carrying on after one is carrying on in a state nobody reasoned
+about. It also means that anything thrown inside the listener ends the server for
+everybody, so each thing a connection can cause is fenced where it happens. A
+request whose address cannot be read is answered 400. A fault while one request
+is answered ends that request. An upgrade that is refused, or reset by the other
+end, closes that socket. A call the client has already abandoned is not answered.
+A file sent as an answer is closed when the answer ends, however it ends.
+
 ### A token is verified on every call
 
 The check runs on each call, on each subscription, and on a thirty-second timer.
@@ -125,6 +150,20 @@ thirty days in which a revoked account keeps working.
 What this does not cover is the repository token, which is presented to the
 version-control server's data plane rather than to Team. That is why it lives
 fifteen minutes.
+
+Fifteen minutes is a bound only while that token cannot become the other one. A
+repository token says what it is (`use: "repository"`) and is refused wherever a
+sign-in is presented: the socket, every HTTP route that takes a bearer, and both
+exchanges. The questions the version-control server forwards about a caller are
+the only place it is taken, because what that server forwards is this token. The
+token this server's own reader signs the version-control library in with is
+marked too (`use: "reader"`): the exchanges take it and nothing else does, so the
+session file the library keeps under the storage root opens no session as
+anybody.
+
+An exchange never answers with a token that outlasts the one it was shown. A
+sign-in therefore ends when what the person was issued ends, and is renewed by
+signing in or by a refresh token, which is where a copy is noticed.
 
 ### A management subscription does not outlive its operator
 
@@ -161,7 +200,19 @@ Every refusal answers one sentence, the same for a wrong password, an account
 that is not there, one that is disabled and one belonging to a machine, and is
 held half a second before it is answered. A request whose `origin` names another
 site is refused outright; the console's door also refuses one with no `origin`,
-because what it answers is a cookie and its only client is a browser.
+because what it answers is a cookie and its only client is a browser. An origin
+is this server's when its scheme, host and port all are.
+
+An account locked after wrong passwords gets that same sentence, here and
+through single sign-on and the directory, and only the server's log says it is
+locked: a door that said "locked until" would be saying the name exists. The
+limiter counts an IPv6 caller by its /64, since one machine is handed a whole
+one. Thirty-two password checks may be waiting at once, and the next caller is
+answered 429 instead of joining them.
+
+A second-step code is asked for at the same two doors. One presented from
+inside a session, to turn the second step off or to read the recovery codes, is
+held to the same limiter and counts towards the same lock.
 
 ### A console session
 
@@ -201,10 +252,51 @@ Every token issued this way carries a `grant` claim naming one signed-in
 device, both exchanges carry it through, and Team refuses a token whose grant is
 revoked — so signing a device out (`account.devices.revoke`, or an operator's
 `admin.users.revokeTokens`) is immediate and touches no other device. Refresh
-tokens are single use and rotated; a replayed old one revokes the grant for
-both holders. Codes, refresh tokens and device codes are stored as SHA-256
+tokens are single use and rotated; a spent one presented again, however long ago
+it was replaced, revokes the grant for both holders. Codes, refresh tokens and device codes are stored as SHA-256
 hashes. Codes live five minutes and are deleted on the first redemption attempt,
 right or wrong.
+
+Revoking an account's tokens, using a reset link for it, or disabling it ends
+everything that could still become a session: its console sessions, its devices,
+an approval nobody has redeemed yet, and its API tokens, which are deleted
+rather than refused.
+
+### Single sign-on and the directory
+
+An OpenID Connect sign-in finds an account by the subject the provider issued
+for it, or, the first time, by an address the provider says it verified. It
+never matches on a username, and an address the provider does not vouch for is
+neither matched nor recorded. An account made this way, or by the directory,
+starts as a member of no project: the provider decided that somebody may sign
+in, and which projects they see is still this server's to say. A project made
+afterwards treats it as it treats every account, by `project.default_access`.
+
+The provider's answer comes back to a route nobody is signed in at, so what it
+carries is bounded: a thousand sign-ins may be waiting, the oldest goes first
+when there are more, and the state travels in a `__Secure-` cookie.
+
+A directory sign-in is an LDAP simple bind as the person, which carries the
+password as it was typed. It is sent over TLS or not at all: `ldaps://` from the
+first byte, `ldap://` after StartTLS, the directory's certificate checked either
+way. A directory that will not encrypt is sent nothing and the server's log says
+why. `sso.ldap_plaintext` is for a directory that cannot, on a network the
+operator trusts to carry passwords.
+
+### The second step and the networks
+
+`security.require_two_factor`, or the same asked of one account, holds an
+account that has not set a second step up everywhere a person does anything:
+every method of a session but the ones that set it up, approving a Studio
+sign-in or a device, both exchanges, Studio's settings, and the file routes. A
+service account is not asked at the exchanges, because nobody signs in to one.
+
+`security.allowed_networks` fences every HTTP route, the socket and both
+exchanges, so a token carried outside the networks named is no use from there.
+The machine itself is always let in, and so are the health check and the
+published signing keys, which a monitor or a verifier asks for and no person
+does. The two questions the version-control server forwards are not fenced: they
+arrive from that server, about a caller it has already heard from.
 
 ### What the web console adds
 
@@ -230,13 +322,14 @@ nothing else.
 They fall into five kinds. Each constant is named in the source and carries its
 reasoning beside it.
 
-**What one caller may send at once.** A WebSocket message may total 128 KiB,
-fragments included, and is refused on the header that announces it rather than
-after the body arrives. A sign-in body is 4 KiB. A gRPC message is four
-mebibytes, gRPC's own default, and a unary call decodes exactly one. A permission
-request may name at most sixty-four resources: each id decoded becomes a lookup,
-a written row and an RSA-signed claim, and an entry costs two bytes inside a
-four-mebibyte message.
+**What one caller may send at once.** A WebSocket message may total 128 KiB in
+at most 1024 fragments, and is refused on the header that announces it rather
+than after the body arrives. A sign-in body is 4 KiB. A gRPC request to this
+server is 256 KiB and a unary call decodes exactly one; what this server reads
+back from the version-control server keeps gRPC's own four mebibytes. A
+permission request may name at most sixty-four resources: each id decoded becomes
+a lookup, a written row and an RSA-signed claim, and an entry costs two bytes of
+the message.
 
 **What a server composes in one answer.** Every list this protocol pages carries
 a count cap and a byte budget, and a page ends at whichever comes first. The first
