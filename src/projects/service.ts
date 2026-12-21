@@ -78,8 +78,9 @@ import {
 } from "../identity/bearer.js";
 import type { IdentityConfig } from "../identity/config.js";
 import type { KeyStore } from "../identity/keys.js";
-import { storedTokenLifetimes, type TokenLifetimes } from "../identity/settings.js";
+import { storedProjectDeleters, storedTokenLifetimes, type TokenLifetimes } from "../identity/settings.js";
 import { mintToken, type ResourceClaim } from "../identity/tokens.js";
+import { isOperator } from "../identity/users.js";
 import {
   createProject,
   findProject,
@@ -674,7 +675,18 @@ function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCal
  * repository that is not one of its projects, so a repository with no row is
  * one nobody can open, including whoever just made it. loreserver forwards the
  * caller's own `authorization` header on this call, so there is somebody to
- * record it against, and it is recorded.
+ * record it against.
+ *
+ * It is recorded for an admin and for nobody else. This method is served on the
+ * same listener every client reaches, and loreserver has no credential of its
+ * own, so a call from loreserver and a call somebody made by hand with their
+ * own token look the same from here. Recording for whoever asked therefore let
+ * any account name the repository of a project that had been taken off the list
+ * and become its owner, history and all, and let it make projects where only
+ * some accounts may. Everything Studio and the console make arrives with its
+ * row already written (above), so what is left is a repository made with a
+ * version-control client directly, and putting a repository this server does
+ * not list onto the list is an admin's act everywhere else too.
  *
  * The call is answered with OK whatever happens here. The repository exists by
  * the time this arrives; failing the call would report a creation that did
@@ -710,6 +722,17 @@ async function createResource(
   const caller = await identify(context, call, undefined);
   if (caller.kind !== "identified") {
     context.log(`${about}: not recorded, ${describeRefusal(caller.reason)}`);
+    return EMPTY_MESSAGE;
+  }
+
+  if (!isOperator(caller.user.groups)) {
+    const why = "a repository this server did not make is put on its list by an admin";
+    decided(context, `${about}: not recorded for ${caller.user.username}, ${why}`, {
+      username: caller.user.username,
+      resource: resourceName(context, request.resourceId),
+      allowed: false,
+      detail: `not recorded, ${why}`,
+    });
     return EMPTY_MESSAGE;
   }
 
@@ -759,16 +782,19 @@ function availableProjectName(
 /**
  * `RebacApi/DeleteResource`: loreserver saying a repository is gone.
  *
- * One thing decides it: whether there is an account behind the call. An
- * identified caller forgets the project, and an unidentified one does not.
- * There is no narrower question to ask, because every account of this server
- * reaches every project on it — `projects.forget` says the same in as many
- * words and has no role check either — so asking who made the project, or
- * whether they still have it, would be inventing an authority this server does
- * not have anywhere else.
+ * What decides it is whether the account behind the call may delete this
+ * project: the question `projects.delete` asks, answered by the same rule (an
+ * owner, or an admin where `project.delete_by` says so). It has to be asked
+ * here as well as there. This method is served on the listener every client
+ * reaches, and loreserver has no credential of its own to tell its calls from
+ * one somebody made by hand, so "an account is behind it" was the whole test
+ * and any account, a viewer included, could take any project off the list with
+ * its members, comments and threads. A deletion this server started arrives
+ * carrying the token of whoever was allowed to start it, so it passes; and
+ * `deleteForever` takes the row itself when this call did not.
  *
- * What identification buys is that the row only ever goes on somebody's behalf.
- * Of the two ways to be wrong, the stale row is the safer: a project this
+ * The row only ever goes on somebody's behalf, and on the behalf of somebody
+ * who may. Of the two ways to be wrong, the stale row is the safer: a project this
  * server holds a row for and loreserver has no repository for denies nobody
  * anything and is one command to take off, while a row dropped on a call from
  * nobody at all would take away everybody's access to a repository that may
@@ -801,6 +827,23 @@ async function deleteResource(context: AuthorizationContext, call: GrpcCall): Pr
     const why = describeRefusal(caller.reason);
     decided(context, `auth: delete resource ${who} ${asked}: kept, ${why}`, {
       username: UNIDENTIFIED_ACCOUNT,
+      resource: project.name,
+      allowed: false,
+      detail: `kept, ${why}`,
+    });
+    return EMPTY_MESSAGE;
+  }
+
+  // The rule `mayRemoveProject` (./answers.ts) applies for `projects.delete`,
+  // written out here because that module answers the protocol and this one
+  // must not come to depend on it.
+  const role = projectRole(context.database, project.id, caller.user);
+  const mayDelete =
+    storedProjectDeleters(context.database) === "admins" ? isOperator(caller.user.groups) : role === "owner";
+  if (!mayDelete) {
+    const why = "that account may not delete this project";
+    decided(context, `auth: delete resource ${who} ${asked}: kept, ${why}`, {
+      username: who,
       resource: project.name,
       allowed: false,
       detail: `kept, ${why}`,
