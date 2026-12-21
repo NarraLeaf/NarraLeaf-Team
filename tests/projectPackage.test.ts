@@ -9,7 +9,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { isLeftOut, packagePath, ProjectPackageError, readProjectPackage } from "../src/projects/package.js";
+import { decodeMsgpack, MsgpackBudgetError } from "../src/projects/msgpack.js";
+import { isLeftOut, PACKAGE_FILE_LIMIT, packagePath, ProjectPackageError, readProjectPackage } from "../src/projects/package.js";
 import { encodeMsgpack } from "./msgpack-fixture.js";
 import { useTemporaryRoots } from "./temporary.js";
 
@@ -107,6 +108,101 @@ describe("reading a project package", () => {
     expect(read.files.map((file) => file.path)).toEqual(["game.nlproj", ".loreignore"]);
     expect(read.leftOut).toBe(4);
   });
+});
+
+describe("a package whose index is built to cost more than it weighs", () => {
+  // Any account that may make a project may upload a package, and by default
+  // that is every account. The index is the one part of a package this server
+  // holds in memory, so it is the part that has to be bounded by something
+  // other than its length: see INDEX_VALUE_BUDGET in src/projects/package.ts.
+
+  /** A package with no files in it and these bytes for an index. */
+  function withIndex(index: Buffer): Buffer {
+    const trailer = Buffer.alloc(4);
+    trailer.writeUInt32LE(index.length, 0);
+    return Buffer.concat([MAGIC, index, trailer]);
+  }
+
+  /**
+   * An index naming `count` empty files `f0000000.txt`, `f0000001.txt` and on, after the project
+   * file, and as many directories. Written straight into one buffer: the fixture encoder makes a
+   * buffer per value, and this is a million of them.
+   */
+  function indexOf(count: number): Buffer {
+    const envelope = encodeMsgpack({
+      format: "narraleaf-studio.project-package",
+      version: 2,
+      createdAt: "2026-11-25T00:00:00.000Z",
+      projectName: "Demo",
+      projectIdentifier: "com.example.demo",
+    });
+    // The envelope's map header says five fields; two lists follow, so it becomes seven.
+    envelope.writeUInt8(0x87, 0);
+    const list = (name: string, length: number): Buffer => {
+      const header = Buffer.alloc(1 + name.length + 5);
+      header.writeUInt8(0xa0 | name.length, 0);
+      header.write(name, 1, "latin1");
+      header.writeUInt8(0xdd, 1 + name.length);
+      header.writeUInt32BE(length, 2 + name.length);
+      return header;
+    };
+    const directory = (index: number): Buffer => encodeMsgpack(`d${String(index).padStart(7, "0")}`);
+    const file = (path: string): Buffer => encodeMsgpack({ path, size: 0 });
+
+    const directories = Buffer.concat(Array.from({ length: count }, (_, index) => directory(index)));
+    const files = Buffer.concat([
+      file("game.nlproj"),
+      ...Array.from({ length: count - 1 }, (_, index) => file(`f${String(index).padStart(7, "0")}.txt`)),
+    ]);
+    return Buffer.concat([envelope, list("directories", count), directories, list("files", count), files]);
+  }
+
+  it("refuses an index of nothing but empty maps, before decoding it", async () => {
+    // 4 MiB of upload that was 770 MiB of heap, and 25 MiB that was the end of
+    // the process: running out of heap is not an error anything here catches.
+    const count = 4 * 1024 * 1024;
+    const bomb = Buffer.alloc(5 + count, 0x80);
+    bomb.writeUInt8(0xdd, 0);
+    bomb.writeUInt32BE(count, 1);
+    const path = await onDisk(withIndex(bomb));
+
+    const started = performance.now();
+    const refusal = await readProjectPackage(path).catch((error: unknown) => error);
+    const elapsed = performance.now() - started;
+
+    expect(refusal).toBeInstanceOf(ProjectPackageError);
+    expect((refusal as Error).message).toContain("more files than this server takes");
+    // Reading four mebibytes back off the disk is inside this figure, which is
+    // why it is not smaller. Undefended the decode alone was 580 ms.
+    expect(elapsed).toBeLessThan(400);
+  });
+
+  it("counts what Studio writes the way the budget assumes", () => {
+    // The arithmetic beside INDEX_VALUE_BUDGET, checked against an index Studio
+    // encoded: fifteen values of envelope, five a file, one a directory. This
+    // package has four files and two directories.
+    const bytes = Buffer.from(STUDIO_PACKAGE_BASE64, "base64");
+    const length = bytes.readUInt32LE(bytes.length - 4);
+    const index = bytes.subarray(bytes.length - 4 - length, bytes.length - 4);
+    const values = 15 + 4 * 5 + 2;
+
+    expect(() => decodeMsgpack(index, values)).not.toThrow();
+    expect(() => decodeMsgpack(index, values - 1)).toThrow(MsgpackBudgetError);
+  });
+
+  // These two build and read an index of two hundred thousand files, which is a second and a
+  // half on a machine with nothing else to do and several times that beside the rest of the
+  // suite. The time allowed is for that, and is not a figure either is held to.
+  it("takes a package of as many files as a package may hold, and as many directories", async () => {
+    const read = await readProjectPackage(await onDisk(withIndex(indexOf(PACKAGE_FILE_LIMIT))));
+
+    expect(read.files).toHaveLength(PACKAGE_FILE_LIMIT);
+  }, 60_000);
+
+  it("refuses one file more than that, and says it is the number of files", async () => {
+    await expect(readProjectPackage(await onDisk(withIndex(indexOf(PACKAGE_FILE_LIMIT + 1)))))
+      .rejects.toThrow(`more files than this server takes (the most is ${PACKAGE_FILE_LIMIT.toLocaleString("en-US")})`);
+  }, 60_000);
 });
 
 describe("package paths", () => {

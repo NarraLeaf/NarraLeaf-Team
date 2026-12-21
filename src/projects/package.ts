@@ -26,7 +26,7 @@ import { mkdir, open, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { pipeline } from "node:stream/promises";
 
-import { decodeMsgpack, MsgpackError } from "./msgpack.js";
+import { decodeMsgpack, MsgpackBudgetError, MsgpackError } from "./msgpack.js";
 
 export const PROJECT_PACKAGE_EXTENSION = ".nlspkg";
 const PROJECT_PACKAGE_FORMAT = "narraleaf-studio.project-package";
@@ -37,6 +37,54 @@ const BODY_OFFSET = 8;
 const INDEX_LENGTH_SIZE = 4;
 /** An index is names and sizes; one larger than this is not a project's. */
 const INDEX_LIMIT = 64 * 1024 * 1024;
+
+/**
+ * The most files one package may name.
+ *
+ * {@link INDEX_LIMIT} does not say this. An entry with a one-letter path is
+ * fourteen bytes, so sixty-four mebibytes of index is room for 4.8 million
+ * entries, and every one of them becomes objects in this process before a
+ * single byte of a file is looked at.
+ *
+ * Two hundred thousand, which is the number of entries this server's own reader
+ * will walk in one revision (`TREE_ENTRY_LIMIT` in ./read.ts, directories
+ * counted). A package past it could only become a project whose every count
+ * reads as unknown, so nothing honest is refused here that would have worked
+ * afterwards. A real project is far below it either way: a file per asset and a
+ * few hundred documents, where a long, fully voiced game has tens of thousands
+ * of assets.
+ */
+export const PACKAGE_FILE_LIMIT = 200_000;
+
+/**
+ * How many MessagePack values an index is decoded to (see ./msgpack.ts for why
+ * a reader is told).
+ *
+ * Worked out from what Studio writes rather than from what a host can spare.
+ * A file's entry is a map of a path and a size: the map, two names and two
+ * values, five in all. A directory is one string in a list. Around them is an
+ * envelope of seven fields, fifteen values with their names and the map that
+ * holds everything (the two lists are two of the seven); sixty-four leaves room
+ * for a Studio that adds some. So an index at {@link PACKAGE_FILE_LIMIT}, with
+ * as many directories as files, holds:
+ *
+ *     200,000 x 5  +  200,000  +  64  =  1,200,064
+ *
+ * The budget is for the whole index and not for each entry, so an entry that
+ * grows a third field in a later Studio is still read in every package that is
+ * not already most of the way to the file limit.
+ *
+ * What it bounds: at the 190 bytes of heap an empty map was measured to cost, an
+ * index written to spend all of it is about 220 MiB and under a fifth of a
+ * second, three or four times what the largest honest package costs. Unbounded,
+ * the 64 MiB an index may weigh asked for 12 GiB, and a process that runs out
+ * of heap is not refusing anything: it is gone, with every session it held.
+ */
+const INDEX_VALUE_BUDGET = PACKAGE_FILE_LIMIT * 5 + PACKAGE_FILE_LIMIT + 64;
+
+/** Said of a package whose index names, or is built to look as if it names, too much. */
+const TOO_MANY_FILES =
+  `that package holds more files than this server takes (the most is ${PACKAGE_FILE_LIMIT.toLocaleString("en-US")})`;
 
 /** A package that cannot become a project, with the sentence a person reads. */
 export class ProjectPackageError extends Error {
@@ -99,8 +147,10 @@ export async function readProjectPackage(path: string): Promise<ProjectPackage> 
     await handle.read(indexBytes, 0, indexLength, length - INDEX_LENGTH_SIZE - indexLength);
     let index: unknown;
     try {
-      index = decodeMsgpack(indexBytes);
+      index = decodeMsgpack(indexBytes, INDEX_VALUE_BUDGET);
     } catch (error) {
+      // Too much is not the same as damaged, and exporting again does not cure it.
+      if (error instanceof MsgpackBudgetError) throw new ProjectPackageError(TOO_MANY_FILES);
       if (error instanceof MsgpackError) throw new ProjectPackageError("that package is damaged or incomplete");
       throw error;
     }
@@ -118,6 +168,10 @@ function describe(index: unknown, bodyLength: number): ProjectPackage {
   const entries = read["files"];
   if (!Array.isArray(entries)) {
     throw new ProjectPackageError("that package is damaged or incomplete");
+  }
+  // Before the loop, which makes a record and a set entry for every one of them.
+  if (entries.length > PACKAGE_FILE_LIMIT) {
+    throw new ProjectPackageError(TOO_MANY_FILES);
   }
 
   let offset = BODY_OFFSET;
