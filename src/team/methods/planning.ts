@@ -17,6 +17,7 @@ import {
   checkBody,
   deleteTemplate,
   listTemplates,
+  ownsAProject,
   saveTemplate,
   TEMPLATE_DESCRIPTION_LIMIT,
   TEMPLATE_NAME_LIMIT,
@@ -193,9 +194,11 @@ export function planningMethods(): TeamMethod[] {
     {
       name: TEAM_METHODS.templatesList,
       capability: "templates",
-      handle: (_params: unknown, context: MethodContext) => ({
-        templates: listTemplates(context.options.database).map((template) => templateView(context.options.database, template)),
-      }),
+      handle: (_params: unknown, context: MethodContext) => {
+        // What is in a template is for whoever could keep one or apply one; the rest read its name.
+        const full = mayCreateProjects(context) || ownsAProject(context.options.database, context.user);
+        return { templates: listTemplates(context.options.database, full).map((template) => templateView(context.options.database, template)) };
+      },
     },
     {
       name: TEAM_METHODS.templatesSave,
