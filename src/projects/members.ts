@@ -18,6 +18,17 @@
  * An operator — an account in the admin group — is the owner of every project,
  * with or without a row, so that nobody can lock the administrators out of
  * what they administer.
+ *
+ * ❗ **A caller that reaches only some projects has no role in any other.** An
+ * API token may name the projects it is for, and a session opened with one
+ * carries them as `reach` on the account it is handed (src/team/session.ts).
+ * Every question here that is asked of an account is asked of that reach first:
+ * a project outside it answers as a project the account has nothing to do with,
+ * an operator's included. It is asked here, and before the operator shortcut,
+ * because here is where every handler already asks — a project is reached by
+ * its own id, by a thread's, a room's, a record's, by a name, or by a list
+ * across projects, and a check made of one parameter called `project` on the
+ * way in was a check on one of those.
  */
 import type { DatabaseSync } from "node:sqlite";
 
@@ -113,12 +124,30 @@ function toMember(row: Row): ProjectMember {
   };
 }
 
+/** Whether a caller is kept to some projects and this is not one of them. */
+function outsideReach(user: UserRecord, projectId: string): boolean {
+  return user.reach !== undefined && !user.reach.has(projectId);
+}
+
+/** A set of project ids, less whatever a caller kept to some projects does not reach. */
+function withinReach(user: UserRecord, projectIds: Set<string>): Set<string> {
+  if (user.reach === undefined) {
+    return projectIds;
+  }
+  const reach = user.reach;
+  return new Set([...projectIds].filter((id) => reach.has(id)));
+}
+
 /** The role an account has in a project, or undefined if it has none. */
 export function projectRole(
   database: DatabaseSync,
   projectId: string,
   user: UserRecord,
 ): ProjectRole | undefined {
+  // Before anything else, the operator's shortcut included: see the note at the top of this file.
+  if (outsideReach(user, projectId)) {
+    return undefined;
+  }
   if (isOperator(user.groups)) {
     return "owner";
   }
@@ -210,7 +239,7 @@ export function visibleProjectIds(database: DatabaseSync, user: UserRecord): Set
   const rows = isOperator(user.groups)
     ? database.prepare("SELECT id AS project_id FROM projects").all()
     : database.prepare("SELECT project_id FROM project_members WHERE user_id = ?").all(user.id);
-  return new Set(rows.map((row) => textColumn(row as Row, "project_id")));
+  return withinReach(user, new Set(rows.map((row) => textColumn(row as Row, "project_id"))));
 }
 
 /** The ids of the projects whose repository an account may open. */
@@ -223,7 +252,7 @@ export function repositoryProjectIds(database: DatabaseSync, user: UserRecord): 
              AND (role = 'owner' OR (role = 'editor' AND areas IS NULL))`,
         )
         .all(user.id);
-  return new Set(rows.map((row) => textColumn(row as Row, "project_id")));
+  return withinReach(user, new Set(rows.map((row) => textColumn(row as Row, "project_id"))));
 }
 
 /**

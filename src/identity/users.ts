@@ -59,6 +59,12 @@ export interface UserRecord {
   readonly deletedAt?: number;
   /** Until when sign-ins are refused after too many wrong passwords, or by an operator. */
   readonly lockedUntil?: number;
+  /**
+   * The only projects this caller reaches, by id, when it signed in with a credential that names
+   * its projects (an API token); absent for the account as a whole. Never stored: src/team/session.ts
+   * sets it, and src/projects/members.ts answers "no role" for any project outside it.
+   */
+  readonly reach?: ReadonlySet<string>;
 }
 
 /** Raised when a username does not fit the rules. */

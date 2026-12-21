@@ -49,7 +49,7 @@ import {
   type TeamErrorCode,
   type TeamServerFrame,
 } from "./protocol.js";
-import { findProjectById } from "../projects/registry.js";
+import { findProject, findProjectById } from "../projects/registry.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import { docTopicProject, isAdminTopic, judgeTopic, liveSessionOfTopic, projectOfTopic, SUBSCRIPTION_LIMIT } from "./topics.js";
 import { CLOSE, type WebSocketConnection } from "./websocket.js";
@@ -654,9 +654,16 @@ export class TeamSession implements HubSession {
       return undefined;
     }
     this.limits = identified.limits;
-    this.withdrawManagement(identified.user);
-    this.withdrawProjects(identified.user);
-    return identified.user;
+    // A credential that names its projects is that account in those projects and nobody anywhere
+    // else. Said on the account every handler is handed, rather than checked here against what a
+    // call names, because a call names a project in more ways than this could list: see `reach`
+    // on UserRecord and the note at the top of src/projects/members.ts.
+    const user: UserRecord = identified.limits?.projects === undefined
+      ? identified.user
+      : { ...identified.user, reach: new Set(identified.limits.projects) };
+    this.withdrawManagement(user);
+    this.withdrawProjects(user);
+    return user;
   }
 
   private fail(id: number, code: TeamErrorCode, message: string): void {
@@ -690,10 +697,31 @@ export function readsOnly(method: string): boolean {
  * The refusal for one call that its credential or this server's policy does not
  * allow, or undefined.
  *
- * Two rules. An API token never reaches the management plane or makes tokens,
+ * Three rules. An API token never reaches the management plane or makes tokens,
  * reads only unless it was made to write, and reaches only the projects it
- * names. And while `security.require_two_factor` is on, an account without a
- * second factor can do nothing but set one up.
+ * names. While `security.require_two_factor` is on, an account without a second
+ * factor can do nothing but set one up - by whatever credential it is calling:
+ * a token made before the rule, or before the factor was reset, is the same
+ * account without one. And an archived project is read-only.
+ *
+ * ⚠ **The two sentences about a project are said only of a project the account
+ * can see.** This runs before the handler has asked whether the caller has any
+ * role in what it named, so "that project is archived" and "this token does not
+ * reach that project" were each an answer to somebody with no place in it: that
+ * it is there, and of the first, that it was put away. For a project the
+ * account has no role in, or a reference that names nothing, nothing is said
+ * here and the handler says what it says of either - that there is none.
+ *
+ * That leaves nothing open. The token's projects are also the caller's `reach`
+ * (see `identify`), so a handler asking about a project outside them is
+ * answered "no role" wherever it asks; and a project the account cannot see is
+ * one a session with no token at all could not have written to either.
+ *
+ * ⚠ **What this knows of the call is one parameter, `project`.** A call that
+ * names a project another way - by a thread's id, a to-do's, a build's - is not
+ * seen here. The token's reach is carried by the account for that reason. The
+ * archived rule is not carried by anything yet: a write addressed by the id of
+ * something inside an archived project is not refused here.
  */
 export function gateCall(
   database: DatabaseSync,
@@ -704,12 +732,13 @@ export function gateCall(
 ): string | undefined {
   const ref =
     params !== null && typeof params === "object" ? (params as Record<string, unknown>)["project"] : undefined;
-  const project =
-    typeof ref === "string"
-      ? (database.prepare("SELECT id, archived_at FROM projects WHERE id = ? OR name = ?").get(ref, ref) as
-          | Record<string, unknown>
-          | undefined)
-      : undefined;
+  // As a handler will find it: an id in whatever case it was written, or a name. Looked up any
+  // other way, a reference this misses is one the handler then finds, and the rules below were
+  // never asked of it.
+  const project = typeof ref === "string" ? findProject(database, ref) : undefined;
+  // The account's own place in it, whatever the credential reaches.
+  const { reach: _reach, ...account } = user;
+  const seen = project !== undefined && maySeeProject(database, project.id, account);
   if (limits !== undefined) {
     if (method.startsWith("admin.") || method.startsWith("account.")) {
       return "an API token does not reach the management plane or this account's own settings";
@@ -717,13 +746,11 @@ export function gateCall(
     if (!limits.write && !readsOnly(method)) {
       return "this API token reads only";
     }
-    if (limits.projects !== undefined && typeof ref === "string") {
-      const id = project === undefined ? ref : String(project["id"]);
-      if (!limits.projects.includes(id)) {
-        return "this API token does not reach that project";
-      }
+    if (limits.projects !== undefined && project !== undefined && seen && !limits.projects.includes(project.id)) {
+      return "this API token does not reach that project";
     }
-  } else if (
+  }
+  if (
     !method.startsWith("account.totp.") &&
     !method.startsWith("server.") &&
     // So a client can say why it is being held, and by whom.
@@ -737,7 +764,8 @@ export function gateCall(
   // and the only thing done to it is bringing it back or removing it.
   if (
     project !== undefined &&
-    project["archived_at"] !== null &&
+    seen &&
+    project.archivedAt !== undefined &&
     !readsOnly(method) &&
     !ARCHIVE_EXEMPT.has(method)
   ) {

@@ -410,7 +410,12 @@ export function listAccessRequests(
           )
           .all(viewer.id, ...projectArgs, viewer.id, options.limit)
   ).map((row) => toRecord(row as Row));
-  return { mine, toDecide };
+  // A caller kept to some projects (an API token that names them) is shown what is about those
+  // and nothing else of the account's: not its requests to join other projects, not the requests
+  // other people made of projects it owns elsewhere, not leave to make projects.
+  const reached = (record: AccessRecord): boolean =>
+    viewer.reach === undefined || (record.projectId !== undefined && viewer.reach.has(record.projectId));
+  return { mine: mine.filter(reached), toDecide: toDecide.filter(reached) };
 }
 
 /**
@@ -428,7 +433,9 @@ export function discoverableProjects(
   viewer: UserRecord,
   limit: number,
 ): { id: string; name: string; description: string }[] {
-  if (isOperator(viewer.groups)) return [];
+  // An operator is in every project already. A caller kept to some projects is not shown the
+  // others to ask about: what it was made for is on its list.
+  if (isOperator(viewer.groups) || viewer.reach !== undefined) return [];
   return (
     database
       .prepare(

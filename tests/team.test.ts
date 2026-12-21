@@ -90,6 +90,7 @@ import {
   type AuthorizeRequest,
 } from "../src/identity/oauth.js";
 import { createHash } from "node:crypto";
+import { createApiToken } from "../src/identity/apitokens.js";
 import { ACCESS_ASKS_PER_HOUR } from "../src/collab/access.js";
 import {
   createProject,
@@ -6589,6 +6590,61 @@ describe("account policies", () => {
     expect((await ada.call(TEAM_METHODS.adminPoliciesSave, { name: "", policy: {} })).code).toBe("bad-params");
     await ada.value(TEAM_METHODS.adminPoliciesSave, { name: "same", policy: {} });
     expect((await ada.call(TEAM_METHODS.adminPoliciesSave, { name: "same", policy: {} })).code).toBe("bad-params");
+  });
+});
+
+describe("a session opened with an API token that names its projects", () => {
+  it("is its account in those projects and nobody in any other, however the other is reached", async () => {
+    // The token's list was asked about once, on the way in, of the one
+    // parameter called `project`. A thread, a comment or an attached record of
+    // another project is reached by its own id, and a list across projects by
+    // no parameter at all: each was answered by what the account may do.
+    const team = await harness();
+    const adaId = await account(team.database, "ada");
+    const first = createProject(team.database, { id: newProjectId(), name: "lighthouse", description: "", createdBy: adaId });
+    const second = createProject(team.database, { id: newProjectId(), name: "harbour", description: "", createdBy: adaId });
+    const ada = await team.connect(team.tokenFor("ada"));
+    const opened = await ada.value(TEAM_METHODS.threadsCreate, {
+      project: second.id,
+      anchor: { document: "story/act-one.json" },
+      body: "said in harbour",
+    });
+    const thread = (opened["thread"] as { id: string }).id;
+    const comment = (opened["comment"] as { id: string }).id;
+    const attached = await ada.value(TEAM_METHODS.overlayPut, {
+      project: second.id,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const record = (attached["record"] as { id: string }).id;
+
+    const token = createApiToken(team.database, adaId, { name: "ci", projects: [first.id], write: true });
+    const scoped = await team.connect(token.token);
+
+    // A list across projects is the projects it names.
+    const listed = (await scoped.value(TEAM_METHODS.projectsList))["projects"] as { id: string }[];
+    expect(listed.map((project) => project.id)).toEqual([first.id]);
+
+    // Something inside the other project, by its own id, is not there.
+    expect((await scoped.call(TEAM_METHODS.threadsGet, { thread })).code).toBe("not-found");
+    expect((await scoped.call(TEAM_METHODS.threadsReply, { thread, body: "from a token kept elsewhere" })).code).toBe("not-found");
+    expect((await scoped.call(TEAM_METHODS.commentsEdit, { comment, body: "rewritten" })).code).toBe("not-found");
+    expect((await scoped.call(TEAM_METHODS.overlayPut, { id: record, anchor: { revision: "rev-2" }, body: "{\"mine\":1}" })).code).toBe("not-found");
+    expect(await scoped.value(TEAM_METHODS.overlayDrop, { id: record })).toEqual({});
+    expect((await scoped.send("subscribe", { topic: `project:${second.id}/threads` })).code).toBeDefined();
+
+    // Named by the parameter the gate reads, the account is told why - it is its own project.
+    const named = await scoped.call(TEAM_METHODS.projectsGet, { project: second.id });
+    expect(named.code).toBe("refused");
+    expect(named.message).toContain("does not reach");
+
+    // Nothing in harbour moved, and the project the token is for answers as it always did.
+    const after = await ada.value(TEAM_METHODS.threadsGet, { thread });
+    expect((after["comments"] as { body: string }[]).map((one) => one.body)).toEqual(["said in harbour"]);
+    expect(((await ada.value(TEAM_METHODS.overlayList, { project: second.id }))["records"] as { body: string }[]).map((one) => one.body)).toEqual(["{}"]);
+    expect(await scoped.value(TEAM_METHODS.threadsList, { project: first.id })).toHaveProperty("threads");
+    expect((await scoped.value(TEAM_METHODS.projectsGet, { project: first.id }))["project"]).toMatchObject({ id: first.id });
   });
 });
 
