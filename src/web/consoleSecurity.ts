@@ -36,6 +36,7 @@ import { findProject } from "../projects/registry.js";
 import type { TeamService } from "../team/service.js";
 import { sameOrigin } from "./origin.js";
 import { answering, onlyMethods, readJson, refuse, sendJson } from "./studio.js";
+import { decodeSegment, UNREADABLE_TARGET } from "./target.js";
 
 const API_PREFIX = "/api/console/v1";
 export const CONSOLE_RESET_PATH = `${API_PREFIX}/reset`;
@@ -88,12 +89,24 @@ export function serveConsoleSecurity(service: TeamService, request: IncomingMess
     answering(service, response, oidcCallback(service, request, response));
     return true;
   }
+  // Both names are decoded before anybody has been asked who they are, in the
+  // listener's own callback, so an escape that is not one (`%zz`) is answered
+  // rather than thrown: an exception here would end the process.
   if (path.startsWith(BACKUPS_PREFIX)) {
-    answering(service, response, downloadBackup(service, request, response, decodeURIComponent(path.slice(BACKUPS_PREFIX.length))));
+    const name = decodeSegment(path.slice(BACKUPS_PREFIX.length));
+    if (name === undefined) {
+      refuse(response, 400, UNREADABLE_TARGET);
+      return true;
+    }
+    answering(service, response, downloadBackup(service, request, response, name));
     return true;
   }
   if (path.startsWith(PROJECTS_PREFIX) && path.endsWith("/export")) {
-    const ref = decodeURIComponent(path.slice(PROJECTS_PREFIX.length, -"/export".length));
+    const ref = decodeSegment(path.slice(PROJECTS_PREFIX.length, -"/export".length));
+    if (ref === undefined) {
+      refuse(response, 400, UNREADABLE_TARGET);
+      return true;
+    }
     answering(service, response, downloadExport(service, request, response, ref));
     return true;
   }

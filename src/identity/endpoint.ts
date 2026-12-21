@@ -145,7 +145,16 @@ export class IdentityEndpoint {
       // The path is taken apart with the URL parser rather than compared as a
       // string, so a query string or an escaped separator cannot make one route
       // look like another. The same reasoning as src/web/router.ts.
-      const path = new URL(request.url ?? "/", "http://team.invalid").pathname;
+      // Caught here rather than left to throw: the loopback is reachable by
+      // anything on this machine, a browser page included, and an exception in
+      // this callback would end the whole process.
+      let path: string;
+      try {
+        path = new URL(request.url ?? "/", "http://team.invalid").pathname;
+      } catch {
+        sendJson(response, 400, { error: "that request names an address this server cannot read" });
+        return;
+      }
       if (!serveIdentityRoutes(options, request, response, path)) {
         sendJson(response, 404, { error: "not found" });
       }

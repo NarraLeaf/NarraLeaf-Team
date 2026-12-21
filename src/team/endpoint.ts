@@ -57,6 +57,7 @@ import {
 import { TeamSession, type SessionIdentity } from "./session.js";
 import { describeWebSessionRefusal, identifyWebSession, webSessionCookie } from "../identity/websessions.js";
 import { remoteAddressOf, sameOrigin } from "../web/origin.js";
+import { pathOf, UNREADABLE_TARGET } from "../web/target.js";
 import { addressAllowed } from "../identity/policy.js";
 import { API_TOKEN_PREFIX, identifyApiToken } from "../identity/apitokens.js";
 import { completeUpgrade, isWebSocketUpgrade, refuseUpgrade } from "./websocket.js";
@@ -247,7 +248,13 @@ export function createTeamSocket(options: TeamSocketOptions): TeamSocket {
   );
 
   const handleUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): boolean => {
-    const path = new URL(request.url ?? "/", "http://team.invalid").pathname;
+    // Read through the helper that cannot throw: this runs in the listener's
+    // `upgrade` callback, where an exception would end the process.
+    const path = pathOf(request);
+    if (path === undefined) {
+      refuseUpgrade(socket, 400, UNREADABLE_TARGET);
+      return true;
+    }
     if (path !== TEAM_SOCKET_PATH) {
       return false;
     }
