@@ -78,6 +78,7 @@ import {
 } from "../identity/bearer.js";
 import type { IdentityConfig } from "../identity/config.js";
 import type { KeyStore } from "../identity/keys.js";
+import { addressAllowed } from "../identity/policy.js";
 import { storedTokenLifetimes, type TokenLifetimes } from "../identity/settings.js";
 import { mintToken, type ResourceClaim } from "../identity/tokens.js";
 import { SECOND_STEP_FIRST_MESSAGE, secondStepOwed } from "../identity/totp.js";
@@ -296,33 +297,71 @@ function refusedResource(
 const SIGNING_IN = { accept: ["reader"] as const };
 
 /**
+ * The address out of a call's `peer`, or undefined where there was none.
+ *
+ * `peer` is `address:port`, composed for a log line (src/grpc/server.ts), and
+ * an IPv6 address is mostly colons, so the port is whatever follows the last
+ * one. A connection that had gone before its address was read is written `?`.
+ */
+function peerAddress(peer: string): string | undefined {
+  const cut = peer.lastIndexOf(":");
+  const address = cut < 0 ? peer : peer.slice(0, cut);
+  return address === "" || address === "?" ? undefined : address;
+}
+
+/**
  * Refuse an exchange to a caller this server's sign-in rules hold, whoever
  * they proved to be.
  *
  * The two exchanges are where a client signs in for version control, and they
- * were the one sign-in that asked nothing but the token: the socket and the
- * password door both hold an account that is asked for a second step and has
- * not set one up, and these went on handing it sessions and repository tokens.
+ * were the one sign-in that asked nothing but the token. The console, the API
+ * and the socket are all behind `security.allowed_networks`; the socket and
+ * the password door both hold an account that is asked for a second step and
+ * has not set one up. These went on handing out sessions and repository tokens
+ * to a token presented from anywhere, for an account in either state.
  *
- * Asked after the caller is identified, because the answer is about an
- * account. That also makes the sentence safe to say: only somebody holding a
- * token for the account hears it, and they could already ask this server who
+ * The network is the one that matters most here. What these take is a token,
+ * and a token is the thing that leaves the building, in a laptop bag or a
+ * build log. A fence that stops at the console leaves a carried-off token
+ * worth every repository its account can open.
+ *
+ * Asked after the caller is identified, because the second answer is about an
+ * account. That also makes the sentences safe to say: only somebody holding a
+ * token for the account hears them, and they could already ask this server who
  * they are.
  *
- * This server's own reader is not asked. It exchanges in the name of a
+ * This server's own reader is asked neither. It exchanges in the name of a
  * project's owner because a repository is read as somebody who may open it,
- * not because that person is signing in from anywhere, and holding it would
- * make whether Team can show a project's files to anybody depend on one
- * person's authenticator app.
+ * not because that person is signing in from anywhere. It reaches this
+ * endpoint at the address clients are told, so from the machine's own public
+ * address or its router's, which nobody thinks to name as an allowed network;
+ * and holding it for a second step would make whether Team can show a
+ * project's files to anybody depend on one person's authenticator app.
+ *
+ * The questions loreserver asks do not come through here at all. They are
+ * about a caller rather than from one, and where loreserver runs is the
+ * operator's arrangement, not a network to fence.
  */
 function holdExchange(
   context: AuthorizationContext,
+  call: GrpcCall,
   caller: Extract<CallerIdentification, { kind: "identified" }>,
   exchange: "exchange" | "multiresource",
   resource: string,
 ): void {
   if (caller.claims.use === "reader") {
     return;
+  }
+  if (!addressAllowed(context.database, peerAddress(call.peer))) {
+    const why = `${peerAddress(call.peer) ?? "an unknown address"} is not a network this server takes requests from`;
+    decided(context, `auth: ${exchange} ${caller.user.username}: refused, ${why}`, {
+      username: caller.user.username,
+      resource,
+      allowed: false,
+      detail: why,
+    });
+    // The sentence the console and the socket answer with.
+    throw new GrpcStatusError(GRPC_PERMISSION_DENIED, "this server does not take requests from your network");
   }
   if (secondStepOwed(context.database, caller.user)) {
     const why = "two-step sign-in is required for this account and not set up";
@@ -545,7 +584,7 @@ function exchangeExternalToken(context: AuthorizationContext, call: GrpcCall): B
     );
   }
 
-  holdExchange(context, caller, "exchange", SIGN_IN);
+  holdExchange(context, call, caller, "exchange", SIGN_IN);
 
   // Every project this account may reach, named in the token.
   //
@@ -664,7 +703,7 @@ function exchangeMultiresourceToken(context: AuthorizationContext, call: GrpcCal
     );
   }
 
-  holdExchange(context, caller, "multiresource", DATA_CONNECTION);
+  holdExchange(context, call, caller, "multiresource", DATA_CONNECTION);
 
   // Every resource, not merely one of them: the token being asked for covers
   // all of them at once, and handing one out for a set that includes something
@@ -927,8 +966,9 @@ async function deleteResource(context: AuthorizationContext, call: GrpcCall): Pr
  *
  * The same methods are served on both listeners. loreserver reaches the
  * plaintext one over the loopback and a client reaches the TLS one; neither is
- * given anything the other is not, because the decision every method makes is
- * about the token presented, not about where the connection came from.
+ * given anything the other is not, because what a method decides is about the
+ * token presented. The two exchanges also ask where the call came from, of the
+ * call and not of the listener: see {@link holdExchange}.
  */
 export function authorizationMethods(
   context: AuthorizationContext,

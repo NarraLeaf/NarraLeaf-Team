@@ -31,7 +31,7 @@ import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { setAccountPolicy } from "../src/identity/accountPolicy.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
-import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
+import { ALLOWED_NETWORKS, REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
 import { beginTotp, confirmTotp, SECOND_STEP_FIRST_MESSAGE, totpCode } from "../src/identity/totp.js";
 import { setTokenLifetimes } from "../src/identity/settings.js";
 import { mintToken, verifyToken, type MintOptions } from "../src/identity/tokens.js";
@@ -45,7 +45,7 @@ import {
 } from "../src/identity/users.js";
 import { ProjectReadings } from "../src/projects/refresh.js";
 import { createProject, newProjectId, resourceIdOf } from "../src/projects/registry.js";
-import { startAuthorizationService } from "../src/projects/service.js";
+import { authorizationMethods, startAuthorizationService } from "../src/projects/service.js";
 import { ensureCertificates } from "../src/tls/authority.js";
 import { useTemporaryRoots } from "./temporary.js";
 
@@ -838,6 +838,121 @@ describe("an account that still owes this server a second step", () => {
     const session = await team.exchange(reader);
     expect(session?.userId).toBe(ada.id);
     await expect(multiresource(session?.userToken ?? "")).resolves.toBeDefined();
+  });
+});
+
+describe("the networks this server takes requests from", () => {
+  const ELSEWHERE = "this server does not take requests from your network";
+
+  /** A server that names its networks, and the two exchanges asked from wherever a test says. */
+  async function fenced() {
+    const team = await harness();
+    const ada = await team.user("ada");
+    const project = createProject(team.database, { id: newProjectId(), name: "harbour", createdBy: ada.id });
+    const resource = resourceIdOf(project.id);
+    setPolicy(team.database, ALLOWED_NETWORKS, "198.51.100.0/24, 2001:db8::/32");
+    // The methods themselves, handed a call as the listener would compose it:
+    // a test's own connection always arrives from the loopback, which is the
+    // one place that is never fenced out.
+    const methods = authorizationMethods({
+      database: team.database,
+      keys: team.keys,
+      config: identityConfig(),
+      log: (line) => team.log.push(line),
+    });
+    const ask = (path: string, peer: string, message: Buffer, authorization?: string): Promise<Buffer> =>
+      Promise.resolve().then(() => methods[path]!({ path, peer, message, authorization }));
+    const exchangeFrom = (peer: string, token = team.tokenFor(ada)): Promise<Buffer> =>
+      ask(
+        METHOD_EXCHANGE_EXTERNAL_TOKEN,
+        peer,
+        encodeExchangeExternalTokenForUserTokenRequest({ externalToken: token, tokenType: "jwt" }),
+      );
+    const multiresourceFrom = (peer: string, token = team.tokenFor(ada)): Promise<Buffer> =>
+      ask(
+        METHOD_EXCHANGE_MULTIRESOURCE_TOKEN,
+        peer,
+        encodeExchangeUserTokenForMultiresourceTokenRequest({ resourceIds: [resource] }),
+        `Bearer ${token}`,
+      );
+    return { team, ada, project, resource, ask, exchangeFrom, multiresourceFrom };
+  }
+
+  it("fences the two exchanges as it fences the console and the socket", async () => {
+    const { team, exchangeFrom, multiresourceFrom } = await fenced();
+    const refusal = { status: GRPC_PERMISSION_DENIED, message: ELSEWHERE };
+
+    // A token is what these two take, and a token is what leaves the building:
+    // in a laptop bag, in a build log. The fence is there so that one carried
+    // off is worth nothing from outside, and here it was worth a session.
+    await expect(exchangeFrom("203.0.113.9:40000")).rejects.toMatchObject(refusal);
+    await expect(multiresourceFrom("203.0.113.9:40000")).rejects.toMatchObject(refusal);
+    expect(team.log.filter((line) => line.includes("not a network this server takes requests from"))).toHaveLength(2);
+
+    await expect(exchangeFrom("198.51.100.7:40000")).resolves.toBeDefined();
+    await expect(multiresourceFrom("198.51.100.7:40000")).resolves.toBeDefined();
+  });
+
+  it("reads the address out of a peer whose address has colons of its own", async () => {
+    const { exchangeFrom } = await fenced();
+
+    // `address:port`, and an IPv6 address is mostly colons.
+    await expect(exchangeFrom("2001:db8::5:40000")).resolves.toBeDefined();
+    await expect(exchangeFrom("2001:db9::5:40000")).rejects.toMatchObject({ status: GRPC_PERMISSION_DENIED });
+    // An IPv4 caller as a dual-stack listener reports it.
+    await expect(exchangeFrom("::ffff:198.51.100.7:40000")).resolves.toBeDefined();
+    await expect(exchangeFrom("::ffff:203.0.113.9:40000")).rejects.toMatchObject({ status: GRPC_PERMISSION_DENIED });
+    // The machine itself, always, as everywhere else.
+    await expect(exchangeFrom("127.0.0.1:40000")).resolves.toBeDefined();
+    await expect(exchangeFrom("::1:40000")).resolves.toBeDefined();
+    // A connection that had gone before its address was read came from nowhere allowed.
+    await expect(exchangeFrom("?:0")).rejects.toMatchObject({ status: GRPC_PERMISSION_DENIED });
+  });
+
+  it("takes everybody when no network is named", async () => {
+    const { team, exchangeFrom, multiresourceFrom } = await fenced();
+    setPolicy(team.database, ALLOWED_NETWORKS, "");
+
+    await expect(exchangeFrom("203.0.113.9:40000")).resolves.toBeDefined();
+    await expect(multiresourceFrom("203.0.113.9:40000")).resolves.toBeDefined();
+  });
+
+  it("still answers the version-control server, wherever it asks from", async () => {
+    const { team, ada, resource, ask } = await fenced();
+    const authorization = `Bearer ${team.tokenFor(ada)}`;
+
+    // These are loreserver asking about a caller, not the caller. Where
+    // loreserver runs is the operator's business and not a network to fence.
+    const checked = decodeCheckUserPermissionResponse(
+      await ask(
+        METHOD_CHECK_USER_PERMISSION,
+        "203.0.113.9:40000",
+        encodeCheckUserPermissionRequest({ resourceIds: [resource] }),
+        authorization,
+      ),
+    );
+    expect(checked.allowed.map((entry) => entry.resourceId)).toEqual([resource]);
+    const listed = decodeLookupUserPermissionsResponse(
+      await ask(
+        METHOD_LOOKUP_USER_PERMISSIONS,
+        "203.0.113.9:40000",
+        encodeLookupUserPermissionsRequest({ resourceFilter: "" }),
+        authorization,
+      ),
+    );
+    expect(listed.permissions.map((entry) => entry.resourceId)).toEqual([resource]);
+  });
+
+  it("does not fence this server's own reader out of its own repositories", async () => {
+    const { team, project, exchangeFrom, multiresourceFrom } = await fenced();
+    const readings = new ProjectReadings({ root: team.root, database: team.database, config: identityConfig() });
+    const reader = (await readings.workingCopyOptions(project.id))?.token ?? "";
+
+    // The reader signs in at the address clients are told, which is this
+    // server's public one. From the machine that is its own address, or its
+    // router's, and neither need be a network anybody thought to name.
+    const session = decodeExchangeExternalTokenForUserTokenResponse(await exchangeFrom("203.0.113.9:40000", reader));
+    await expect(multiresourceFrom("203.0.113.9:40000", session.userToken?.userToken ?? "")).resolves.toBeDefined();
   });
 });
 
