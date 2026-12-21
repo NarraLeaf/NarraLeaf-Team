@@ -763,8 +763,22 @@ const VOICE_PHRASE: Record<TeamVoiceStatus | "clip" | "none", Phrase> = {
   none: "voiceNotYet",
 };
 
-function csvCell(value: string | number | undefined): string {
-  const text = value === undefined ? "" : String(value);
+/**
+ * One cell of the sheet.
+ *
+ * A spreadsheet runs a cell that begins with `=`, `+`, `-` or `@` as a formula, and one that
+ * begins with a tab or a carriage return once it has stripped those. What goes into these cells
+ * is a line of the script, a character's name, a retake note: text any member writes, opened
+ * later on the machine of whoever keeps the recording sheet, where a formula can fetch an
+ * address with the rest of the row in it. Such a cell is given a leading apostrophe, which a
+ * spreadsheet reads as "this is text" and does not show. A number is written by this page and
+ * stays a number.
+ *
+ * Every cell of the export goes through here, and nothing else writes one.
+ */
+export function csvCell(value: string | number | undefined): string {
+  const written = value === undefined ? "" : String(value);
+  const text = typeof value === "string" && /^[=+\-@\t\r]/u.test(written) ? `'${written}` : written;
   return /[",\n\r]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
