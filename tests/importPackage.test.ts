@@ -188,10 +188,12 @@ it("disarms cleanup on the real authorization callback even if the create reply 
     port: 0, database, keys: service.keys, config: service.config, log: () => undefined,
   });
   closing.push(() => server.close());
-  create.mockImplementationOnce(async ({ id, name }) => {
+  create.mockImplementationOnce(async ({ id, name, token }) => {
     expect(deletionTarget(database, { name, repositoryId: id })).toEqual({ kind: "not-found" });
+    // As loreserver asks: with the authorization of whoever asked it, which is
+    // the token the import minted for the account importing.
     await unaryCall({
-      url: server.url, path: METHOD_CREATE_RESOURCE, timeoutMs: 2000,
+      url: server.url, path: METHOD_CREATE_RESOURCE, timeoutMs: 2000, authorization: `Bearer ${token}`,
       message: encodeCreateResourceRequest({ resourceId: resourceIdOf(id), resourceName: name }),
     });
     expect(findProjectById(database, id)).toMatchObject({ name });
