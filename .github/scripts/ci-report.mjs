@@ -241,6 +241,16 @@ const sanitize = (s) =>
     .slice(0, 700);
 
 // Log text quoted outside a code block: plain text only.
+// A check name comes out of the log and a path out of an annotation, and a pull request decides
+// both. Inside a code span the only thing that matters is the backtick that would end it, and in a
+// link target the characters that would end the link.
+const codeSpan = (s) => `\`${String(s ?? '').replace(/[`\r\n]/g, '').slice(0, 200)}\``;
+const urlPath = (s) =>
+  String(s ?? '')
+    .split('/')
+    .map((part) => encodeURIComponent(part).replace(/[()]/g, (c) => (c === '(' ? '%28' : '%29')))
+    .join('/');
+
 const escapeText = (s) =>
   String(s ?? '')
     .replace(/[\\`*_{}[\]()<>#|~!]/g, '\\$&')
@@ -259,7 +269,7 @@ function render(run, jobs, diagnosis) {
 
   out.push(t.checks);
   for (const job of jobs) {
-    const what = job.failed.length ? job.failed.map((f) => `\`${f}\``).join(t.listSep) : job.failedStep ? escapeText(job.failedStep) : '';
+    const what = job.failed.length ? job.failed.map(codeSpan).join(t.listSep) : job.failedStep ? escapeText(job.failedStep) : '';
     out.push(`- [${escapeText(job.name)}](${job.url})${what ? `${t.sep}${what}` : ''}`);
   }
 
@@ -271,7 +281,8 @@ function render(run, jobs, diagnosis) {
   if (locations.length) {
     out.push('', t.locations);
     for (const l of locations.slice(0, MAX_LOCATIONS)) {
-      out.push(`- [\`${l.path}:${l.line}\`](${SERVER}/${REPO}/blob/${run.head_sha}/${l.path}#L${l.line})${t.sep}${escapeText(l.message)}`);
+      const line = Number.isInteger(Number(l.line)) ? Number(l.line) : 1;
+      out.push(`- [${codeSpan(`${l.path}:${line}`)}](${SERVER}/${REPO}/blob/${run.head_sha}/${urlPath(l.path)}#L${line})${t.sep}${escapeText(l.message)}`);
     }
     if (locations.length > MAX_LOCATIONS) out.push(`- ${t.more(locations.length - MAX_LOCATIONS)}`);
   }
