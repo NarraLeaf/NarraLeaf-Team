@@ -10,7 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { deleteAttachment, deleteBuild, listBuilds, recordAttachment, recordBuild, updateBuild, cleanFileName, BuildRefusal } from "../src/collab/builds.js";
-import { createShare, listShares, revokeShare, shareByToken, shareShows, ShareRefusal } from "../src/collab/shares.js";
+import { createShare, listShares, recordShareRead, revokeShare, SHARE_AUDIT_MINUTES, shareByToken, shareShows, ShareRefusal } from "../src/collab/shares.js";
 import { identityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
@@ -343,8 +343,31 @@ describe("a share link's routes", () => {
     expect((await t.call("GET", `/api/team/v1/share/${token}/raw/head/notes/secret.txt`)).status).toBe(404);
     expect((await t.call("GET", `/api/team/v1/share/not-a-real-token-here/tree/head`)).status).toBe(404);
 
-    const counted = t.database.prepare("SELECT uses FROM share_links").get() as { uses: number };
-    expect(counted.uses).toBe(1);
+    // Every read with the token is counted: the link opened, its files listed, three of them asked
+    // for. It used to count the first of those and none of the reading that followed it.
+    const counted = t.database.prepare("SELECT uses, last_used_at FROM share_links").get() as { uses: number; last_used_at: number | null };
+    expect(counted.uses).toBe(5);
+    expect(counted.last_used_at).not.toBeNull();
+  });
+
+  it("writes a link's reads in the audit log once in a while, however many there are", async () => {
+    const t = await serve();
+    const { share, token } = createShare(t.database, t.user("ada"), { projectId: t.project.id });
+    const rows = () => (t.database.prepare("SELECT COUNT(*) AS n FROM decisions WHERE username = ?").get(`share:${share.id.slice(0, 8)}`) as { n: number }).n;
+    // Whoever holds a token may read as often as they like, and the audit log holds two thousand
+    // rows in all: a row a read was a way to push everything else out of it.
+    for (let i = 0; i < 30; i += 1) await t.call("GET", `/api/team/v1/share/${token}`);
+    await t.call("GET", `/api/team/v1/share/${token}/tree/head`);
+    expect(rows()).toBe(1);
+    expect((t.database.prepare("SELECT uses FROM share_links").get() as { uses: number }).uses).toBe(31);
+
+    // The same from the store, where the clock can be moved.
+    const later = Date.now() + SHARE_AUDIT_MINUTES * 60_000;
+    expect(recordShareRead(t.database, share, later - 1000)).toBe(false);
+    expect(recordShareRead(t.database, share, later + 1000)).toBe(true);
+    expect(recordShareRead(t.database, share, later + 2000)).toBe(false);
+    expect(rows()).toBe(2);
+    expect((t.database.prepare("SELECT uses FROM share_links").get() as { uses: number }).uses).toBe(34);
   });
 
   it("takes a guest's note from this page only, on the shared story only, and never once the link is taken back", async () => {

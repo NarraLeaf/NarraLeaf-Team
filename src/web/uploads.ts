@@ -50,7 +50,7 @@ import {
   recordAttachment,
   recordBuild,
 } from "../collab/builds.js";
-import { shareByToken, shareGuestView, shareShows, touchShare, type ShareRecord } from "../collab/shares.js";
+import { auditShare, recordShareRead, shareByToken, shareGuestView, shareShows, touchShare, type ShareRecord } from "../collab/shares.js";
 import { emitWebhookEvent } from "../collab/webhooks.js";
 import { createThread, threadView, nameResolver } from "../comments/store.js";
 import { recordDecision } from "../identity/audit.js";
@@ -552,6 +552,11 @@ function allowGuestNote(shareId: string, now: number): boolean {
   return true;
 }
 
+/**
+ * Write down something a guest did through a link. For what a guest *writes*, which has a pace of
+ * its own; a read is counted on the link and goes through `recordShareRead`, which writes here
+ * only once in a while.
+ */
 function audit(service: TeamService, share: ShareRecord, allowed: boolean, detail: string): void {
   recordDecision(service.database, { username: `share:${share.id.slice(0, 8)}`, resource: `project:${share.projectId}`, allowed, detail });
 }
@@ -570,8 +575,7 @@ async function share(service: TeamService, publish: Publish | undefined, request
       response.writeHead(405, { allow: "GET, HEAD" }).end();
       return;
     }
-    touchShare(service.database, found.id);
-    audit(service, found, true, "opened a share link");
+    recordShareRead(service.database, found);
     sendJson(response, 200, shareGuestView(service.database, found));
     return;
   }
@@ -588,6 +592,9 @@ async function share(service: TeamService, publish: Publish | undefined, request
     return;
   }
   const filePath = rest.map((part) => decode(part) ?? "\0").join("/");
+  // Listing the files and fetching one are the reading; opening the link is only the door. Each
+  // is counted, whatever it goes on to be answered with, so the owners see how much a link is used.
+  recordShareRead(service.database, found);
   // The revision asked for is not the caller's to choose: a link shows what it was frozen at.
   await answerRevision(service, request, response, {
     projectId: found.projectId,
@@ -610,7 +617,7 @@ async function guestComment(service: TeamService, publish: Publish | undefined, 
     return;
   }
   if (!found.allowComments) {
-    audit(service, found, false, "a guest note on a link that takes none");
+    auditShare(service.database, found, false, "a guest note on a link that takes none");
     refuse(response, 403, "this link does not take notes");
     request.resume();
     return;

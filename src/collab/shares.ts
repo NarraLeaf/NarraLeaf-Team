@@ -16,6 +16,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
+import { recordDecision } from "../identity/audit.js";
 import { booleanColumn, integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, type Row } from "../identity/database.js";
 import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
@@ -224,6 +225,42 @@ export function shareByToken(database: DatabaseSync, token: string, now = Date.n
 /** Count one use of a link. */
 export function touchShare(database: DatabaseSync, id: string, now = Date.now()): void {
   database.prepare("UPDATE share_links SET uses = uses + 1, last_used_at = ? WHERE id = ?").run(now, id);
+}
+
+/**
+ * How long after one audit row about a link the next of the same kind is written.
+ *
+ * Whoever holds a token reads as often as they like and nobody knows who they are, so a row a
+ * read was a tap anybody could leave running into the audit log — which keeps two thousand rows
+ * in all, so that filling it is also emptying it of everything else. The count on the link has
+ * every read; the log has that the link was in use, at about this resolution.
+ */
+export const SHARE_AUDIT_MINUTES = 10;
+
+const lastAudited = new Map<string, number>();
+
+/** Write an audit row about a link, unless one of the same kind was written lately. Answers whether it was. */
+export function auditShare(database: DatabaseSync, share: ShareRecord, allowed: boolean, detail: string, now = Date.now()): boolean {
+  const window = SHARE_AUDIT_MINUTES * 60_000;
+  const key = `${share.id}:${allowed ? "read" : "refused"}`;
+  const last = lastAudited.get(key);
+  if (last !== undefined && now - last < window && now >= last) return false;
+  // Bounded by the links in use: what has gone quiet is forgotten before the map is added to.
+  if (lastAudited.size >= 2048) {
+    for (const [each, at] of lastAudited) if (now - at >= window) lastAudited.delete(each);
+  }
+  lastAudited.set(key, now);
+  recordDecision(database, { username: `share:${share.id.slice(0, 8)}`, resource: `project:${share.projectId}`, allowed, detail, at: now });
+  return true;
+}
+
+/**
+ * One read through a link — the link opened, its files listed, one of them fetched: counted and
+ * stamped every time, and written in the audit log once in a while. Answers whether it was written.
+ */
+export function recordShareRead(database: DatabaseSync, share: ShareRecord, now = Date.now()): boolean {
+  touchShare(database, share.id, now);
+  return auditShare(database, share, true, `a share link was read (written at most once in ${SHARE_AUDIT_MINUTES} minutes; the link's count has every read)`, now);
 }
 
 /** Whether a link shows this path. */
