@@ -305,7 +305,12 @@ export class ProjectAuthorities {
 
   start(everyMs = 15_000): void {
     this.#timer ??= setInterval(() => {
-      void this.tick();
+      // Nothing awaits a pass, so whatever one rejects with is caught here or nowhere: and
+      // nowhere, in a process with no handler for an unhandled rejection, is the server going
+      // down - again on the next pass, for as long as the cause lasts.
+      this.tick().catch((error: unknown) => {
+        this.#options.log?.(`authority: a pass over the loaded projects failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
     }, everyMs);
     this.#timer.unref();
   }
@@ -725,7 +730,17 @@ export class ProjectAuthorities {
         });
         continue;
       }
-      pruneEffects(this.#options.database, projectId, loaded.snapshotSeq, now - this.#retainMs());
+      try {
+        pruneEffects(this.#options.database, projectId, loaded.snapshotSeq, now - this.#retainMs());
+      } catch (error) {
+        // Tidying is two writes and a read of the database, and any of them can fail. One
+        // project's log not being tidied this time is not a reason to leave the projects after
+        // it unsaved: it is tried again on the next pass, and said each time it fails.
+        this.#options.log?.(
+          `authority: ${projectId} could not have its log (doc_effects) tidied: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
+      }
       if (!unsaved && now - loaded.lastTouch >= unload && !this.#snapshotting.has(projectId)) {
         this.#loaded.delete(projectId);
       }

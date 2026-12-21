@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ProjectAuthorities,
@@ -373,6 +373,41 @@ describe("an edit that names its bytes badly", () => {
     expect(events).toMatchObject([{ kind: "doc-effect", effect: { seq: 1 } }]);
     expect(lines.some((line) => line.includes("could not be read for the bytes it owes"))).toBe(true);
     expect(server.status()[0]?.owedFiles).toBe(0);
+  });
+});
+
+describe("the authorities' own timer", () => {
+  it("logs what a pass could not do and goes on, rather than taking the process with it", async () => {
+    // The pass runs on a timer with nothing awaiting it, and tidying a
+    // project's log is a write that can fail - a locked database, a full disk.
+    // Unawaited and uncaught, that was an unhandled rejection: this server has
+    // no handler for one, so it was the server going down every fifteen seconds
+    // until somebody found out why.
+    const db = await database();
+    const repository = new FakeRepository();
+    const lines: string[] = [];
+    const server = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
+    await server.intent(PROJECT, insert("a"));
+    await server.snapshot(PROJECT);
+    // Tidying reads and writes the log; with the table gone, it throws.
+    db.exec("ALTER TABLE doc_effects RENAME TO doc_effects_elsewhere");
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown): void => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      server.start(5);
+      await vi.waitFor(() => expect(lines.some((line) => line.includes("doc_effects"))).toBe(true), { timeout: 2000 });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    } finally {
+      await server.stop().catch(() => undefined);
+      process.off("unhandledRejection", note);
+      db.exec("ALTER TABLE doc_effects_elsewhere RENAME TO doc_effects");
+    }
+    expect(unhandled).toEqual([]);
+    // And a pass called for directly does not reject either: one project's trouble is not the next one's.
+    db.exec("ALTER TABLE doc_effects RENAME TO doc_effects_elsewhere");
+    await expect(server.tick()).resolves.toBeUndefined();
+    db.exec("ALTER TABLE doc_effects_elsewhere RENAME TO doc_effects");
   });
 });
 
