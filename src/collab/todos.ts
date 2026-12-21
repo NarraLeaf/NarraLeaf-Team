@@ -190,6 +190,9 @@ export interface TodoInput {
   readonly priority?: TeamTodoPriority;
 }
 
+/** Said to somebody who made a project's to-do and has since been made a viewer of the project. */
+const VIEWERS_DO_NOT_CHANGE = "a viewer reads this project and does not change the to-dos it sees";
+
 /**
  * Refuse a viewer showing a to-do to a project. A viewer reads a project and
  * does not write in it - no comments, no chat, no reviews - and a to-do the
@@ -308,19 +311,29 @@ export function createTodo(database: DatabaseSync, actor: UserRecord, input: Tod
  * Change a to-do. Its owner may change anything; its assignee may move its
  * status and nothing else; a project owner may tidy a project to-do as its
  * owner could. Anybody else is refused.
+ *
+ * "Its owner" is asked of the role they have now. A to-do the project sees is
+ * writing in the project, so whoever made one keeps it while they may still
+ * write there: made a viewer, they read it like any other, and move it along
+ * only if it is given to them.
  */
 export function updateTodo(database: DatabaseSync, actor: UserRecord, id: string, input: TodoInput, now = Date.now()): TodoRecord {
   const current = findTodo(database, id);
   if (current === undefined || !maySeeTodo(database, current, actor)) {
     throw new TodoRefusal("not-found", "there is no to-do of that id");
   }
-  const owns =
-    current.ownerId === actor.id ||
-    (current.visibility === "project" && current.projectId !== undefined && projectRole(database, current.projectId, actor) === "owner");
+  const role = current.visibility === "project" && current.projectId !== undefined ? projectRole(database, current.projectId, actor) : undefined;
+  const reads = role === "viewer";
+  const owns = (current.ownerId === actor.id && !reads) || role === "owner";
   // Finishing it in a commit is still only moving its status, so an assignee may say which.
   const onlyStatus = Object.keys(input).every((key) => key === "status" || key === "doneRevision" || key === "asset");
   if (!owns && !(current.assigneeId === actor.id && onlyStatus)) {
-    throw new TodoRefusal("refused", "only its owner may change this to-do; its assignee may change its status");
+    throw new TodoRefusal(
+      "refused",
+      current.ownerId === actor.id && reads
+        ? `${VIEWERS_DO_NOT_CHANGE}; one given to you may still be moved along`
+        : "only its owner may change this to-do; its assignee may change its status",
+    );
   }
   const next = {
     projectId: input.projectId === undefined ? current.projectId : (input.projectId ?? undefined),
@@ -404,6 +417,10 @@ export function deleteTodo(database: DatabaseSync, actor: UserRecord, id: string
   if (current === undefined || !maySeeTodo(database, current, actor)) return undefined;
   if (current.ownerId !== actor.id) {
     throw new TodoRefusal("refused", "only its owner may delete this to-do");
+  }
+  // Taking it off the project's board is changing the board, which a viewer does not do.
+  if (current.visibility === "project" && current.projectId !== undefined && projectRole(database, current.projectId, actor) === "viewer") {
+    throw new TodoRefusal("refused", `${VIEWERS_DO_NOT_CHANGE}, or take one off it`);
   }
   database.prepare("DELETE FROM todos WHERE id = ?").run(id);
   return current;

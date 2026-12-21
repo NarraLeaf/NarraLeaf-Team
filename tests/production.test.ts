@@ -96,7 +96,50 @@ describe("review requests", () => {
   });
 });
 
+describe("a review, once somebody in it only reads the project", () => {
+  it("is not asked of a viewer, and takes no verdict from a reviewer who has become one", async () => {
+    const { database, user, project } = await team();
+    expect(() => createReview(database, user("ada"), { projectId: project.id, reviewerId: user("vee").id, toRevision: "r9", title: "x" })).toThrow(/reads this project/);
+
+    const review = createReview(database, user("ada"), { projectId: project.id, reviewerId: user("bob").id, toRevision: "r9", title: "chapter 3" });
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "viewer" });
+    expect(() => updateReview(database, user("bob"), review.id, { status: "approved" })).toThrow(/reads this project/);
+    expect(() => updateReview(database, user("bob"), review.id, { status: "changes", verdictNote: "no" })).toThrow(/reads this project/);
+    expect(listReviews(database, user("ada"), { projectId: project.id, includeClosed: true }).map((each) => each.status)).toEqual(["open"]);
+
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "reviewer" });
+    expect(updateReview(database, user("bob"), review.id, { status: "approved" }).status).toBe("approved");
+  });
+
+  it("is still withdrawn by whoever asked, who as a viewer does not ask again", async () => {
+    const { database, user, project } = await team();
+    const review = createReview(database, user("bob"), { projectId: project.id, reviewerId: user("ada").id, toRevision: "r9", title: "chapter 3" });
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "viewer" });
+    // Taking one's own request back adds nothing to the project; asking again is asking.
+    expect(updateReview(database, user("bob"), review.id, { status: "withdrawn" }).status).toBe("withdrawn");
+    expect(() => updateReview(database, user("bob"), review.id, { status: "open" })).toThrow(/reads this project/);
+  });
+});
+
 describe("milestones", () => {
+  it("are changed and taken off by whoever named them only while they may still name one", async () => {
+    const { database, user, project } = await team();
+    const demo = createMilestone(database, user("bob"), { projectId: project.id, name: "Demo 1", revision: "r5" });
+    for (const role of ["viewer", "reviewer"]) {
+      setProjectMember(database, { projectId: project.id, userId: user("bob").id, role });
+      expect(() => updateMilestone(database, user("bob"), demo.id, { name: "Mine", gate: true })).toThrow(MilestoneRefusal);
+      expect(() => deleteMilestone(database, user("bob"), demo.id)).toThrow(MilestoneRefusal);
+    }
+    expect(listMilestones(database, user("ada"), project.id).map((m) => [m.name, m.gate])).toEqual([["Demo 1", false]]);
+
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "editor" });
+    expect(updateMilestone(database, user("bob"), demo.id, { name: "Demo one" }).name).toBe("Demo one");
+    // An owner never needed to have named it.
+    expect(updateMilestone(database, user("ada"), demo.id, { gate: true }).gate).toBe(true);
+    deleteMilestone(database, user("bob"), demo.id);
+    expect(listMilestones(database, user("ada"), project.id)).toEqual([]);
+  });
+
   it("are named by owners and editors, once per name, and taken off by their maker or an owner", async () => {
     const { database, user, project } = await team();
     const demo = createMilestone(database, user("bob"), { projectId: project.id, name: "Demo 1", revision: "r5" });

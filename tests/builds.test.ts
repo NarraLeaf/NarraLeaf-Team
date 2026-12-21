@@ -9,7 +9,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { deleteBuild, listBuilds, recordBuild, updateBuild, cleanFileName, BuildRefusal } from "../src/collab/builds.js";
+import { deleteAttachment, deleteBuild, listBuilds, recordAttachment, recordBuild, updateBuild, cleanFileName, BuildRefusal } from "../src/collab/builds.js";
 import { createShare, listShares, revokeShare, shareByToken, shareShows, ShareRefusal } from "../src/collab/shares.js";
 import { identityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
@@ -147,6 +147,29 @@ describe("the builds store", () => {
     await expect(deleteBuild(database, root, user("out"), "b1")).rejects.toThrow(/whoever uploaded/);
     await expect(deleteBuild(database, root, user("eve"), "b1")).resolves.toMatchObject({ id: "b1" });
     expect(listBuilds(database, user("ada"), project.id)).toEqual([]);
+  });
+
+  it("is not removed by whoever uploaded it once they may no longer upload one", async () => {
+    const { root, database, project, user } = await team();
+    recordBuild(database, { id: "b1", projectId: project.id, name: "one", file: "g.zip", size: 1, sha256: "s", uploadedBy: user("eve").id });
+    for (const role of ["viewer", "reviewer"]) {
+      setProjectMember(database, { projectId: project.id, userId: user("eve").id, role });
+      await expect(deleteBuild(database, root, user("eve"), "b1")).rejects.toThrow(/whoever uploaded/);
+    }
+    expect(listBuilds(database, user("ada"), project.id).map((build) => build.id)).toEqual(["b1"]);
+    setProjectMember(database, { projectId: project.id, userId: user("eve").id, role: "editor" });
+    await expect(deleteBuild(database, root, user("eve"), "b1")).resolves.toMatchObject({ id: "b1" });
+  });
+
+  it("lets somebody take their own picture away while they can still see the project, as they may their own comment", async () => {
+    const { root, database, project, user } = await team();
+    const picture = recordAttachment(database, { projectId: project.id, type: "png", size: 40, uploadedBy: user("eve").id });
+    setProjectMember(database, { projectId: project.id, userId: user("eve").id, role: "viewer" });
+    await expect(deleteAttachment(database, root, user("vic"), picture.id)).rejects.toThrow(/whoever put it there/);
+    await expect(deleteAttachment(database, root, user("eve"), picture.id)).resolves.toMatchObject({ id: picture.id });
+    const again = recordAttachment(database, { projectId: project.id, type: "png", size: 40, uploadedBy: user("eve").id });
+    removeProjectMember(database, project.id, user("eve").id);
+    await expect(deleteAttachment(database, root, user("eve"), again.id)).rejects.toThrow(/no picture/);
   });
 
   it("keeps file names safe to put in a header", () => {

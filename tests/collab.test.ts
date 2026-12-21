@@ -230,6 +230,39 @@ describe("to-dos", () => {
   });
 });
 
+describe("a project's to-do, and its maker who now only reads the project", () => {
+  it("is read by them and changed by them no more: not retitled, given away, taken back or deleted", async () => {
+    const { database, user, project } = await team();
+    const todo = createTodo(database, user("bob"), { title: "draw the harbour", projectId: project.id, visibility: "project" });
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "viewer" });
+    const refused = (attempt: () => unknown) => {
+      try {
+        attempt();
+      } catch (error) {
+        return (error as TodoRefusal).code;
+      }
+      return "done";
+    };
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { title: "renamed" }))).toBe("refused");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { assigneeId: user("ada").id }))).toBe("refused");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { status: "done" }))).toBe("refused");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { visibility: "private" }))).toBe("refused");
+    expect(refused(() => deleteTodo(database, user("bob"), todo.id))).toBe("refused");
+    expect(findTodo(database, todo.id)).toMatchObject({ title: "draw the harbour", status: "open", visibility: "project" });
+    expect(listTodos(database, user("bob"), { projectId: project.id, includeDone: false }).map((each) => each.id)).toEqual([todo.id]);
+
+    // Given to them, they move it along like any assignee; and an owner of the project tidies it.
+    updateTodo(database, user("ada"), todo.id, { assigneeId: user("bob").id });
+    expect(updateTodo(database, user("bob"), todo.id, { status: "doing" }).status).toBe("doing");
+    expect(refused(() => updateTodo(database, user("bob"), todo.id, { status: "done", title: "and renamed" }))).toBe("refused");
+
+    // As somebody who writes in the project again, it is theirs to change again.
+    setProjectMember(database, { projectId: project.id, userId: user("bob").id, role: "reviewer" });
+    expect(updateTodo(database, user("bob"), todo.id, { title: "draw the harbour at night" }).title).toBe("draw the harbour at night");
+    expect(deleteTodo(database, user("bob"), todo.id)?.id).toBe(todo.id);
+  });
+});
+
 describe("a project's to-do, and somebody who is no longer in the project", () => {
   /**
    * Bob made a to-do the project sees and was given another; ada, who owns the project, has

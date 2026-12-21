@@ -101,21 +101,33 @@ export function createMilestone(
   return findMilestone(database, id) as MilestoneRecord;
 }
 
-/** Whoever named it, or an owner of the project, may take the name off. */
+/**
+ * Whether an account keeps a milestone: an owner of the project, or the editor who named it.
+ *
+ * Asked of the role they have now. Having named it says whose it is among the editors; it is
+ * not a right that outlasts being one, or somebody made a viewer would go on moving the
+ * project's dates and gates.
+ */
+function keeps(database: DatabaseSync, milestone: MilestoneRecord, actor: UserRecord): boolean {
+  const role = projectRole(database, milestone.projectId, actor);
+  return role === "owner" || (role === "editor" && milestone.createdBy === actor.id);
+}
+
+/** An owner of the project, or the editor who named it, may take the name off. */
 export function deleteMilestone(database: DatabaseSync, actor: UserRecord, id: string): MilestoneRecord {
   const current = findMilestone(database, id);
   if (current === undefined || !maySeeProject(database, current.projectId, actor)) {
     throw new MilestoneRefusal("not-found", "there is no milestone of that id");
   }
-  if (current.createdBy !== actor.id && projectRole(database, current.projectId, actor) !== "owner") {
-    throw new MilestoneRefusal("refused", "whoever named it, or an owner, may take it off");
+  if (!keeps(database, current, actor)) {
+    throw new MilestoneRefusal("refused", "an owner, or the editor who named it, may take it off");
   }
   database.prepare("DELETE FROM milestones WHERE id = ?").run(id);
   database.prepare("UPDATE todos SET milestone_id = NULL WHERE milestone_id = ?").run(id);
   return current;
 }
 
-/** Change what a milestone says. Whoever named it, or an owner. A `null` clears a field. */
+/** Change what a milestone says. An owner, or the editor who named it. A `null` clears a field. */
 export function updateMilestone(
   database: DatabaseSync,
   actor: UserRecord,
@@ -126,8 +138,8 @@ export function updateMilestone(
   if (current === undefined || !maySeeProject(database, current.projectId, actor)) {
     throw new MilestoneRefusal("not-found", "there is no milestone of that id");
   }
-  if (current.createdBy !== actor.id && projectRole(database, current.projectId, actor) !== "owner") {
-    throw new MilestoneRefusal("refused", "whoever named it, or an owner, may change it");
+  if (!keeps(database, current, actor)) {
+    throw new MilestoneRefusal("refused", "an owner, or the editor who named it, may change it");
   }
   checkDue(input.dueAt);
   const name = input.name ?? current.name;

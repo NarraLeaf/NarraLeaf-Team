@@ -81,7 +81,12 @@ export function reviewView(database: DatabaseSync, review: ReviewRecord): TeamRe
   };
 }
 
-/** Ask a member to review. Anybody who can comment on the project may ask; the reviewer must be a member too. */
+/** Said to a viewer giving a verdict, and of one named as a reviewer. */
+const VIEWERS_DO_NOT_REVIEW = "a viewer reads this project and does not review in it";
+/** Said to a viewer asking for a review, the first time or again. */
+const VIEWERS_DO_NOT_ASK = "a viewer reads this project and does not ask for reviews in it";
+
+/** Ask a member to review. Anybody who can comment on the project may ask, of anybody else who can. */
 export function createReview(
   database: DatabaseSync,
   actor: UserRecord,
@@ -90,11 +95,13 @@ export function createReview(
 ): ReviewRecord {
   const role = projectRole(database, input.projectId, actor);
   if (role === undefined) throw new ReviewRefusal("not-found", "there is no project of that id on this server");
-  if (role === "viewer") throw new ReviewRefusal("refused", "a viewer reads this project and does not ask for reviews in it");
+  if (role === "viewer") throw new ReviewRefusal("refused", VIEWERS_DO_NOT_ASK);
   const reviewer = findUserById(database, input.reviewerId);
-  if (reviewer === undefined || !maySeeProject(database, input.projectId, reviewer)) {
+  const reviewerRole = reviewer === undefined ? undefined : projectRole(database, input.projectId, reviewer);
+  if (reviewer === undefined || reviewerRole === undefined) {
     throw new ReviewRefusal("bad-params", "that account is not a member of the project");
   }
+  if (reviewerRole === "viewer") throw new ReviewRefusal("bad-params", `that account cannot be asked: ${VIEWERS_DO_NOT_REVIEW}`);
   if (reviewer.id === actor.id) throw new ReviewRefusal("bad-params", "ask somebody else to review your work");
   const id = randomUUID();
   database
@@ -110,6 +117,10 @@ export function createReview(
 /**
  * The reviewer gives (or changes) a verdict; the requester withdraws or
  * re-opens. Nobody else moves it.
+ *
+ * Each is asked of the role they have now. A verdict is writing in the project, and so is asking
+ * again, so neither comes from somebody who has been made a viewer since the request was made.
+ * Withdrawing one's own request adds nothing to the project and stays with whoever asked.
  */
 export function updateReview(
   database: DatabaseSync,
@@ -127,6 +138,9 @@ export function updateReview(
   const verdict = input.status === "approved" || input.status === "changes";
   if (verdict && !isReviewer) throw new ReviewRefusal("refused", "only the reviewer gives the verdict");
   if (!verdict && !isRequester) throw new ReviewRefusal("refused", "only who asked may withdraw or re-open the request");
+  if (input.status !== "withdrawn" && projectRole(database, current.projectId, actor) === "viewer") {
+    throw new ReviewRefusal("refused", verdict ? VIEWERS_DO_NOT_REVIEW : VIEWERS_DO_NOT_ASK);
+  }
   database
     .prepare("UPDATE reviews SET status = ?, verdict_note = ?, updated_at = ? WHERE id = ?")
     .run(input.status, verdict ? (input.verdictNote ?? null) : (current.verdictNote ?? null), now, id);
