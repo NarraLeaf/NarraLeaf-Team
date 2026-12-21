@@ -70,6 +70,7 @@ import { readSuppliedCertificate, type SuppliedCertificate } from "./tls/supplie
 import { trustCommandFor } from "./tls/trust.js";
 import { VERSION } from "./version.js";
 import type { TeamService } from "./team/service.js";
+import { sweepUploadLeftovers } from "./web/leftovers.js";
 import { webHandler } from "./web/router.js";
 import { consoleRoot } from "./web/console.js";
 import { UpdateCheck } from "./updates.js";
@@ -404,6 +405,10 @@ export async function up(
     // process starting means every one of them has ended.
     const blobStore = await TeamBlobStore.open(options.root);
     blobs = blobStore;
+    // The same reasoning, for the uploads that go through a file of their own
+    // before they have a name: nothing is arriving yet, so whatever a stopped
+    // server left half written is nobody's.
+    await sweepUploadLeftovers(options.root, (line) => stdout(`${line}\n`));
     stdout(`live session files wait under ${identity.root}
 `);
 

@@ -81,6 +81,7 @@ import { imageKind } from "./avatars.js";
 import { answerRevision, ENROL_FIRST, mustEnrolFirst } from "./files.js";
 import { sameOrigin } from "./origin.js";
 import { answering, refuse, sendJson } from "./studio.js";
+import { Turns } from "./turns.js";
 
 const PROJECTS = "/api/team/v1/projects/";
 const SHARE = "/api/team/v1/share/";
@@ -203,6 +204,17 @@ async function project(
 
 /* --------------------------------------------------------------- package */
 
+/**
+ * How many packages may be arriving at once: four across the server, two from one account.
+ *
+ * Each is held on the server's disk in full, up to {@link PACKAGE_MAX_BYTES}, until its request
+ * ends. Importing a project is something a person does once and waits for; two is the second
+ * try somebody starts while the first is still going, which is answered by the name it holds.
+ */
+const PACKAGES_AT_ONCE = 4;
+const PACKAGES_AT_ONCE_EACH = 2;
+const packageTurns = new Turns(PACKAGES_AT_ONCE, PACKAGES_AT_ONCE_EACH);
+
 /** Stream and validate before reserving a new project. Only an existing
  * project's owner can use PUT, which never participates in cleanup. */
 async function uploadPackage(
@@ -251,10 +263,19 @@ async function uploadPackage(
     return;
   }
 
+  const done = packageTurns.take(user.id);
+  if (done === undefined) {
+    response.setHeader("retry-after", "30");
+    response.setHeader("connection", "close");
+    reject(429, "this server is taking as many project packages as it does at once; try again when one has finished");
+    request.resume();
+    return;
+  }
+
   const dir = join(service.root, "imports");
-  await mkdir(dir, { recursive: true });
   const partial = join(dir, `${randomUUID()}.nlspkg`);
   try {
+    await mkdir(dir, { recursive: true });
     let size = 0;
     let tooLarge = false;
     const out = await open(partial, "wx");
@@ -331,6 +352,10 @@ async function uploadPackage(
       leftOut: read.leftOut,
     });
   } finally {
+    // Given back before anything is waited for. The answer has just been written, and whoever
+    // reads it may ask again at once: a turn still held while the file is being removed would
+    // refuse the retry of somebody who did nothing but wait for their answer.
+    done();
     await rm(partial, { force: true }).catch(() => undefined);
   }
 }
