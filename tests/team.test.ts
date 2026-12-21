@@ -2238,6 +2238,40 @@ describe("conversations", () => {
     expect(deletion.code).toBe("refused");
   });
 
+  it("holds an edit to the role its author has now, and still lets them take their own words back", async () => {
+    // Having written a comment as an editor was all an edit asked. Made a
+    // viewer, who reads a project's conversations and does not write in them,
+    // its author went on rewriting what they had said, and every rewrite was
+    // announced to the project.
+    const { project, ada, bob, team } = await withProject();
+    const opened = await bob.value(TEAM_METHODS.threadsCreate, {
+      project,
+      anchor: { document: "story/act-one.json" },
+      body: "as an editor",
+    });
+    const thread = (opened["thread"] as { id: string }).id;
+    const comment = (opened["comment"] as { id: string }).id;
+    const bobId = requireUser(team.database, "bob").id;
+
+    setProjectMember(team.database, { projectId: project, userId: bobId, role: "viewer" });
+    const edit = await bob.call(TEAM_METHODS.commentsEdit, { comment, body: "as a viewer" });
+    expect(edit.code).toBe("refused");
+    const kept = await ada.value(TEAM_METHODS.threadsGet, { thread });
+    expect((kept["comments"] as { body: string }[])[0]?.body).toBe("as an editor");
+
+    // Taking it back is not writing in the conversation: a viewer may.
+    expect((await bob.call(TEAM_METHODS.commentsDelete, { comment })).code).toBeUndefined();
+    const after = await ada.value(TEAM_METHODS.threadsGet, { thread });
+    expect((after["comments"] as { body: string; deletedAt?: number }[])[0]).toMatchObject({ body: "" });
+
+    // Out of the project altogether, the comment is not there for them at all.
+    const second = await ada.value(TEAM_METHODS.threadsReply, { thread, body: "still here" });
+    void second;
+    removeProjectMember(team.database, project, bobId);
+    expect((await bob.call(TEAM_METHODS.commentsDelete, { comment })).code).toBe("not-found");
+    expect((await bob.call(TEAM_METHODS.commentsEdit, { comment, body: "from outside" })).code).toBe("not-found");
+  });
+
   it("keeps a withdrawn comment in its place, without its body", async () => {
     const { project, ada } = await withProject();
     const opened = await ada.value(TEAM_METHODS.threadsCreate, {
