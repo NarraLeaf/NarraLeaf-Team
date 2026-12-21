@@ -29,7 +29,8 @@ import {
 } from "../src/identity/oauth.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
 import { SignInLimiter } from "../src/identity/signin.js";
-import { createUser, requireUser, revokeUserTokens } from "../src/identity/users.js";
+import { createPasswordReset, usePasswordReset } from "../src/identity/resets.js";
+import { createUser, disableUser, enableUser, requireUser, revokeUserTokens } from "../src/identity/users.js";
 import { WEB_SESSION_COOKIE } from "../src/identity/websessions.js";
 import type { TeamService } from "../src/team/service.js";
 import { webHandler } from "../src/web/router.js";
@@ -197,6 +198,75 @@ describe("the device flow", () => {
     decideDevice(database, started.userCode, ada(), false, 1);
     expect(pollDevice(database, { deviceCode: started.deviceCode, clientId: "narraleaf-studio" }, 2)).toMatchObject({
       error: "access_denied",
+    });
+  });
+});
+
+describe("an approval nobody has redeemed yet", () => {
+  /**
+   * The three things done to an account somebody else got into. Each has to
+   * end what that somebody approved from its console as well as what they hold.
+   */
+  const cutOff: Readonly<Record<string, (database: DatabaseSync) => Promise<void>>> = {
+    "its tokens are revoked": async (database) => {
+      revokeUserTokens(database, "ada");
+    },
+    "it is disabled, and enabled again": async (database) => {
+      disableUser(database, "ada");
+      enableUser(database, "ada");
+    },
+    "its password is set from a reset link": async (database) => {
+      const link = createPasswordReset(database, requireUser(database, "ada").id, undefined);
+      expect((await usePasswordReset(database, hasher, link.token, "a brand new long password")).kind).toBe("done");
+    },
+  };
+
+  for (const [when, act] of Object.entries(cutOff)) {
+    it(`is not redeemable as a code once ${when}`, async () => {
+      const { database, ada } = await setup();
+      const { verifier, challenge } = pkce();
+      const code = approved(database, ada(), challenge);
+
+      await act(database);
+
+      // Approved a minute ago from a console session that has just been ended:
+      // redeeming it now would make a grant at the new epoch, which the
+      // revocation that was meant to end it could no longer reach.
+      expect(redeemCode(database, { code, clientId: "narraleaf-studio", redirectUri: REDIRECT, verifier })).toMatchObject({
+        error: "invalid_grant",
+      });
+      expect(listGrants(database, ada().id)).toEqual([]);
+    });
+
+    it(`is not redeemable as a device once ${when}`, async () => {
+      const { database, ada } = await setup();
+      const started = startDevice(database, { clientId: "narraleaf-studio", deviceName: "build box" });
+      if ("error" in started) throw new Error(started.description);
+      expect(decideDevice(database, started.userCode, ada(), true)).toBe(true);
+
+      await act(database);
+
+      expect(pollDevice(database, { deviceCode: started.deviceCode, clientId: "narraleaf-studio" })).toMatchObject({
+        error: "invalid_grant",
+      });
+      expect(listGrants(database, ada().id)).toEqual([]);
+    });
+  }
+
+  it("is left alone when it is somebody else's account that is cut off", async () => {
+    const { database, ada } = await setup();
+    await createUser(database, hasher, { username: "eve", password: PASSWORD });
+    const { verifier, challenge } = pkce();
+    const code = approved(database, ada(), challenge);
+    const waiting = startDevice(database, { clientId: "narraleaf-studio" });
+    if ("error" in waiting) throw new Error(waiting.description);
+
+    revokeUserTokens(database, "eve");
+
+    expect("error" in redeemCode(database, { code, clientId: "narraleaf-studio", redirectUri: REDIRECT, verifier })).toBe(false);
+    // A device nobody has decided yet belongs to no account, and still waits.
+    expect(pollDevice(database, { deviceCode: waiting.deviceCode, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "authorization_pending",
     });
   });
 });

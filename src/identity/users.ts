@@ -593,21 +593,34 @@ export async function createUser(
  * Take away what an account holds that a bumped `token_epoch` does not reach.
  *
  * The epoch refuses every signed token and every console session, because each
- * of those records the epoch it was made at. A personal API token records
- * none: it is a row looked up by its hash (./apitokens.ts), so it has to go as
- * a row. Left behind, one made by whoever had the account for an afternoon
+ * of those records the epoch it was made at. Two things record none, and have
+ * to go as rows:
+ *
+ *   - **A personal API token** is looked up by its hash (./apitokens.ts).
+ *   - **A Studio sign-in approved from the console and not yet redeemed**, an
+ *     authorization code or an approved device code (./oauth.ts), is a promise
+ *     to make a grant. Redeemed a minute after the bump it would make that
+ *     grant at the new epoch, where the revocation that was meant to end it
+ *     can no longer reach. A device code nobody has decided yet names no
+ *     account and is left waiting.
+ *
+ * Left behind, either one made by whoever had the account for an afternoon
  * would go on working after the operator revoked that account's tokens, after
  * its password was reset, and after it was disabled and enabled again, which
  * are the three things done to an account somebody else got into.
  *
  * Called beside every bump of the epoch, here and in ./resets.ts, and opening
  * no transaction for the reason {@link insertUser} opens none: the callers
- * that have one put this inside it, and the rest are a command writing two
- * rows. Written as SQL rather than through ./apitokens.ts, which reads this
- * module.
+ * that have one put this inside it, and the rest are a command writing a few
+ * rows. Written as SQL rather than through ./apitokens.ts and ./oauth.ts,
+ * which read this module.
  */
 export function dropStandingCredentials(database: DatabaseSync, userId: string): void {
   database.prepare("DELETE FROM api_tokens WHERE user_id = ?").run(userId);
+  database.prepare("DELETE FROM oauth_codes WHERE user_id = ?").run(userId);
+  database
+    .prepare("DELETE FROM oauth_devices WHERE user_id = ? AND decision = 'approved'")
+    .run(userId);
 }
 
 /**
@@ -624,8 +637,9 @@ export function dropStandingCredentials(database: DatabaseSync, userId: string):
  * A moment written anywhere else, or left behind by one of them, would be a
  * screen saying an account's tokens were last refused at a time they were not.
  *
- * Its personal API tokens go too, and enabling the account does not bring them
- * back: see {@link dropStandingCredentials}.
+ * Its personal API tokens and any Studio sign-in it approved and nobody has
+ * redeemed go too, and enabling the account does not bring them back: see
+ * {@link dropStandingCredentials}.
  */
 export function disableUser(database: DatabaseSync, username: string): UserRecord {
   const user = requireLiveUser(database, username);
@@ -663,8 +677,9 @@ export function enableUser(database: DatabaseSync, username: string): UserRecord
  * against an account that should not have one — ./tokens.ts sets out how far
  * either of them reaches, and where neither does.
  *
- * "Every token" includes the personal API tokens the account made, which carry
- * no epoch and are deleted instead: see {@link dropStandingCredentials}.
+ * "Every token" includes the personal API tokens the account made and the
+ * Studio sign-ins it approved that nobody has redeemed yet, which carry no
+ * epoch and are deleted instead: see {@link dropStandingCredentials}.
  */
 export function revokeUserTokens(database: DatabaseSync, username: string): UserRecord {
   const user = requireLiveUser(database, username);

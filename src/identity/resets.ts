@@ -59,8 +59,9 @@ export type ResetOutcome =
  * Spend a link on a new password.
  *
  * Every token the account holds is revoked as well, by moving its epoch on,
- * and its personal API tokens are deleted: a reset is often because somebody
- * else had the old password, and whatever they made with it must not outlast it.
+ * and its personal API tokens and unredeemed Studio approvals are deleted: a
+ * reset is often because somebody else had the old password, and whatever they
+ * made or approved with it must not outlast it.
  */
 export async function usePasswordReset(
   database: DatabaseSync,
