@@ -95,6 +95,21 @@ function text(value: string, final = true, opcode = 0x1): Buffer {
   return clientFrame(opcode, Buffer.from(value, "utf-8"), final);
 }
 
+/** One masked text frame with a 64-bit length, for a payload past what sixteen bits can say. */
+function bigText(value: string): Buffer {
+  const payload = Buffer.from(value, "utf-8");
+  const mask = Buffer.from([0x0a, 0x1b, 0x2c, 0x3d]);
+  const masked = Buffer.allocUnsafe(payload.length);
+  for (let index = 0; index < payload.length; index += 1) {
+    masked[index] = (payload[index] as number) ^ (mask[index % 4] as number);
+  }
+  const header = Buffer.alloc(10);
+  header[0] = 0x80 | 0x1;
+  header[1] = 0x80 | 127;
+  header.writeBigUInt64BE(BigInt(payload.length), 2);
+  return Buffer.concat([header, mask, masked]);
+}
+
 interface Driven {
   readonly socket: FakeSocket;
   readonly messages: string[];
@@ -201,6 +216,45 @@ describe("reading frames", () => {
     driven.socket.feed(Buffer.from([0x80, 0x80 | 50, 0x0a, 0x1b, 0x2c, 0x3d]));
     expect(driven.messages).toEqual([]);
     expect(closeCode(driven.socket.output)).toBe(CLOSE.tooLarge);
+  });
+
+  it("reads a message whatever empty pieces came with it, and keeps none of them", () => {
+    const driven = drive();
+    driven.socket.feed(text("he", false));
+    for (let index = 0; index < 5000; index += 1) {
+      driven.socket.feed(text("", false, 0x0));
+    }
+    driven.socket.feed(text("llo", true, 0x0));
+    expect(driven.messages).toEqual(["hello"]);
+    expect(closeCode(driven.socket.output)).toBeUndefined();
+  });
+
+  it("refuses a message cut into more pieces than it will gather", () => {
+    // The ceiling on a message counts bytes, and a piece costs far more to hold than the byte it
+    // carries: a message of single bytes is a hundred times its own size in this process.
+    const driven = drive(64 * 1024);
+    driven.socket.feed(text("a", false));
+    for (let index = 0; index < 2000 && closeCode(driven.socket.output) === undefined; index += 1) {
+      driven.socket.feed(text("a", false, 0x0));
+    }
+    expect(driven.messages).toEqual([]);
+    expect(closeCode(driven.socket.output)).toBe(CLOSE.policy);
+  });
+
+  it("reads a frame that arrives a byte at a time in time that follows its size, not its square", () => {
+    const size = 250_000;
+    const driven = drive(size);
+    const frame = bigText("a".repeat(size));
+
+    const started = performance.now();
+    for (let index = 0; index < frame.length; index += 1) {
+      driven.socket.feed(frame.subarray(index, index + 1));
+    }
+    const took = performance.now() - started;
+
+    expect(driven.messages).toHaveLength(1);
+    expect(driven.messages[0]?.length).toBe(size);
+    expect(took).toBeLessThan(2000);
   });
 
   it("keeps nothing a peer sends after it has been closed", () => {
