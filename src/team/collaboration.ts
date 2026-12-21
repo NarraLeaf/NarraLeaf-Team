@@ -14,17 +14,20 @@
  *     closed to collaboration does not have one. They are absent from the
  *     discovery document and from the `hello` frame, and every method under them
  *     refuses.
- *   - **The projects on this server are its operators' business.** The project
- *     list, one project, a project's history and the member list — and making a
- *     project or taking one off — are not capabilities of their own: they are
- *     methods under `session`, and a server answering the socket has `session` by
- *     definition. So this is a refusal per call rather than a capability that
- *     disappears, and the refusal says what happened, because the account it
- *     refuses has done nothing wrong and would otherwise read it as a server that
- *     is broken. The writes are in the list for a sharper reason than symmetry: a
- *     closed server that still let an ordinary account make a project on it would
- *     be accepting collaboration, and accepting a write whose result the same
- *     account then cannot see.
+ *   - **Everything else on this server is its operators' business.** What is on
+ *     it, what may be put on it or taken off it, and everything inside a project
+ *     are refused to anybody but an operator, call by call, and the refusal says
+ *     what happened, because the account it refuses has done nothing wrong and
+ *     would otherwise read it as a server that is broken. An ordinary account is
+ *     left what is its own — see {@link KEPT_FOR_EVERY_ACCOUNT}.
+ *
+ *     ⚠ **The rule names what is served, not what is refused.** It used to be the
+ *     other way about: seven methods under `session` were listed as the
+ *     operators', and anything not on the list was answered. Every method written
+ *     after the list was therefore served on a closed server — finding projects,
+ *     asking to join one, a project's documents, its members, its to-dos — by
+ *     nobody's decision. A list of what is refused is out of date the day a method
+ *     is added; a list of what is served fails shut.
  *   - **The blob addresses are not served.** They are HTTP rather than a method,
  *     so no method table gates them and the capability going quiet would not stop
  *     them; {@link judgeBlobRoute} is how they are shut, and the note on it says
@@ -91,26 +94,60 @@ export const COORDINATION_CAPABILITIES: readonly TeamCapability[] = [
 ];
 
 /**
- * The methods a closed deployment keeps for its operators.
+ * The methods a closed deployment still answers for an account that is not one
+ * of its operators. Everything not named here is refused to such an account.
  *
- * Named one at a time rather than derived from their capability, because they
- * have no capability of their own to be derived from: they are the `session`
- * methods, and `session` is the one capability that cannot be withdrawn.
+ * Named one at a time, and short on purpose. What is here is what a session
+ * needs to be one and what is the account's own: the ping that keeps a socket
+ * open, the policy a client is held to, and the account's profile, devices,
+ * second factor, tokens and stored Studio settings. None of it reads or changes
+ * anything of the server's or of a project's.
  *
- * Reads and writes both. What is on this server, and what may be put on it or
- * taken off it, are the same question about the same thing, and a list holding
- * only the reads would leave an ordinary account able to make a project on a
- * server it cannot then list.
+ * ❗ **A method is added here by deciding to, and to nothing else by default.**
+ * That is the point of the list being this way round — see the note at the top
+ * of this file. {@link assertClosedDeployment} is run as the server comes up, so
+ * a name here that is not a method, or is one a closed deployment refuses to
+ * everybody, is found then rather than by an account that was promised it.
  */
-const KEPT_FOR_OPERATORS: readonly string[] = [
-  TEAM_METHODS.projectsList,
-  TEAM_METHODS.projectsGet,
-  TEAM_METHODS.projectsHistory,
-  TEAM_METHODS.projectsCreate,
-  TEAM_METHODS.projectsForget,
-  TEAM_METHODS.projectsDelete,
-  TEAM_METHODS.membersList,
+export const KEPT_FOR_EVERY_ACCOUNT: readonly string[] = [
+  TEAM_METHODS.serverPing,
+  TEAM_METHODS.accountPolicy,
+  TEAM_METHODS.accountProfileGet,
+  TEAM_METHODS.accountProfileUpdate,
+  TEAM_METHODS.accountDevicesList,
+  TEAM_METHODS.accountDevicesRevoke,
+  TEAM_METHODS.accountTotpStatus,
+  TEAM_METHODS.accountTotpBegin,
+  TEAM_METHODS.accountTotpConfirm,
+  TEAM_METHODS.accountTotpDisable,
+  TEAM_METHODS.accountTotpRecovery,
+  TEAM_METHODS.accountTokensList,
+  TEAM_METHODS.accountTokensCreate,
+  TEAM_METHODS.accountTokensRevoke,
+  TEAM_METHODS.accountStudioConfig,
+  TEAM_METHODS.accountStudioConfigDelete,
 ];
+
+/**
+ * Check {@link KEPT_FOR_EVERY_ACCOUNT} against the methods this build serves:
+ * every name on it is a method, and none is under a capability a closed
+ * deployment refuses to everybody. Thrown rather than logged, as the rest of
+ * what is checked when the method table is built is: a list that promises what
+ * the gate then refuses is a mistake in this file, and it should not start.
+ */
+export function assertClosedDeployment(
+  table: ReadonlyMap<string, { readonly name: string; readonly capability: TeamCapability }>,
+): void {
+  for (const name of KEPT_FOR_EVERY_ACCOUNT) {
+    const method = table.get(name);
+    if (method === undefined) {
+      throw new Error(`a closed deployment keeps ${name} for every account, and this build has no such method`);
+    }
+    if (COORDINATION_CAPABILITIES.includes(method.capability)) {
+      throw new Error(`a closed deployment keeps ${name} for every account, and refuses its capability, ${method.capability}, to everybody`);
+    }
+  }
+}
 
 /** What a call turned out to be, in the shape a topic's verdict already takes. */
 export type CollaborationVerdict =
@@ -168,16 +205,18 @@ export function judgeCollaboration(
         `operators decide that with the ${COLLABORATION_KEY} setting.`,
     };
   }
-  if (KEPT_FOR_OPERATORS.includes(method.name) && !isOperator(user.groups)) {
-    return {
-      kind: "refused",
-      detail:
-        "this server is closed to collaboration, so what is on it is its operators' to read " +
-        `and to change. Ask an operator to set ${COLLABORATION_KEY} to open if you are meant ` +
-        "to be working here.",
-    };
+  // An operator goes on administering the server and knowing what is on it. Anybody else is
+  // answered what is their own, by name, and refused the rest - whatever the rest has come to be.
+  if (isOperator(user.groups) || KEPT_FOR_EVERY_ACCOUNT.includes(method.name)) {
+    return { kind: "allowed" };
   }
-  return { kind: "allowed" };
+  return {
+    kind: "refused",
+    detail:
+      "this server is closed to collaboration, so what is on it is its operators' to read " +
+      `and to change. Ask an operator to set ${COLLABORATION_KEY} to open if you are meant ` +
+      "to be working here.",
+  };
 }
 
 /**

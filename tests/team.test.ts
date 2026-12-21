@@ -5181,6 +5181,59 @@ describe("a server closed to collaboration", () => {
     expect(listProjects(team.database)).toHaveLength(0);
   });
 
+  it("serves an ordinary account its own account and the ping, and refuses everything else there is", async () => {
+    // The rule used to name what was refused: the coordination plane, and
+    // seven methods about what is on the server. Every method added since was
+    // therefore served - discovery, asking to join, a project's documents,
+    // its members, its to-dos - on a server its operators had closed.
+    const { team, ada, bob } = await administered();
+    const project = createProject(team.database, {
+      id: newProjectId(),
+      name: "lighthouse",
+      description: "",
+      createdBy: requireUser(team.database, "ada").id,
+    });
+    await ada.value(TEAM_METHODS.adminSettingsSet, { label: "collaboration", value: "closed" });
+
+    // Written out here rather than read from the server, so that adding to it is a decision somebody sees.
+    const kept = new Set<string>([
+      TEAM_METHODS.serverPing,
+      TEAM_METHODS.accountPolicy,
+      TEAM_METHODS.accountProfileGet,
+      TEAM_METHODS.accountProfileUpdate,
+      TEAM_METHODS.accountDevicesList,
+      TEAM_METHODS.accountDevicesRevoke,
+      TEAM_METHODS.accountTotpStatus,
+      TEAM_METHODS.accountTotpBegin,
+      TEAM_METHODS.accountTotpConfirm,
+      TEAM_METHODS.accountTotpDisable,
+      TEAM_METHODS.accountTotpRecovery,
+      TEAM_METHODS.accountTokensList,
+      TEAM_METHODS.accountTokensCreate,
+      TEAM_METHODS.accountTokensRevoke,
+      TEAM_METHODS.accountStudioConfig,
+      TEAM_METHODS.accountStudioConfigDelete,
+    ]);
+    const served: string[] = [];
+    for (const method of teamMethods().map((one) => one.name)) {
+      const answer = await bob.call(method, { project: project.id });
+      const shut = answer.code === "refused" && (answer.message ?? "").includes("closed to collaboration");
+      if (!shut) served.push(method);
+    }
+    expect(served.sort()).toEqual([...kept].sort());
+
+    // An operator is refused the coordination plane, as anybody is, and nothing else.
+    const withheld: string[] = [];
+    for (const method of teamMethods()) {
+      if (COORDINATION_CAPABILITIES.includes(method.capability)) continue;
+      // Reads only: this is asking what is refused, not changing the server under the test.
+      if (!/\.(list|get|status|history|policy|key|locks|heatmap|discover|prefs|ping)$/.test(method.name)) continue;
+      const answer = await ada.call(method.name, { project: project.id });
+      if ((answer.message ?? "").includes("closed to collaboration")) withheld.push(method.name);
+    }
+    expect(withheld).toEqual([]);
+  });
+
   it("says what happened, in a sentence the person refused can act on", async () => {
     const { bob } = await closed();
 
