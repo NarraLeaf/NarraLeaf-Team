@@ -279,29 +279,49 @@ function headerValue(headers: IncomingHttpHeaders, name: string): string | undef
   return Array.isArray(value) ? value[0] : value;
 }
 
+/**
+ * Whether a stream can still be answered.
+ *
+ * `closed` is asked as well as `destroyed`: a peer that resets its stream with no error code
+ * (RST_STREAM carrying NO_ERROR, which is how a client says "never mind") leaves the stream ended
+ * and closed but not yet destroyed, node still delivers `end` for it, and `respond` on such a
+ * stream throws. Thrown from an event handler, that ended the process: any client could do it,
+ * with no credential, on a call it never finished.
+ */
+function answerable(stream: ServerHttp2Stream): boolean {
+  return !(stream.destroyed || stream.closed || stream.headersSent);
+}
+
 /** End a call with a status and no message. */
 function respondWithStatus(stream: ServerHttp2Stream, status: number, message: string): void {
-  if (stream.destroyed || stream.headersSent) {
+  if (!answerable(stream)) {
     return;
   }
   // A "Trailers-Only" reply: one HEADERS frame carrying both the HTTP status
   // and the gRPC status, and no body at all. The protocol allows it for a call
   // that failed before anything was produced, and a client reads the outcome
   // from these headers rather than waiting for trailers that never come.
-  stream.respond(
-    {
-      ":status": 200,
-      "content-type": "application/grpc",
-      "grpc-status": String(status),
-      "grpc-message": encodeStatusMessage(message),
-    },
-    { endStream: true },
-  );
+  try {
+    stream.respond(
+      {
+        ":status": 200,
+        "content-type": "application/grpc",
+        "grpc-status": String(status),
+        "grpc-message": encodeStatusMessage(message),
+      },
+      { endStream: true },
+    );
+  } catch {
+    // The stream went away between the test above and the write. There is
+    // nobody left to tell, and this runs inside event handlers, where a throw
+    // has no caller: the call is simply over.
+    stream.destroy();
+  }
 }
 
 /** End a call with one message and a status of OK. */
 function respondWithMessage(stream: ServerHttp2Stream, message: Uint8Array): void {
-  if (stream.destroyed || stream.headersSent) {
+  if (!answerable(stream)) {
     return;
   }
   stream.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true });
@@ -355,7 +375,7 @@ function handleStream(
     // Nothing more is read once the call has been answered, which is what
     // makes the refusal below cost something to send rather than something to
     // hold: an answered stream stops feeding the assembler.
-    if (stream.destroyed || stream.headersSent) {
+    if (!answerable(stream)) {
       return;
     }
     try {
@@ -375,7 +395,7 @@ function handleStream(
   });
 
   stream.on("end", () => {
-    if (stream.destroyed || stream.headersSent) {
+    if (!answerable(stream)) {
       return;
     }
     const carried = message;
@@ -400,8 +420,9 @@ function handleStream(
     };
 
     void (async () => {
+      let reply: Uint8Array;
       try {
-        respondWithMessage(stream, await method(call));
+        reply = await method(call);
       } catch (error) {
         // A method that raises has already decided nothing is being sent, so
         // the failure becomes the whole reply. Anything that is not a status
@@ -409,9 +430,76 @@ function handleStream(
         const status = error instanceof GrpcStatusError ? error.status : GRPC_INTERNAL;
         respondWithStatus(stream, status, describe(error));
         options.onError?.(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+      try {
+        respondWithMessage(stream, reply);
+      } catch (error) {
+        // The peer left while the method ran. Kept apart from the failure of a
+        // method above, because there is no reply to turn this into, and
+        // letting it out of this function would be an unhandled rejection,
+        // which ends the process.
+        stream.destroy();
+        options.onError?.(error instanceof Error ? error : new Error(String(error)));
       }
     })();
   });
+}
+
+/**
+ * Run a request handler so that a fault in it ends that request and nothing else.
+ *
+ * Node calls a `request` listener with no caller above it, so an exception out of one is an
+ * uncaught exception, and this program deliberately has no last-resort handler for those. The
+ * handlers are written not to throw; this is for the day one does, because the alternative is
+ * that a stranger's request takes the server away from everybody.
+ */
+export function guardedRequests(
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
+  onError: ((error: Error) => void) | undefined,
+): (request: IncomingMessage, response: ServerResponse) => void {
+  return (request, response) => {
+    try {
+      handler(request, response);
+    } catch (error) {
+      onError?.(error instanceof Error ? error : new Error(String(error)));
+      if (response.headersSent) {
+        // Part of an answer is already out, and nothing well formed can follow it.
+        response.destroy();
+        return;
+      }
+      const text = "something went wrong answering that\n";
+      response.writeHead(500, {
+        "content-type": "text/plain; charset=utf-8",
+        "content-length": Buffer.byteLength(text),
+        "cache-control": "no-store",
+      });
+      response.end(text);
+    }
+  };
+}
+
+/**
+ * Run an upgrade handler so that a fault in it, or in the socket, ends that connection only.
+ *
+ * Two things are different about an upgrade. Node hands the raw socket over and, on a plain HTTP
+ * server, takes its own listeners off it first: a reset from the peer is then an `error` event
+ * nobody listens for, which is thrown at the process. And a handler that throws has left a socket
+ * no one owns, so it is destroyed rather than answered.
+ */
+export function guardedUpgrades(
+  handler: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
+  onError: ((error: Error) => void) | undefined,
+): (request: IncomingMessage, socket: Duplex, head: Buffer) => void {
+  return (request, socket, head) => {
+    socket.on("error", () => socket.destroy());
+    try {
+      handler(request, socket, head);
+    } catch (error) {
+      onError?.(error instanceof Error ? error : new Error(String(error)));
+      socket.destroy();
+    }
+  };
 }
 
 /** Whether a request is a gRPC call, which is to say its content type says so. */
@@ -513,9 +601,10 @@ export class GrpcServer {
     // HTTP/1.1 request, so an h2 stream is taken here only when the handler
     // above left it — when it is not gRPC.
     if (http1 !== undefined) {
+      const guarded = guardedRequests(http1, options.onError);
       server.on("request", (request, response) => {
         if (request.httpVersionMajor === 1 || !isGrpcRequest(request.headers)) {
-          http1(request as unknown as IncomingMessage, response as unknown as ServerResponse);
+          guarded(request as unknown as IncomingMessage, response as unknown as ServerResponse);
         }
       });
     }
@@ -525,8 +614,9 @@ export class GrpcServer {
     // socket is dropped without an answer.
     const upgrade = options.upgrade;
     if (upgrade !== undefined) {
+      const guarded = guardedUpgrades(upgrade, options.onError);
       server.on("upgrade", (request, socket, head) => {
-        upgrade(request as IncomingMessage, socket as Duplex, head as Buffer);
+        guarded(request as IncomingMessage, socket as Duplex, head as Buffer);
       });
     }
 

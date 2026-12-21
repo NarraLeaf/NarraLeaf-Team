@@ -143,6 +143,11 @@ export function acceptKey(key: string): string {
  * and a client that has not yet seen 101 has no framing to read one with.
  */
 export function refuseUpgrade(socket: Duplex, status: number, message: string): void {
+  // Node took its own listeners off this socket when it handed it over, and
+  // nothing reads it from here on. A peer that resets the connection instead of
+  // closing it would otherwise raise an `error` nobody listens for, which ends
+  // the process: anybody can do that with a refused upgrade and no credential.
+  socket.on("error", () => socket.destroy());
   const body = `${message}\n`;
   socket.end(
     `HTTP/1.1 ${status} ${statusText(status)}\r\n` +
@@ -151,6 +156,28 @@ export function refuseUpgrade(socket: Duplex, status: number, message: string): 
       "connection: close\r\n\r\n" +
       body,
   );
+  destroySoon(socket);
+}
+
+/** How long a socket this side has finished with may stay open waiting for the peer to close. */
+const LINGER_MS = 5_000;
+
+/**
+ * Close a socket this side has ended, whether or not the peer ever closes its half.
+ *
+ * `end` sends what was written and then waits for the peer to finish too. A peer that never does
+ * keeps the descriptor for as long as it likes, and nothing here is reading the socket any more,
+ * so its going away is not noticed either. The answer already written is given a moment to arrive
+ * first: destroying at once could turn it into a reset the client never reads.
+ */
+export function destroySoon(socket: Duplex): void {
+  if (socket.destroyed) {
+    return;
+  }
+  const timer = setTimeout(() => socket.destroy(), LINGER_MS);
+  // Not a reason to keep the process alive once its listeners are closed.
+  timer.unref?.();
+  socket.once("close", () => clearTimeout(timer));
 }
 
 function statusText(status: number): string {

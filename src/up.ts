@@ -6,12 +6,12 @@
  * slow connection and a silent program is indistinguishable from a stuck one.
  */
 import { Housekeeping } from "./identity/housekeeping.js";
-import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 
 import type { WriteText } from "./cli.js";
-import type { GrpcServer } from "./grpc/server.js";
+import { guardedRequests, guardedUpgrades, type GrpcServer } from "./grpc/server.js";
 import {
   audienceHosts,
   authUrl,
@@ -837,7 +837,7 @@ function printFirstAccountNotice(
  */
 async function startDevConsole(
   env: NodeJS.ProcessEnv,
-  pages: RequestListener,
+  pages: (request: IncomingMessage, response: ServerResponse) => void,
   upgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
   stdout: WriteText,
 ): Promise<Server | undefined> {
@@ -848,8 +848,11 @@ async function startDevConsole(
     stdout(`NLTEAM_DEV_CONSOLE_PORT is not a port (${named}); no development console\n`);
     return undefined;
   }
-  const server = createServer(pages);
-  server.on("upgrade", upgrade);
+  // Guarded exactly as the TLS listener guards them: a fault in one request or
+  // one socket must not be able to end the process from here either.
+  const report = (error: Error): void => stdout(`nlteam: development console: ${error.message}\n`);
+  const server = createServer(guardedRequests(pages, report));
+  server.on("upgrade", guardedUpgrades(upgrade, report));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => resolve());

@@ -101,7 +101,6 @@ export function webHandler(
         "content-type": "text/plain; charset=utf-8",
         "content-length": Buffer.byteLength(unreadable),
         "cache-control": "no-store",
-        connection: "close",
       });
       response.end(unreadable);
       return;
