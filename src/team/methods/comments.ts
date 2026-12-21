@@ -228,18 +228,22 @@ function finishCommentUpdate(
  * `not-found`; one that is here and belongs to somebody else is `refused`. A
  * client showing an edit control on a comment it does not own has a bug, and
  * "no such comment" would send whoever is fixing it in the wrong direction.
+ *
+ * Answers the comment with the project it is in, because having written a
+ * comment says nothing of what its author may do in that project now: whoever
+ * calls this still has that to ask (see `comments.edit`).
  */
-function ownComment(params: Record<string, unknown>, context: MethodContext): CommentRecord {
+function ownComment(params: Record<string, unknown>, context: MethodContext): { comment: CommentRecord; projectId: string } {
   const id = requiredText(params, "comment", ID_LIMIT);
   const comment = findComment(context.options.database, id);
   if (comment === undefined) {
     throw new MethodError("not-found", "there is no comment of that id on this server");
   }
-  visibleThread(context, comment.threadId);
+  const thread = visibleThread(context, comment.threadId);
   if (comment.authorId !== context.user.id) {
     throw new MethodError("refused", "a comment is edited by whoever wrote it");
   }
-  return comment;
+  return { comment, projectId: thread.projectId };
 }
 
 export function commentMethods(): TeamMethod[] {
@@ -430,7 +434,11 @@ export function commentMethods(): TeamMethod[] {
       capability: "comments",
       handle: (params: unknown, context: MethodContext) => {
         const read = paramsObject(params);
-        const comment = ownComment(read, context);
+        const { comment, projectId } = ownComment(read, context);
+        // Rewriting what one said is writing in the conversation, and is held to the role the
+        // author has now rather than the one they had when they wrote it: made a viewer, they
+        // read the project's conversations like any other viewer.
+        mayComment(context, projectId);
         if (comment.deletedAt !== undefined) {
           throw new MethodError("conflict", "that comment has been withdrawn");
         }
@@ -450,7 +458,10 @@ export function commentMethods(): TeamMethod[] {
       name: TEAM_METHODS.commentsDelete,
       capability: "comments",
       handle: (params: unknown, context: MethodContext) => {
-        const comment = ownComment(paramsObject(params), context);
+        // Not held to `mayComment`, on purpose: taking one's own words back adds nothing to a
+        // conversation, and somebody made a viewer should still be able to. Seeing the project
+        // is asked, as it is of everything here.
+        const { comment } = ownComment(paramsObject(params), context);
         return finishCommentUpdate(
           context,
           deleteComment(context.options.database, comment.id, Date.now()),

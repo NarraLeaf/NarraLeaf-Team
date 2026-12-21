@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-NarraLeaf Team is in early development. Fixes are made on the current release and
-on the `develop` branch. Earlier versions are not maintained.
+Fixes are made on the current release and on the `develop` branch. Earlier
+versions are not maintained.
 
 ## Reporting a vulnerability
 
@@ -32,12 +32,11 @@ the fix is available.
 The following are documented decisions rather than defects. A report about one of
 them will be closed with a link to [docs/security.md](docs/security.md).
 
-- **Every account on a server reaches every project on it.** There is no
-  per-project access control.
-- **Any account may take any project off the list.** The repository is not
-  touched by it.
+- **An account that may open a repository may do anything to it.** Access is per
+  project, by role, and the version-control server does not tell reading from
+  writing: a role that may not write is a role that may not open the repository.
 - **The four-digit live session code is not a secret.** Joining a session is
-  bounded by holding an account on the server.
+  bounded by having a role in the project.
 - **The rescue plane is guarded by access to the storage root.** Whoever holds
   that directory holds the signing keys.
 - **The signing keys are fetched over plain HTTP on the loopback.** The reason,

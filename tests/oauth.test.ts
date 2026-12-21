@@ -28,8 +28,12 @@ import {
   type AuthorizeRequest,
 } from "../src/identity/oauth.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
 import { SignInLimiter } from "../src/identity/signin.js";
-import { createUser, requireUser, revokeUserTokens } from "../src/identity/users.js";
+import { beginTotp, confirmTotp, SECOND_STEP_FIRST_MESSAGE, totpCode } from "../src/identity/totp.js";
+import { mintToken } from "../src/identity/tokens.js";
+import { createPasswordReset, usePasswordReset } from "../src/identity/resets.js";
+import { createUser, disableUser, enableUser, requireUser, revokeUserTokens } from "../src/identity/users.js";
 import { WEB_SESSION_COOKIE } from "../src/identity/websessions.js";
 import type { TeamService } from "../src/team/service.js";
 import { webHandler } from "../src/web/router.js";
@@ -170,6 +174,93 @@ describe("a grant", () => {
       error: "invalid_grant",
     });
   });
+
+  /** Refresh, and insist it worked. */
+  function refreshed(database: DatabaseSync, refreshToken: string) {
+    const next = refreshGrant(database, { refreshToken, clientId: "narraleaf-studio" });
+    if ("error" in next) throw new Error(next.description);
+    return next;
+  }
+
+  it("revokes itself when a refresh token of any age is replayed, not only the last one", async () => {
+    const { database, keys, config, ada, issued } = await granted();
+    // Somebody copied the first refresh token and has used the chain twice
+    // since, so the device it was copied from is two generations behind.
+    const second = refreshed(database, issued.refreshToken);
+    const third = refreshed(database, second.refreshToken);
+    const access = mintToken(ada(), keys.signingKey, config, { grant: issued.grantId }).token;
+    expect(identifyToken(database, keys, config, access).kind).toBe("identified");
+
+    // The device comes back with the token it has always had. That it was
+    // spent is the evidence two parties hold the chain, however long ago.
+    const replayed = refreshGrant(database, { refreshToken: issued.refreshToken, clientId: "narraleaf-studio" });
+    expect(replayed).toMatchObject({ error: "invalid_grant" });
+    expect("error" in replayed && replayed.description).toMatch(/already used/);
+
+    // Both holders are out: the newest refresh token, and the access token.
+    expect(refreshGrant(database, { refreshToken: third.refreshToken, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "invalid_grant",
+    });
+    expect(listGrants(database, ada().id)).toEqual([]);
+    expect(identifyToken(database, keys, config, access)).toEqual({ kind: "refused", reason: "revoked-grant" });
+  });
+
+  it("remembers every refresh token a grant has spent, and forgets them with the grant", async () => {
+    const { database, ada, issued } = await granted();
+    const spent = (): number =>
+      Number(database.prepare("SELECT COUNT(*) AS n FROM oauth_refresh_spent WHERE grant_id = ?").get(issued.grantId)?.["n"]);
+    let current = issued.refreshToken;
+    for (let turn = 0; turn < 5; turn += 1) {
+      current = refreshed(database, current).refreshToken;
+    }
+    expect(spent()).toBe(5);
+    // Only hashes, as everywhere else in this flow.
+    const rows = database.prepare("SELECT refresh_hash FROM oauth_refresh_spent").all();
+    expect(rows.map((row) => row["refresh_hash"])).not.toContain(issued.refreshToken);
+
+    // A grant that is over refuses everything, so there is nothing left for
+    // the list to detect and it is not kept.
+    expect(revokeGrant(database, issued.grantId, ada().id)).toBe(true);
+    expect(spent()).toBe(0);
+  });
+
+  it("forgets a grant's spent refresh tokens when the grant's row goes", async () => {
+    const { database, issued } = await granted();
+    refreshed(database, issued.refreshToken);
+    database.prepare("DELETE FROM oauth_grants WHERE id = ?").run(issued.grantId);
+    expect(database.prepare("SELECT COUNT(*) AS n FROM oauth_refresh_spent").get()?.["n"]).toBe(0);
+  });
+
+  it("forgets what a grant spent once it has expired unused, at the next sign-in", async () => {
+    const { database, ada, issued } = await granted();
+    refreshed(database, issued.refreshToken);
+    // Unused for longer than a refresh token lasts: it can never be refreshed
+    // again, so there is nothing left for its list to catch.
+    database.prepare("UPDATE oauth_grants SET expires_at = ? WHERE id = ?").run(Date.now() - 1, issued.grantId);
+
+    const { verifier, challenge } = pkce();
+    const code = approved(database, ada(), challenge);
+    const again = redeemCode(database, { code, clientId: "narraleaf-studio", redirectUri: REDIRECT, verifier });
+    if ("error" in again) throw new Error(again.description);
+    refreshed(database, again.refreshToken);
+
+    const rows = database.prepare("SELECT grant_id FROM oauth_refresh_spent").all();
+    expect(rows.map((row) => row["grant_id"])).toEqual([again.grantId]);
+  });
+
+  it("still catches the one replay a grant refreshed before this list existed can show", async () => {
+    const { database, issued } = await granted();
+    const second = refreshed(database, issued.refreshToken);
+    // A database migrated with a grant in flight: the grant knows the token it
+    // last replaced, and the list has nothing about it.
+    database.prepare("DELETE FROM oauth_refresh_spent").run();
+
+    const replayed = refreshGrant(database, { refreshToken: issued.refreshToken, clientId: "narraleaf-studio" });
+    expect("error" in replayed && replayed.description).toMatch(/already used/);
+    expect(refreshGrant(database, { refreshToken: second.refreshToken, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "invalid_grant",
+    });
+  });
 });
 
 describe("the device flow", () => {
@@ -201,6 +292,75 @@ describe("the device flow", () => {
   });
 });
 
+describe("an approval nobody has redeemed yet", () => {
+  /**
+   * The three things done to an account somebody else got into. Each has to
+   * end what that somebody approved from its console as well as what they hold.
+   */
+  const cutOff: Readonly<Record<string, (database: DatabaseSync) => Promise<void>>> = {
+    "its tokens are revoked": async (database) => {
+      revokeUserTokens(database, "ada");
+    },
+    "it is disabled, and enabled again": async (database) => {
+      disableUser(database, "ada");
+      enableUser(database, "ada");
+    },
+    "its password is set from a reset link": async (database) => {
+      const link = createPasswordReset(database, requireUser(database, "ada").id, undefined);
+      expect((await usePasswordReset(database, hasher, link.token, "a brand new long password")).kind).toBe("done");
+    },
+  };
+
+  for (const [when, act] of Object.entries(cutOff)) {
+    it(`is not redeemable as a code once ${when}`, async () => {
+      const { database, ada } = await setup();
+      const { verifier, challenge } = pkce();
+      const code = approved(database, ada(), challenge);
+
+      await act(database);
+
+      // Approved a minute ago from a console session that has just been ended:
+      // redeeming it now would make a grant at the new epoch, which the
+      // revocation that was meant to end it could no longer reach.
+      expect(redeemCode(database, { code, clientId: "narraleaf-studio", redirectUri: REDIRECT, verifier })).toMatchObject({
+        error: "invalid_grant",
+      });
+      expect(listGrants(database, ada().id)).toEqual([]);
+    });
+
+    it(`is not redeemable as a device once ${when}`, async () => {
+      const { database, ada } = await setup();
+      const started = startDevice(database, { clientId: "narraleaf-studio", deviceName: "build box" });
+      if ("error" in started) throw new Error(started.description);
+      expect(decideDevice(database, started.userCode, ada(), true)).toBe(true);
+
+      await act(database);
+
+      expect(pollDevice(database, { deviceCode: started.deviceCode, clientId: "narraleaf-studio" })).toMatchObject({
+        error: "invalid_grant",
+      });
+      expect(listGrants(database, ada().id)).toEqual([]);
+    });
+  }
+
+  it("is left alone when it is somebody else's account that is cut off", async () => {
+    const { database, ada } = await setup();
+    await createUser(database, hasher, { username: "eve", password: PASSWORD });
+    const { verifier, challenge } = pkce();
+    const code = approved(database, ada(), challenge);
+    const waiting = startDevice(database, { clientId: "narraleaf-studio" });
+    if ("error" in waiting) throw new Error(waiting.description);
+
+    revokeUserTokens(database, "eve");
+
+    expect("error" in redeemCode(database, { code, clientId: "narraleaf-studio", redirectUri: REDIRECT, verifier })).toBe(false);
+    // A device nobody has decided yet belongs to no account, and still waits.
+    expect(pollDevice(database, { deviceCode: waiting.deviceCode, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "authorization_pending",
+    });
+  });
+});
+
 describe("over HTTP", () => {
   async function serve() {
     const context = await setup();
@@ -221,7 +381,7 @@ describe("over HTTP", () => {
         call.on("error", reject);
         call.end(body);
       });
-    const json = { "content-type": "application/json", origin: `https://${host}` };
+    const json = { "content-type": "application/json", origin: `http://${host}` };
     const signIn = await ask("POST", "/api/console/v1/sign-in", json, JSON.stringify({ username: "ada", password: PASSWORD }));
     const cookie = /__Host-nlteam=([^;]+)/.exec(String(signIn.headers["set-cookie"]))?.[1] ?? "";
     return { ...context, host, ask, json, session: `${WEB_SESSION_COOKIE}=${cookie}` };
@@ -291,6 +451,43 @@ describe("over HTTP", () => {
       kind: "refused",
       reason: "revoked-grant",
     });
+  });
+
+  it("does not approve a sign-in for an account that still owes this server a second step", async () => {
+    const team = await serve();
+    // Switched on after ada signed in to the console, which is how it reaches
+    // an account that is already there.
+    setPolicy(team.database, REQUIRE_TWO_FACTOR, "true");
+    const write = { ...team.json, cookie: team.session };
+    const query = authorizeQuery(pkce().challenge).toString();
+    const waiting = startDevice(team.database, { clientId: "narraleaf-studio", deviceName: "build box" });
+    if ("error" in waiting) throw new Error(waiting.description);
+    const approve = () => team.ask("POST", "/api/console/v1/oauth/authorize", write, JSON.stringify({ query, approve: true }));
+    const approveDevice = () =>
+      team.ask("POST", "/api/console/v1/oauth/device", write, JSON.stringify({ code: waiting.userCode, approve: true }));
+
+    // Every other door holds this account until it has set a second step up.
+    // Approving here handed Studio a token and a refresh token regardless.
+    const refused = await approve();
+    expect(refused.status).toBe(403);
+    expect(JSON.parse(refused.body)).toEqual({ error: SECOND_STEP_FIRST_MESSAGE });
+    const refusedDevice = await approveDevice();
+    expect(refusedDevice.status).toBe(403);
+    expect(JSON.parse(refusedDevice.body)).toEqual({ error: SECOND_STEP_FIRST_MESSAGE });
+    expect(pollDevice(team.database, { deviceCode: waiting.deviceCode, clientId: "narraleaf-studio" })).toMatchObject({
+      error: "authorization_pending",
+    });
+    expect(listGrants(team.database, team.ada().id)).toEqual([]);
+
+    // Saying no is not something to be held for.
+    const denied = await team.ask("POST", "/api/console/v1/oauth/authorize", write, JSON.stringify({ query, approve: false }));
+    expect(denied.status).toBe(200);
+
+    // Set up, the same requests go through.
+    const secret = beginTotp(team.database, team.ada().id);
+    expect(confirmTotp(team.database, team.ada().id, totpCode(secret))).toBeDefined();
+    expect((await approve()).status).toBe(200);
+    expect((await approveDevice()).status).toBe(200);
   });
 
   it("answers a bad grant in RFC 6749's shape", async () => {

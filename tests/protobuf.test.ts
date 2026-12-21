@@ -352,6 +352,40 @@ describe("gRPC framing", () => {
 
     expect(() => new FrameAssembler(UNARY_CALL_MESSAGES).push(header)).toThrow(/larger than/);
   });
+
+  it("refuses a length larger than its caller said a message may be", () => {
+    const header = Buffer.alloc(5);
+    header.writeUInt32BE(1025, 1);
+
+    expect(() => new FrameAssembler(UNARY_CALL_MESSAGES, 1024).push(header)).toThrow(/larger than the 1024/);
+    expect(new FrameAssembler(UNARY_CALL_MESSAGES, 1024).push(encodeFrame(Buffer.alloc(1024)))).toHaveLength(1);
+  });
+
+  it("reassembles a large message sent a byte at a time in time that follows its size, not its square", () => {
+    // What a peer sends to make a reader that joins every chunk to all it holds copy the square of
+    // the message: at this size that was most of a minute of one core, and here it is a moment.
+    const body = Buffer.alloc(1024 * 1024, 0x61);
+    const frame = encodeFrame(body);
+    const assembler = new FrameAssembler(UNARY_CALL_MESSAGES);
+
+    const started = performance.now();
+    const messages: Buffer[] = [];
+    for (let index = 0; index < frame.length; index += 1) {
+      messages.push(...assembler.push(frame.subarray(index, index + 1)));
+    }
+    const took = performance.now() - started;
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.equals(body)).toBe(true);
+    expect(took).toBeLessThan(5000);
+  });
+
+  it("hands over a message that later chunks cannot change", () => {
+    const assembler = new FrameAssembler(2);
+    const [first] = assembler.push(encodeFrame(Buffer.from("first")));
+    assembler.push(encodeFrame(Buffer.from("other")));
+    expect(first?.toString("utf8")).toBe("first");
+  });
 });
 
 describe("status messages", () => {

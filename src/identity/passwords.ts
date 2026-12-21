@@ -68,8 +68,42 @@ function deriveKey(
  * A queue rather than a refusal: whoever is third waits, which is what the
  * limiter in ./signin.ts is for. What this stops is the memory and the threads,
  * which answering quickly would not give back.
+ *
+ * The queue has an end for one kind of caller; see
+ * {@link PASSWORD_CHECKS_WAITING}.
  */
 const CONCURRENT_DERIVATIONS = 2;
+
+/**
+ * How many derivations may be waiting for a turn before a password check is
+ * turned away instead of joining them.
+ *
+ * Checking a password is the one derivation somebody who has presented nothing
+ * can ask for, and the limiter in ./signin.ts counts a name tried from a place:
+ * a flood that changes the name each time is never held by it, and every one
+ * of its checks joined this queue. Nothing was spent that the two turns above
+ * do not bound, but an honest sign-in waited behind the whole of it, and the
+ * flood decided how long that was.
+ *
+ * A few dozen is a wait of seconds at these parameters, which is as long as a
+ * sign-in can take before a person assumes it is broken. Past it a check is
+ * refused at once with {@link PasswordChecksBusyError}, and the sign-in door
+ * answers that as a short hold.
+ *
+ * Only checks. A hash is made for somebody who has already been let in - an
+ * operator making an account, a person holding a reset link, a sign-in that
+ * has just succeeded - and it waits its turn as it always did rather than
+ * failing halfway through what they were doing.
+ */
+export const PASSWORD_CHECKS_WAITING = 32;
+
+/** Raised instead of waiting, when too many derivations are already waiting. */
+export class PasswordChecksBusyError extends Error {
+  constructor() {
+    super("too many password checks are waiting");
+    this.name = "PasswordChecksBusyError";
+  }
+}
 
 /** Whoever is waiting for a turn, in the order they asked. */
 const waiting: Array<() => void> = [];
@@ -83,10 +117,13 @@ let running = 0;
  * between a turn being released and the waiter waking, in which a third caller
  * could take it, and three would then be running.
  */
-async function takeATurn(): Promise<void> {
+async function takeATurn(refuseWhenFull: boolean): Promise<void> {
   if (running < CONCURRENT_DERIVATIONS) {
     running += 1;
     return;
+  }
+  if (refuseWhenFull && waiting.length >= PASSWORD_CHECKS_WAITING) {
+    throw new PasswordChecksBusyError();
   }
   await new Promise<void>((resolve) => waiting.push(resolve));
 }
@@ -113,9 +150,16 @@ function giveTheTurnBack(): void {
  *
  * Not re-entrant, and it does not need to be: what it wraps is a single call
  * into node's crypto, which asks for nothing else while it runs.
+ *
+ * `refuseWhenFull` is for a derivation an anonymous caller can ask for: it is
+ * turned away with {@link PasswordChecksBusyError} rather than made to wait
+ * behind {@link PASSWORD_CHECKS_WAITING} others.
  */
-export async function derivingAKey<T>(work: () => Promise<T>): Promise<T> {
-  await takeATurn();
+export async function derivingAKey<T>(
+  work: () => Promise<T>,
+  { refuseWhenFull = false }: { readonly refuseWhenFull?: boolean } = {},
+): Promise<T> {
+  await takeATurn(refuseWhenFull);
   try {
     return await work();
   } finally {
@@ -152,6 +196,10 @@ export interface PasswordHasher {
    * only one of them is the person typing. Callers must still report both to a
    * remote user with the same words — `authenticate` in ./users.ts is where
    * the two are flattened back into one answer.
+   *
+   * May also raise {@link PasswordChecksBusyError}, having checked nothing,
+   * when too many checks are already waiting. That is a statement about this
+   * process and not about the password or the account.
    */
   verify(password: string, stored: string): Promise<boolean>;
   /** Whether `stored` was made by something other than the current settings. */
@@ -283,25 +331,32 @@ export class ScryptPasswordHasher implements PasswordHasher {
    * or passphrase carries an accent would otherwise be locked out by which
    * machine they set it on.
    */
-  async #derive(password: string, salt: Buffer, parameters: ScryptParameters): Promise<Buffer> {
+  async #derive(
+    password: string,
+    salt: Buffer,
+    parameters: ScryptParameters,
+    checking: boolean,
+  ): Promise<Buffer> {
     // Every derivation this class performs passes through here, which is why
     // the limit is taken here and not around any of the callers: hashing a new
     // password and checking an old one cost the same, and a caller added later
     // cannot forget to ask. Never nested — this is a leaf — so the turn is
     // always given back before another is wanted.
-    return await derivingAKey(() =>
-      deriveKey(password.normalize("NFKC"), salt, parameters.keyLength, {
-        N: parameters.cost,
-        r: parameters.blockSize,
-        p: parameters.parallelism,
-        maxmem: maximumMemory(parameters),
-      }),
+    return await derivingAKey(
+      () =>
+        deriveKey(password.normalize("NFKC"), salt, parameters.keyLength, {
+          N: parameters.cost,
+          r: parameters.blockSize,
+          p: parameters.parallelism,
+          maxmem: maximumMemory(parameters),
+        }),
+      { refuseWhenFull: checking },
     );
   }
 
   async hash(password: string): Promise<string> {
     const salt = randomBytes(SALT_BYTES);
-    const derived = await this.#derive(password, salt, this.#parameters);
+    const derived = await this.#derive(password, salt, this.#parameters, false);
     return [
       ALGORITHM,
       encodeParameters(this.#parameters),
@@ -312,7 +367,7 @@ export class ScryptPasswordHasher implements PasswordHasher {
 
   async verify(password: string, stored: string): Promise<boolean> {
     const parsed = parse(stored);
-    const derived = await this.#derive(password, parsed.salt, parsed.parameters);
+    const derived = await this.#derive(password, parsed.salt, parsed.parameters, true);
     // Lengths are compared first because timingSafeEqual throws on a mismatch,
     // and the length of a stored hash is a parameter of the record rather than
     // anything the password decides. The comparison itself takes the same time

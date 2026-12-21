@@ -7,6 +7,7 @@
  * that account (src/team/topics.ts), and a project's by its members.
  */
 import { activityHeatmap, listActivity, recordActivity } from "../../collab/activity.js";
+import { isStorableMoment, NOT_A_MOMENT } from "../../collab/moments.js";
 import { listNotifications, markRead, notify } from "../../collab/notifications.js";
 import { emitWebhookEvent } from "../../collab/webhooks.js";
 import {
@@ -95,17 +96,25 @@ function refused(error: unknown): never {
   throw error;
 }
 
-/** Tell everybody entitled to it that a to-do changed, or went. */
+/**
+ * Tell everybody entitled to it that a to-do changed, or went.
+ *
+ * On an account's own topic, "entitled" is asked of the to-do as it is now and as it was: its
+ * owner and its assignee hear what it says while they can see it, hear only that it went when
+ * this change is what took it out of their sight, and hear nothing at all once they could not
+ * see it before either. That last case is somebody who has left the project, and an account
+ * topic is the one topic leaving a project does not take away.
+ */
 export function announceTodo(context: MethodContext, todo: TodoRecord, event: TeamTodosEvent, previous?: TodoRecord): void {
+  const database = context.options.database;
   for (const accountId of new Set([...todoAccounts(todo), ...(previous === undefined ? [] : todoAccounts(previous))])) {
-    const user = findUserById(context.options.database, accountId);
-    // An assignee who can no longer see it hears that it went, not what it says now.
-    const visible = user !== undefined && maySeeTodo(context.options.database, todo, user);
-    context.publish(
-      accountTodosTopic(accountId),
-      visible || event.kind === "todo-removed" ? event : ({ kind: "todo-removed", todo: todo.id } satisfies TeamTodosEvent),
-      new Set([accountId]),
-    );
+    const user = findUserById(database, accountId);
+    if (user === undefined) continue;
+    const sees = maySeeTodo(database, todo, user);
+    const saw = previous !== undefined && maySeeTodo(database, previous, user);
+    // A deletion is told as it is to whoever could see what was deleted.
+    const told = sees ? event : saw ? ({ kind: "todo-removed", todo: todo.id } satisfies TeamTodosEvent) : undefined;
+    if (told !== undefined) context.publish(accountTodosTopic(accountId), told, new Set([accountId]));
   }
   if (todo.projectId !== undefined && todo.visibility === "project") {
     context.publish(projectTodosTopic(todo.projectId), event);
@@ -148,10 +157,10 @@ function todoInput(context: MethodContext, read: Record<string, unknown>): TodoI
   if (read["status"] !== undefined) input.status = oneOf(read, "status", TODO_STATUSES);
   if (read["dueAt"] !== undefined) {
     const due = read["dueAt"];
-    if (due !== null && (typeof due !== "number" || !Number.isFinite(due))) {
-      throw new MethodError("bad-params", "dueAt has to be a time in milliseconds, or null");
+    if (due !== null && !isStorableMoment(due)) {
+      throw new MethodError("bad-params", `dueAt ${NOT_A_MOMENT}, or null`);
     }
-    input.dueAt = due as number | null;
+    input.dueAt = due;
   }
   if (read["doneRevision"] !== undefined) input.doneRevision = requiredText(read, "doneRevision", ANCHOR_FIELD_LIMIT);
   if (read["kind"] !== undefined) input.kind = oneOf(read, "kind", TODO_KINDS);

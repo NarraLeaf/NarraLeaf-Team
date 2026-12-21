@@ -9,9 +9,17 @@ import type { DatabaseSync } from "node:sqlite";
 import { integerColumn, textColumn, type Row } from "../identity/database.js";
 import type { UserRecord } from "../identity/users.js";
 import type { TeamSavedFilter } from "../team/protocol.js";
+import { each, fitting, inOrder } from "./budget.js";
 
 /** How many filters one account keeps for one list. */
 export const FILTERS_PER_SCOPE = 50;
+/**
+ * How many filters one account keeps over every list.
+ *
+ * Which list a filter belongs to is a name the page chooses and this server never reads, so fifty
+ * to a list was fifty to each of as many lists as anybody cared to name. This is ten full lists.
+ */
+export const FILTERS_PER_ACCOUNT = 500;
 
 export class FilterRefusal extends Error {
   constructor(
@@ -33,11 +41,16 @@ function toView(row: Row): TeamSavedFilter {
 }
 
 export function listFilters(database: DatabaseSync, owner: UserRecord, scope?: string): TeamSavedFilter[] {
-  const rows =
-    scope === undefined
-      ? database.prepare("SELECT * FROM saved_filters WHERE user_id = ? ORDER BY scope, name").all(owner.id)
-      : database.prepare("SELECT * FROM saved_filters WHERE user_id = ? AND scope = ? ORDER BY name").all(owner.id, scope);
-  return (rows as Row[]).map(toView);
+  const [where, values] = scope === undefined ? ["user_id = ?", [owner.id]] : ["user_id = ? AND scope = ?", [owner.id, scope]];
+  // Which filters fit is decided from the one saved last (./budget.ts says why any are left
+  // out); they are then read out by list and by name as before.
+  const newest = database.prepare(`SELECT * FROM saved_filters WHERE ${where} ORDER BY created_at DESC, id`).iterate(...values) as Iterable<Row>;
+  const byName = database.prepare(`SELECT id FROM saved_filters WHERE ${where} ORDER BY scope, name`).iterate(...values) as Iterable<Row>;
+  return inOrder(
+    fitting(each(newest, toView)),
+    (filter) => filter.id,
+    each(byName, (row) => textColumn(row, "id")),
+  );
 }
 
 /** Save under a name; a filter of that name for that list is replaced. */
@@ -62,6 +75,10 @@ export function saveFilter(
   const count = database.prepare("SELECT COUNT(*) AS n FROM saved_filters WHERE user_id = ? AND scope = ?").get(owner.id, input.scope) as Row;
   if (integerColumn(count, "n") >= FILTERS_PER_SCOPE) {
     throw new FilterRefusal("conflict", `one list keeps at most ${FILTERS_PER_SCOPE} saved filters`);
+  }
+  const all = database.prepare("SELECT COUNT(*) AS n FROM saved_filters WHERE user_id = ?").get(owner.id) as Row;
+  if (integerColumn(all, "n") >= FILTERS_PER_ACCOUNT) {
+    throw new FilterRefusal("conflict", `one account keeps at most ${FILTERS_PER_ACCOUNT} saved filters over all its lists; delete one to save another`);
   }
   const id = randomUUID();
   database

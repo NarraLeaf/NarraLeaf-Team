@@ -250,3 +250,30 @@ export function removeTotp(database: DatabaseSync, userId: string): void {
 export function twoFactorRequired(database: DatabaseSync, userId: string): boolean {
   return accountRequiresTwoFactor(database, userId);
 }
+
+/** What an account is told at a door that holds it until it has set a second step up. */
+export const SECOND_STEP_FIRST_MESSAGE = "two-step sign-in is required for this account; set it up first";
+
+/**
+ * Whether an account is asked for a second step and has not set one up, which
+ * is the state every door but the one for setting it up holds an account in.
+ *
+ * One function, because the requirement is only as good as the door that
+ * forgets to ask. The session asks before every call (src/team/session.ts) and
+ * the password door before it answers with a token; approving a Studio
+ * sign-in, the two exchanges version control runs on and Studio's settings
+ * did not, so an account that never set anything up went on working in Studio
+ * as if the switch were off.
+ *
+ * Never true of a service account. Nobody signs in to one: the password door
+ * refuses it whatever is typed, so there is no sign-in for a second step to be
+ * the second step of, and nowhere for it to set one up. The server-wide switch
+ * names every account, and reading that as "and the machines" would stop a
+ * build robot's pushes the day an operator asked people for an authenticator.
+ */
+export function secondStepOwed(
+  database: DatabaseSync,
+  user: { readonly id: string; readonly isServiceAccount: boolean },
+): boolean {
+  return !user.isServiceAccount && twoFactorRequired(database, user.id) && !totpEnabled(database, user.id);
+}

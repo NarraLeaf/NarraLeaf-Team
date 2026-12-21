@@ -26,6 +26,7 @@ import {
   hkdfSync,
   randomBytes,
   sign,
+  timingSafeEqual,
   type KeyObject,
 } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -35,7 +36,9 @@ import { readPolicy, PUBLIC_URL, SMTP_FROM } from "../identity/policy.js";
 import { readSetting, writeSetting } from "../identity/settings.js";
 import { findProjectById } from "../projects/registry.js";
 import type { TeamNotification } from "../team/protocol.js";
-import { webhookAddressRefusal, type WebhookResolver } from "./webhooks.js";
+import { detached, logBackground } from "./background.js";
+import { postOutbound } from "./outbound.js";
+import { checkedAddresses, webhookAddressRefusal, type WebhookResolver } from "./webhooks.js";
 
 const VAPID_SETTING = "push.vapid_private_jwk";
 /** How long a push waits at the push service for a browser that is off, in seconds. */
@@ -206,6 +209,13 @@ export function checkSubscription(input: { endpoint: string; p256dh: string; aut
   if (fromBase64url(input.auth).length !== 16) throw new PushRefusal("auth has to be sixteen bytes");
 }
 
+/** Whether two stored secrets are the same, in a time that does not say where they differ. */
+function sameText(left: string, right: string): boolean {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /** Keep one browser's subscription for an account; the same endpoint again replaces it. */
 export async function subscribe(
   database: DatabaseSync,
@@ -216,6 +226,21 @@ export async function subscribe(
   checkSubscription(input);
   const refusal = await addressRefusal(database, input.endpoint);
   if (refusal !== undefined) throw new PushRefusal(refusal);
+  // An endpoint somebody else holds moves only with the browser it belongs to. Naming another
+  // account's endpoint with keys of one's own used to move it: their browser then held keys
+  // that opened nothing this server sent, and they stopped being told anything without being
+  // told that. The keys are what only that browser and this server know, so the same keys
+  // again are that browser speaking, signed in as somebody else: a machine people share has one
+  // subscription whoever is at it, and it follows whoever turned notifications on last. Asked
+  // here, after the wait above and in the same breath as the write, so that nothing comes
+  // between the two.
+  const held = database.prepare("SELECT account_id, p256dh, auth FROM push_subscriptions WHERE endpoint = ?").get(input.endpoint) as Row | undefined;
+  if (held !== undefined && textColumn(held, "account_id") !== accountId) {
+    const sameBrowser = sameText(textColumn(held, "p256dh"), input.p256dh) && sameText(textColumn(held, "auth"), input.auth);
+    if (!sameBrowser) {
+      throw new PushRefusal("this address is subscribed for another account on this server, by another browser");
+    }
+  }
   database
     .prepare(
       `INSERT INTO push_subscriptions (endpoint, account_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
@@ -234,7 +259,7 @@ export function unsubscribe(database: DatabaseSync, accountId: string, endpoint:
 
 export type PushFetch = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: Buffer; redirect: "manual"; signal: AbortSignal },
+  init: { method: string; headers: Record<string, string>; body: Buffer; redirect: "manual"; signal: AbortSignal; addresses?: readonly string[] },
 ) => Promise<{ status: number }>;
 
 interface PushTransport {
@@ -286,11 +311,13 @@ export function pushMessageOf(database: DatabaseSync, notification: TeamNotifica
 export async function pushTo(database: DatabaseSync, subscription: PushSubscriptionRecord, message: PushMessage, now = Date.now()): Promise<number> {
   let body = Buffer.from(JSON.stringify(message));
   if (body.length > PUSH_PAYLOAD_LIMIT) body = Buffer.from(JSON.stringify({ ...message, summary: undefined }));
-  const refusal = await addressRefusal(database, subscription.endpoint);
-  if (refusal !== undefined) return 0;
+  // Checked at each send and not only when the browser subscribed, and sent to the addresses
+  // that were checked: the endpoint is an address an account handed over, like a webhook's.
+  const checked = await checkedAddresses(database, subscription.endpoint, transport.resolver);
+  if ("refusal" in checked) return 0;
   let status = 0;
   try {
-    const answer = await (transport.fetch ?? (fetch as unknown as PushFetch))(subscription.endpoint, {
+    const answer = await (transport.fetch ?? postOutbound)(subscription.endpoint, {
       method: "POST",
       headers: {
         authorization: vapidAuthorization(database, subscription.endpoint, now),
@@ -302,6 +329,7 @@ export async function pushTo(database: DatabaseSync, subscription: PushSubscript
       body: encryptPayload(body, subscription.p256dh, subscription.auth),
       redirect: "manual",
       signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+      ...(checked.addresses === undefined ? {} : { addresses: checked.addresses }),
     });
     status = answer.status;
   } catch {
@@ -329,6 +357,21 @@ export async function pushToAccount(database: DatabaseSync, accountId: string, m
   return reached;
 }
 
+/**
+ * How many accounts are being pushed to at once, over the whole process.
+ *
+ * A push is a request to an address the subscriber chose, waited on for up to PUSH_TIMEOUT_MS,
+ * and one is started for every notification written. Nothing bounded how many were waiting: a
+ * project whose members had registered endpoints that never answer turned every mention into
+ * that many sockets held for ten seconds each, and a steady stream of mentions into as many as
+ * the process could open. Past this many the push is not made. The notification is still written
+ * and still listed; what is lost is the nudge, which is the part that can be lost.
+ */
+export const PUSH_IN_FLIGHT_LIMIT = 32;
+
+let inFlight = 0;
+let dropped = 0;
+
 /** Push a notification, without waiting. Nothing at all happens for an account with no browsers. */
 export function pushNotification(database: DatabaseSync, accountId: string, notification: TeamNotification): void {
   let none = true;
@@ -338,5 +381,25 @@ export function pushNotification(database: DatabaseSync, accountId: string, noti
     return;
   }
   if (none) return;
-  void pushToAccount(database, accountId, pushMessageOf(database, notification)).catch(() => undefined);
+  if (inFlight >= PUSH_IN_FLIGHT_LIMIT) {
+    // Said when it starts and summed up when it is over, so that a flood of notifications is
+    // not also a flood of log lines.
+    if (dropped === 0) {
+      logBackground(`push: ${PUSH_IN_FLIGHT_LIMIT} deliveries are already on their way, so notifications are not being pushed until they clear (they are still listed)`);
+    }
+    dropped += 1;
+    return;
+  }
+  const message = pushMessageOf(database, notification);
+  inFlight += 1;
+  detached(
+    pushToAccount(database, accountId, message).finally(() => {
+      inFlight -= 1;
+      if (inFlight === 0 && dropped > 0) {
+        logBackground(`push: ${dropped} notifications were not pushed while deliveries were backed up`);
+        dropped = 0;
+      }
+    }),
+    "a push to an account's browsers",
+  );
 }

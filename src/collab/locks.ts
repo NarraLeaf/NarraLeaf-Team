@@ -7,7 +7,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { integerColumn, optionalTextColumn, textColumn, type Row } from "../identity/database.js";
-import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
+import { findUserById, type UserRecord } from "../identity/users.js";
 import { mayEditArea, maySeeProject, projectRole } from "../projects/members.js";
 import { ASSET_LOCK_DEFAULT_MINUTES, ASSET_LOCK_MAX_MINUTES, type TeamAssetLock } from "../team/protocol.js";
 
@@ -120,7 +120,7 @@ export function unlockAsset(database: DatabaseSync, actor: UserRecord, projectId
   }
   const current = activeLocks(database, projectId, now).find((lock) => lock.assetId === assetId);
   if (current === undefined) return undefined;
-  if (current.holderId !== actor.id && projectRole(database, projectId, actor) !== "owner" && !isOperator(actor.groups)) {
+  if (current.holderId !== actor.id && projectRole(database, projectId, actor) !== "owner") {
     throw new LockRefusal("refused", "whoever holds it, an owner or an operator may let it go");
   }
   database.prepare("DELETE FROM asset_locks WHERE project_id = ? AND asset_id = ?").run(projectId, assetId);

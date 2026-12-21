@@ -17,7 +17,7 @@
 import type { UserRecord } from "../identity/users.js";
 import { maySeeProject } from "../projects/members.js";
 import { findProjectById } from "../projects/registry.js";
-import { collaborationOpen, withoutCoordination } from "./collaboration.js";
+import { assertClosedDeployment, collaborationOpen, withoutCoordination } from "./collaboration.js";
 import { serviceCapabilities, type TeamService } from "./service.js";
 import type { TeamPresence } from "./presence.js";
 import { CONTRACT, TEAM_METHODS } from "./protocol.js";
@@ -230,6 +230,9 @@ export function assertProtocolConsistency(table: ReadonlyMap<string, TeamMethod>
       throw new Error(`the capability ${capability} is served but the contract does not name it`);
     }
   }
+  // And the one list that names methods outside this table: what a deployment closed to
+  // collaboration still answers for an ordinary account.
+  assertClosedDeployment(table);
 }
 
 /* ------------------------------------------------ reading what arrived */

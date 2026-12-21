@@ -25,7 +25,6 @@
  * page somebody will one day try to put a script into, and this is what makes
  * that attempt inert.
  */
-import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
@@ -60,6 +59,7 @@ import { SIGN_IN_REFUSED_MESSAGE } from "../identity/users.js";
 import type { TeamService } from "../team/service.js";
 import { LOGO_SERVE_PREFIX, SIGNIN_IMAGE_SERVE_PREFIX } from "./avatars.js";
 import { remoteAddressOf, sameOrigin } from "./origin.js";
+import { sendFileBody } from "./streams.js";
 import {
   answering,
   BAD_CODE_MESSAGE,
@@ -499,5 +499,5 @@ function send(
     response.end();
     return;
   }
-  createReadStream(file.path).pipe(response);
+  sendFileBody(file.path, response);
 }

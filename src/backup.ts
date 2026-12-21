@@ -337,7 +337,10 @@ export async function restoreBackup(archive: string, root: string, force: boolea
 
 /* ---------------------------------------------------------- project export */
 
-/** Columns never exported: hashes of tokens and anything named a secret. */
+/**
+ * Columns never exported, whatever table they are in: hashes of tokens and
+ * anything named a secret. A net under the rules below, not instead of them.
+ */
 const HIDDEN_COLUMN = /hash|secret|password/i;
 
 function jsonValue(value: unknown): unknown {
@@ -346,40 +349,175 @@ function jsonValue(value: unknown): unknown {
   return value;
 }
 
-/** Every row this server keeps about a project, table by table. */
+/** What a project's export takes of one table. */
+export interface ProjectExportRule {
+  /** Which rows: what follows WHERE, with one `?` where the project's id goes. */
+  readonly rows: string;
+  /** Columns left out, beyond the ones {@link HIDDEN_COLUMN} hides everywhere. */
+  readonly without?: readonly string[];
+  /** Columns that are exported as something less than what is stored. */
+  readonly rewrite?: Readonly<Record<string, (value: unknown) => unknown>>;
+}
+
+/**
+ * Where an address is, without the part of it that opens the door.
+ *
+ * A chat service's webhook address is the credential for posting to it: the
+ * token is in its path or its query. The origin says which service a webhook
+ * posts to, which is what an export is read for, and nothing that lets its
+ * reader post there. An address that cannot be read as one is not shown at all.
+ */
+function originOf(value: unknown): unknown {
+  if (typeof value !== "string") return null;
+  try {
+    const { origin } = new URL(value);
+    return origin === "null" ? null : origin;
+  } catch {
+    return null;
+  }
+}
+
+const OF_THE_PROJECT = "project_id = ?";
+
+/**
+ * What a project's export holds: a rule for each table it takes anything from.
+ *
+ * ⚠ **A table that is not named here is not exported.** The export used to
+ * take every table with a `project_id` column, whole, and an export is its
+ * owner's to download: so an owner was handed the to-dos other members had kept
+ * private (which this server answers to their owner and nobody else), what it
+ * had told each of them, what each was watching, and the full address of every
+ * webhook. Being about a project is not being the project's. What is exported
+ * is what the project's members share, and each table is here because somebody
+ * decided it is that.
+ *
+ * A table added tomorrow is left out until it is given a rule here or a reason
+ * in {@link PROJECT_EXPORT_LEFT_OUT}; tests/security.test.ts fails until it has
+ * one or the other, so the question is asked rather than answered by default.
+ */
+export const PROJECT_EXPORT: Readonly<Record<string, ProjectExportRule>> = {
+  projects: { rows: "id = ?" },
+  project_members: { rows: OF_THE_PROJECT },
+  // Asked of the project's owners, who are the ones exporting it.
+  access_requests: { rows: OF_THE_PROJECT },
+
+  threads: { rows: OF_THE_PROJECT },
+  // A thread owns its comments. Preserve reply order even when timestamps tie.
+  comments: { rows: "thread_id IN (SELECT id FROM threads WHERE project_id = ?) ORDER BY thread_id, created_at, rowid" },
+  overlay: { rows: OF_THE_PROJECT },
+  chat_messages: { rows: OF_THE_PROJECT },
+  reactions: { rows: OF_THE_PROJECT },
+
+  reviews: { rows: OF_THE_PROJECT },
+  milestones: { rows: OF_THE_PROJECT },
+  approvals: { rows: OF_THE_PROJECT },
+  approval_history: { rows: OF_THE_PROJECT },
+  asset_locks: { rows: OF_THE_PROJECT },
+  glossary: { rows: OF_THE_PROJECT },
+  voice_lines: { rows: OF_THE_PROJECT },
+
+  builds: { rows: OF_THE_PROJECT },
+  attachments: { rows: OF_THE_PROJECT },
+  // Without its token's hash, which HIDDEN_COLUMN takes.
+  share_links: { rows: OF_THE_PROJECT },
+
+  doc_effects: { rows: OF_THE_PROJECT },
+  doc_snapshots: { rows: OF_THE_PROJECT },
+  doc_versions: { rows: OF_THE_PROJECT },
+
+  // A private row is its account's alone: a private to-do made or finished. Zero is the only
+  // value that says a row is not one.
+  activity: { rows: "project_id = ? AND private = 0" },
+  // Only the ones shown to the project. Anything that is not `project` is read as private
+  // everywhere else (src/collab/todos.ts), so it is here too.
+  todos: { rows: "project_id = ? AND visibility = 'project'" },
+
+  // Without its signing secret, which HIDDEN_COLUMN takes, and with its address as an origin.
+  webhooks: { rows: OF_THE_PROJECT, rewrite: { url: originOf } },
+  // Through the webhook and not by `project_id`, which here is the project an event was about:
+  // a webhook an operator made for every project sends this project's events too, and what it
+  // was sent is the operator's. Without the signature, which is made with the secret.
+  webhook_deliveries: { rows: "webhook_id IN (SELECT id FROM webhooks WHERE project_id = ?)", without: ["signature"] },
+};
+
+const ONE_ACCOUNTS = "it is one account's, whatever project it is about";
+const THE_SERVERS = "it is about this server and its accounts, not about a project";
+const WORKING_STATE = "it is this server's working state, and says nothing a member wrote";
+
+/**
+ * The tables a project's export takes nothing from, and why. Every table this
+ * server keeps is in this list or in {@link PROJECT_EXPORT}.
+ */
+export const PROJECT_EXPORT_LEFT_OUT: Readonly<Record<string, string>> = {
+  // These name a project and are still not the project's.
+  notifications: "what one account was told is that account's to read",
+  watches: "what an account watches is its own business",
+  watch_touched: "it is the bookkeeping for watches, and says which scenes somebody watches",
+  project_cleanup: WORKING_STATE,
+
+  saved_filters: ONE_ACCOUNTS,
+  notification_prefs: ONE_ACCOUNTS,
+  push_subscriptions: ONE_ACCOUNTS,
+  studio_configs: ONE_ACCOUNTS,
+  account_policies: ONE_ACCOUNTS,
+
+  users: THE_SERVERS,
+  user_groups: THE_SERVERS,
+  user_totp: THE_SERVERS,
+  recovery_codes: THE_SERVERS,
+  password_resets: THE_SERVERS,
+  api_tokens: THE_SERVERS,
+  web_sessions: THE_SERVERS,
+  oauth_codes: THE_SERVERS,
+  oauth_devices: THE_SERVERS,
+  oauth_grants: THE_SERVERS,
+  oauth_refresh_spent: THE_SERVERS,
+  sso_subjects: THE_SERVERS,
+  settings: THE_SERVERS,
+  policy_templates: THE_SERVERS,
+  project_templates: THE_SERVERS,
+  decisions: "the audit log is the operators', and it names accounts and projects of every kind",
+
+  client_writes: WORKING_STATE,
+  schema_version: WORKING_STATE,
+};
+
+/** What a project's members share of what this server keeps about it, table by table. */
 export function projectRows(database: DatabaseSync, projectId: string): Record<string, unknown[]> {
   const out: Record<string, unknown[]> = {};
-  const tables = database
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-    .all() as Array<{ name: string }>;
-  for (const { name } of tables) {
-    const columns = (database.prepare(`PRAGMA table_info("${name.replace(/"/g, '""')}")`).all() as Array<{ name: string }>).map((c) => c.name);
-    let selection: string;
-    if (name === "projects") {
-      selection = "id = ?";
-    } else if (name === "comments") {
-      // A thread owns its comments. Preserve reply order even when timestamps tie.
-      selection = "thread_id IN (SELECT id FROM threads WHERE project_id = ?) ORDER BY thread_id, created_at, rowid";
-    } else if (columns.includes("project_id")) {
-      selection = "project_id = ?";
-    } else {
-      continue;
-    }
-    const shown = columns.filter((column) => !HIDDEN_COLUMN.test(column));
+  const quoted = (name: string): string => `"${name.replace(/"/g, '""')}"`;
+  for (const name of Object.keys(PROJECT_EXPORT).sort()) {
+    const rule = PROJECT_EXPORT[name];
+    if (rule === undefined) continue;
+    const columns = (database.prepare(`PRAGMA table_info(${quoted(name)})`).all() as Array<{ name: string }>).map((c) => c.name);
+    const shown = columns.filter((column) => !HIDDEN_COLUMN.test(column) && rule.without?.includes(column) !== true);
+    // A table this build has a rule for and this database does not have: nothing to take.
+    if (shown.length === 0) continue;
     const rows = database
-      .prepare(`SELECT ${shown.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ")} FROM "${name.replace(/"/g, '""')}" WHERE ${selection}`)
+      .prepare(`SELECT ${shown.map(quoted).join(", ")} FROM ${quoted(name)} WHERE ${rule.rows}`)
       .all(projectId) as Array<Record<string, unknown>>;
     if (rows.length === 0) continue;
-    out[name] = rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, jsonValue(v)])));
+    out[name] = rows.map((row) =>
+      Object.fromEntries(
+        Object.entries(row).map(([column, value]) => {
+          // Its own entry and not one it inherits: a column may be called anything.
+          const rewrite = rule.rewrite !== undefined && Object.hasOwn(rule.rewrite, column) ? rule.rewrite[column] : undefined;
+          return [column, jsonValue(rewrite === undefined ? value : rewrite(value))];
+        }),
+      ),
+    );
   }
   return out;
 }
 
 const EXPORT_README = `This is an export of one NarraLeaf Team project.
 
-project.json   every row this server keeps about the project, table by table
-               (members, comments, to-dos, milestones, reviews, chat, builds...).
-               Token hashes and secrets are left out.
+project.json   what this server keeps about the project that its members
+               share, table by table (members, comments, to-dos, milestones,
+               reviews, chat, builds...). Left out: what is one account's
+               alone (to-dos kept private, notifications, what each member
+               watches), token hashes and secrets. A webhook is given by
+               the service it posts to, not by its whole address.
 builds/        the play builds uploaded to the project
 attachments/   the pictures put beside comments
 

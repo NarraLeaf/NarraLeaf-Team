@@ -27,13 +27,19 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { setTokenLifetimes, type TokenLifetimes } from "../src/identity/settings.js";
-import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import {
+  derivingAKey,
+  PASSWORD_CHECKS_WAITING,
+  ScryptPasswordHasher,
+  type ScryptParameters,
+} from "../src/identity/passwords.js";
 import { SignInLimiter } from "../src/identity/signin.js";
 import { identifyToken } from "../src/identity/bearer.js";
 import { decodeToken, mintToken, type TokenClaims } from "../src/identity/tokens.js";
 import {
   createUser,
   disableUser,
+  lockUser,
   requireUser,
   SIGN_IN_REFUSED_MESSAGE,
 } from "../src/identity/users.js";
@@ -490,6 +496,79 @@ describe("signing in with a password", () => {
       expect(line).not.toContain("not the password");
     }
   });
+
+  it("answers a locked account as it answers a wrong password, whatever was typed", async () => {
+    const lines: string[] = [];
+    const team = await harness(undefined, (line) => lines.push(line));
+    await account(team.database, "ada");
+    lockUser(team.database, "ada", Date.now() + 60 * 60 * 1000);
+
+    const locked = await signIn(team.origin, { username: "ada", password: PASSWORD });
+    const nobody = await signIn(team.origin, { username: "nobody", password: PASSWORD });
+
+    // The first knock, with nothing counted against either name. A hold here
+    // said the account exists and is locked, and for how long, to somebody who
+    // had presented nothing; a name this server has never heard of was
+    // answered differently, so the pair of answers was a list of accounts.
+    expect(locked.status).toBe(401);
+    expect(locked.body).toEqual({ error: SIGN_IN_REFUSED_MESSAGE });
+    expect(locked).toEqual(nobody);
+
+    // An operator reading the log is still told why.
+    expect(lines).toContain('studio: sign-in for "ada" refused, the account is locked');
+  });
+
+  it("counts a knock on a locked account as it counts any other refusal", async () => {
+    const team = await harness();
+    await account(team.database, "ada");
+    lockUser(team.database, "ada", Date.now() + 60 * 60 * 1000);
+
+    let answer = await signIn(team.origin, { username: "ada", password: PASSWORD });
+    for (let attempt = 0; attempt < 10 && answer.status === 401; attempt += 1) {
+      answer = await signIn(team.origin, { username: "ada", password: PASSWORD });
+    }
+
+    // Held in the end, by the limiter and for its seconds, exactly as a name
+    // that does not exist is. Never for the length of the lock.
+    expect(answer.status).toBe(429);
+    const seconds = Number(/try again in (\d+)/.exec(String(answer.body["error"]))?.[1]);
+    expect(seconds).toBeLessThan(60);
+  }, 60_000);
+
+  it("answers at once when too many password checks are already waiting, and holds that against nobody", async () => {
+    const lines: string[] = [];
+    const team = await harness(undefined, (line) => lines.push(line));
+    await account(team.database, "ada");
+    // Both turns taken and the line behind them full, as a flood leaves it.
+    const release: Array<() => void> = [];
+    const occupied = Array.from({ length: 2 + PASSWORD_CHECKS_WAITING }, () =>
+      derivingAKey(() => new Promise<void>((resolve) => release.push(resolve)), { refuseWhenFull: true }),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    try {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const answer = await signIn(team.origin, { username: "ada", password: PASSWORD });
+        // A hold, which every client of this door already knows how to wait
+        // out, and a short one: the line moves in seconds.
+        expect(answer.status).toBe(429);
+        expect(answer.body["error"]).toContain("try again in 2 seconds");
+      }
+      expect(lines.filter((line) => line.includes("too many password checks are waiting"))).toHaveLength(8);
+    } finally {
+      // Each turn given back wakes the next in line, which then needs letting go too.
+      for (let index = 0; index < occupied.length; index += 1) {
+        while (release[index] === undefined) await new Promise((resolve) => setImmediate(resolve));
+        release[index]?.();
+      }
+      await Promise.all(occupied);
+    }
+
+    // Eight in a row would have been past what the limiter lets through, had
+    // any of them been counted. None was: no password was looked at.
+    const after = await signIn(team.origin, { username: "ada", password: PASSWORD });
+    expect(after.status).toBe(200);
+  }, 60_000);
 
   it("stops checking the password once enough from one place have been refused", async () => {
     const team = await harness();

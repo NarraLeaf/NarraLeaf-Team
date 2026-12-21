@@ -6,12 +6,12 @@
  * slow connection and a silent program is indistinguishable from a stuck one.
  */
 import { Housekeeping } from "./identity/housekeeping.js";
-import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 
 import type { WriteText } from "./cli.js";
-import type { GrpcServer } from "./grpc/server.js";
+import { guardedRequests, guardedUpgrades, type GrpcServer } from "./grpc/server.js";
 import {
   audienceHosts,
   authUrl,
@@ -71,6 +71,7 @@ import { readSuppliedCertificate, type SuppliedCertificate } from "./tls/supplie
 import { trustCommandFor } from "./tls/trust.js";
 import { VERSION } from "./version.js";
 import type { TeamService } from "./team/service.js";
+import { sweepUploadLeftovers } from "./web/leftovers.js";
 import { webHandler } from "./web/router.js";
 import { consoleRoot } from "./web/console.js";
 import { UpdateCheck } from "./updates.js";
@@ -405,6 +406,10 @@ export async function up(
     // process starting means every one of them has ended.
     const blobStore = await TeamBlobStore.open(options.root);
     blobs = blobStore;
+    // The same reasoning, for the uploads that go through a file of their own
+    // before they have a name: nothing is arriving yet, so whatever a stopped
+    // server left half written is nobody's.
+    await sweepUploadLeftovers(options.root, (line) => stdout(`${line}\n`));
     stdout(`live session files wait under ${identity.root}
 `);
 
@@ -417,13 +422,14 @@ export async function up(
       retainMs: () => (database === undefined ? undefined : storedRetentionDays(database) * 24 * 60 * 60_000),
       open: async (projectId) => {
         const options = await projects.workingCopyOptions(projectId);
-        return options === undefined ? undefined : openProjectFiles(options);
+        return options === undefined ? undefined : openProjectFiles(options, (line) => stdout(`${line}\n`));
       },
       openAt: (projectId, revision) =>
         projects.revisionFiles(projectId, revision, async (tree) => ({
           ...(await loadProjectFiles(
-            tree.files.map((file) => file.path),
+            tree.files,
             async (path) => tree.read(path),
+            { log: (line) => stdout(`${line}\n`) },
           )),
           revision: tree.revision,
         }), { clone: true }),
@@ -839,7 +845,7 @@ function printFirstAccountNotice(
  */
 async function startDevConsole(
   env: NodeJS.ProcessEnv,
-  pages: RequestListener,
+  pages: (request: IncomingMessage, response: ServerResponse) => void,
   upgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
   stdout: WriteText,
 ): Promise<Server | undefined> {
@@ -850,8 +856,11 @@ async function startDevConsole(
     stdout(`NLTEAM_DEV_CONSOLE_PORT is not a port (${named}); no development console\n`);
     return undefined;
   }
-  const server = createServer(pages);
-  server.on("upgrade", upgrade);
+  // Guarded exactly as the TLS listener guards them: a fault in one request or
+  // one socket must not be able to end the process from here either.
+  const report = (error: Error): void => stdout(`nlteam: development console: ${error.message}\n`);
+  const server = createServer(guardedRequests(pages, report));
+  server.on("upgrade", guardedUpgrades(upgrade, report));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => resolve());

@@ -44,6 +44,7 @@ import { serveUploads } from "./uploads.js";
 import { serveStudioConfig } from "./studioConfig.js";
 import { serveStudioApi } from "./studio.js";
 import { remoteAddressOf } from "./origin.js";
+import { pathOf, UNREADABLE_TARGET } from "./target.js";
 import { addressAllowed } from "../identity/policy.js";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -90,8 +91,20 @@ export function webHandler(
     // Taken apart with the URL parser rather than compared as a string, so a
     // query string or an escaped separator cannot make one route look like
     // another. Every arm below is handed this path rather than the raw one, so
-    // that decision is made once for all of them.
-    const path = new URL(request.url ?? "/", "http://team.invalid").pathname;
+    // that decision is made once for all of them. A target the parser cannot
+    // read is answered here: this callback is the listener's own, so a throw
+    // out of it would end the process rather than the request.
+    const path = pathOf(request);
+    if (path === undefined) {
+      const unreadable = `${UNREADABLE_TARGET}\n`;
+      response.writeHead(400, {
+        "content-type": "text/plain; charset=utf-8",
+        "content-length": Buffer.byteLength(unreadable),
+        "cache-control": "no-store",
+      });
+      response.end(unreadable);
+      return;
+    }
 
     // `security.allowed_networks`, before any arm: the console and the API are
     // both behind it. Health and the public signing keys stay open, because what

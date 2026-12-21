@@ -73,6 +73,13 @@ threads and comments hanging off that row. Nobody can open the project
 afterwards, because a repository with no row is not one of this server's
 projects.
 
+The version-control server tells Team when a repository is made or deleted, on
+the listener every client reaches and with no credential of its own, so the same
+two calls can be made by hand by anybody with a token. They are held to the
+rules the protocol has: a deletion takes the row only for an account that may
+delete the project, and a repository this server did not make is put on its list
+only for an operator.
+
 It is recovered with `nlteam project create <name> --repository <id>` against the
 repository that never moved. See
 [Removing a project from the list](operations.md#removing-a-project-from-the-list),
@@ -109,6 +116,31 @@ An organization that supplies its own certificate for the name people use remove
 this step. See
 [A certificate you already hold](operations.md#a-certificate-you-already-hold).
 
+### What the listener holds a connection to
+
+Most of what arrives on that port has presented nothing yet, so these limits are
+on the connection and not on the caller.
+
+A connection that sends nothing is closed after ten seconds, and a TLS handshake
+is given thirty. A request sent in the clear is told to use TLS and closed, on a
+deadline that sending slowly does not move. An HTTP/1.1 connection with no
+request in progress is closed after a minute; one that became a Team session is
+kept by that protocol's own heartbeat instead. A gRPC call on which nothing moves
+for two minutes is cancelled. The listener holds 2048 connections at once, and
+one HTTP/2 connection 100 calls.
+
+A message that arrives in pieces, on a gRPC call or on the socket, is put
+together at a cost that follows its length however small the pieces are.
+
+This process has no handler of last resort for an error nobody caught, and that
+is deliberate: carrying on after one is carrying on in a state nobody reasoned
+about. It also means that anything thrown inside the listener ends the server for
+everybody, so each thing a connection can cause is fenced where it happens. A
+request whose address cannot be read is answered 400. A fault while one request
+is answered ends that request. An upgrade that is refused, or reset by the other
+end, closes that socket. A call the client has already abandoned is not answered.
+A file sent as an answer is closed when the answer ends, however it ends.
+
 ### A token is verified on every call
 
 The check runs on each call, on each subscription, and on a thirty-second timer.
@@ -125,6 +157,20 @@ thirty days in which a revoked account keeps working.
 What this does not cover is the repository token, which is presented to the
 version-control server's data plane rather than to Team. That is why it lives
 fifteen minutes.
+
+Fifteen minutes is a bound only while that token cannot become the other one. A
+repository token says what it is (`use: "repository"`) and is refused wherever a
+sign-in is presented: the socket, every HTTP route that takes a bearer, and both
+exchanges. The questions the version-control server forwards about a caller are
+the only place it is taken, because what that server forwards is this token. The
+token this server's own reader signs the version-control library in with is
+marked too (`use: "reader"`): the exchanges take it and nothing else does, so the
+session file the library keeps under the storage root opens no session as
+anybody.
+
+An exchange never answers with a token that outlasts the one it was shown. A
+sign-in therefore ends when what the person was issued ends, and is renewed by
+signing in or by a refresh token, which is where a copy is noticed.
 
 ### A management subscription does not outlive its operator
 
@@ -161,7 +207,19 @@ Every refusal answers one sentence, the same for a wrong password, an account
 that is not there, one that is disabled and one belonging to a machine, and is
 held half a second before it is answered. A request whose `origin` names another
 site is refused outright; the console's door also refuses one with no `origin`,
-because what it answers is a cookie and its only client is a browser.
+because what it answers is a cookie and its only client is a browser. An origin
+is this server's when its scheme, host and port all are.
+
+An account locked after wrong passwords gets that same sentence, here and
+through single sign-on and the directory, and only the server's log says it is
+locked: a door that said "locked until" would be saying the name exists. The
+limiter counts an IPv6 caller by its /64, since one machine is handed a whole
+one. Thirty-two password checks may be waiting at once, and the next caller is
+answered 429 instead of joining them.
+
+A second-step code is asked for at the same two doors. One presented from
+inside a session, to turn the second step off or to read the recovery codes, is
+held to the same limiter and counts towards the same lock.
 
 ### A console session
 
@@ -201,10 +259,51 @@ Every token issued this way carries a `grant` claim naming one signed-in
 device, both exchanges carry it through, and Team refuses a token whose grant is
 revoked — so signing a device out (`account.devices.revoke`, or an operator's
 `admin.users.revokeTokens`) is immediate and touches no other device. Refresh
-tokens are single use and rotated; a replayed old one revokes the grant for
-both holders. Codes, refresh tokens and device codes are stored as SHA-256
+tokens are single use and rotated; a spent one presented again, however long ago
+it was replaced, revokes the grant for both holders. Codes, refresh tokens and device codes are stored as SHA-256
 hashes. Codes live five minutes and are deleted on the first redemption attempt,
 right or wrong.
+
+Revoking an account's tokens, using a reset link for it, or disabling it ends
+everything that could still become a session: its console sessions, its devices,
+an approval nobody has redeemed yet, and its API tokens, which are deleted
+rather than refused.
+
+### Single sign-on and the directory
+
+An OpenID Connect sign-in finds an account by the subject the provider issued
+for it, or, the first time, by an address the provider says it verified. It
+never matches on a username, and an address the provider does not vouch for is
+neither matched nor recorded. An account made this way, or by the directory,
+starts as a member of no project: the provider decided that somebody may sign
+in, and which projects they see is still this server's to say. A project made
+afterwards treats it as it treats every account, by `project.default_access`.
+
+The provider's answer comes back to a route nobody is signed in at, so what it
+carries is bounded: a thousand sign-ins may be waiting, the oldest goes first
+when there are more, and the state travels in a `__Secure-` cookie.
+
+A directory sign-in is an LDAP simple bind as the person, which carries the
+password as it was typed. It is sent over TLS or not at all: `ldaps://` from the
+first byte, `ldap://` after StartTLS, the directory's certificate checked either
+way. A directory that will not encrypt is sent nothing and the server's log says
+why. `sso.ldap_plaintext` is for a directory that cannot, on a network the
+operator trusts to carry passwords.
+
+### The second step and the networks
+
+`security.require_two_factor`, or the same asked of one account, holds an
+account that has not set a second step up everywhere a person does anything:
+every method of a session but the ones that set it up, approving a Studio
+sign-in or a device, both exchanges, Studio's settings, and the file routes. A
+service account is not asked at the exchanges, because nobody signs in to one.
+
+`security.allowed_networks` fences every HTTP route, the socket and both
+exchanges, so a token carried outside the networks named is no use from there.
+The machine itself is always let in, and so are the health check and the
+published signing keys, which a monitor or a verifier asks for and no person
+does. The two questions the version-control server forwards are not fenced: they
+arrive from that server, about a caller it has already heard from.
 
 ### What the web console adds
 
@@ -217,8 +316,62 @@ the console is held to.
 - **OAuth for Studio** — built, see below.
 - **Deep links.** `narraleaf://` links open only servers and projects Studio is
   already connected to, and ask before they do anything.
-- **Avatars and logos** are decoded and re-encoded on the server before they are
-  stored or served, which strips metadata and refuses what is not an image.
+- **Avatars and logos** are re-encoded by the console, in the browser, before
+  they are sent. The server holds no image library and does not decode them: it
+  checks the first bytes for one of three formats, holds each to a size, and
+  serves them with a type it chose. A picture sent by something other than the
+  console keeps whatever metadata it came with. An account changes its picture
+  twenty times an hour.
+
+### Requests this server makes for somebody
+
+A webhook, an account's own notification hook and a browser push are all a
+request this server makes to an address somebody typed. The host is looked up
+once, with five seconds to answer, every address it gave is checked, and the
+connection is made to those addresses and no others, so a name that answers
+differently a moment later is not reached. A redirect is not followed.
+
+An address inside is refused unless `webhooks.allow_private` is on: loopback,
+the private and link-local ranges, and an IPv6 address that carries an IPv4 one
+(mapped, NAT64, 6to4), which is judged by the address it carries. With the
+switch on, an account that is not an operator is told only whether its hook
+worked, never what answered. A failure is said in one of two sentences.
+
+A project has at most twenty webhooks and there are at most fifty for every
+project, because each event is posted to all of them. Trying a hook is paced.
+
+### What ends when an account leaves
+
+Losing a role in a project, being disabled and being deleted end what the
+account set up there: its share links, its webhooks, the asset locks it holds
+and the work assigned to it. Revoking an account's tokens, resetting its
+password and disabling it delete its API tokens and the approvals nobody has
+redeemed. None of it reaches the two calls under
+[The one Team cannot fix](#the-one-team-cannot-fix), which are answered for a
+token until it expires: when somebody leaves on bad terms, retire the signing
+key as well. Scheduled backups are off until `backup.every_hours` is set; turn
+them on.
+
+### A closed server and a limited token
+
+On a server closed to collaboration, an account that is not an operator is
+served `server.ping` and the methods of its own account, and nothing else.
+The list is checked against the method table at start.
+
+An API token that names its projects has no role in any other, by any route,
+an operator's token included: a project outside the list is answered as one
+that does not exist.
+
+### What an edit may name
+
+An edit is refused before the kernel sees it when it names the prototype
+(`__proto__` anywhere, `constructor` or `prototype` as a key), repeats an
+id in a list or names more than 2,520 ids, or puts a file at a path some
+machine would read as another file: a reserved Windows name, a trailing dot or
+space, a name that differs from an existing one only in case. A whole file's
+bytes are written at the path the edit addressed, whatever its transfer says,
+never into the repository's own folder and never through a symbolic link. A
+resent edit is matched by the account that sent it as well as by its id.
 
 ## Bounds
 
@@ -230,13 +383,16 @@ nothing else.
 They fall into five kinds. Each constant is named in the source and carries its
 reasoning beside it.
 
-**What one caller may send at once.** A WebSocket message may total 128 KiB,
-fragments included, and is refused on the header that announces it rather than
-after the body arrives. A sign-in body is 4 KiB. A gRPC message is four
-mebibytes, gRPC's own default, and a unary call decodes exactly one. A permission
-request may name at most sixty-four resources: each id decoded becomes a lookup,
-a written row and an RSA-signed claim, and an entry costs two bytes inside a
-four-mebibyte message.
+**What one caller may send at once.** A WebSocket message may total 128 KiB in
+at most 1024 fragments, and is refused on the header that announces it rather
+than after the body arrives. A sign-in body is 4 KiB. A gRPC request to this
+server is 256 KiB and a unary call decodes exactly one; what this server reads
+back from the version-control server keeps gRPC's own four mebibytes. A
+permission request may name at most sixty-four resources: each id decoded becomes
+a lookup, a written row and an RSA-signed claim, and an entry costs two bytes of
+the message. A project package is eight gibibytes at most, names at most two
+hundred thousand files, and four arrive at once across the server, two from one
+account; what a stopped server left half written is cleared at the next start.
 
 **What a server composes in one answer.** Every list this protocol pages carries
 a count cap and a byte budget, and a page ends at whichever comes first. The first
@@ -255,7 +411,9 @@ is read once a minute, so a file committed at a path Team looks at is a file thi
 server allocates once a minute for as long as it runs. Each read is checked
 against the size the repository's tree reports before anything is fetched: a
 project file past its ceiling is refused rather than decoded, and the story index
-and the documents it names share a budget. One read on that path has no ceiling
+and the documents it names share a budget. The authority reads a project
+document up to 64 MiB; a larger one stays in the project untouched, as any
+document this server cannot read does, and an edit to it is refused. One read on that path has no ceiling
 and is listed under [Accepted risks](#accepted-risks).
 
 **How fast, and how many at once.** A name refused repeatedly from one address
@@ -264,7 +422,8 @@ ceiling of five minutes after five free attempts. The check is what is held off,
 so the right password is not accepted during the wait either. The count is
 against the name and the address together, so nobody can lock somebody else's
 account out by knowing their name. Two password checks run at once across the
-process and the rest queue. The keys directory is re-read at most once per
+process and thirty-two wait; the next is answered 429. An account asks for
+access to one project five times an hour and to twenty an hour in all. The keys directory is re-read at most once per
 interval, because a token's `kid` is read before its signature is, so an
 unauthenticated caller can ask this server to look for a key it does not hold.
 

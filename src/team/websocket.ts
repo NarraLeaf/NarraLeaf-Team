@@ -46,6 +46,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import type { IncomingMessage } from "node:http";
 
+import { ByteQueue } from "../byteQueue.js";
+import { destroySoon } from "../socketEnd.js";
+
 /** The constant every WebSocket handshake is hashed with. Fixed by the specification. */
 const HANDSHAKE_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -81,6 +84,17 @@ export const CLOSE = {
 
 /** The most a control frame may carry, fixed by the specification. */
 const CONTROL_PAYLOAD_LIMIT = 125;
+
+/**
+ * The most pieces one message is gathered from.
+ *
+ * The ceiling on a message counts its bytes, and a piece costs a great deal more
+ * to hold than a byte does: a message sent as single-byte fragments took a
+ * couple of hundred times its own size in this process, on every connection
+ * that cared to send one. No client fragments a message of this protocol's size
+ * at all, so the number is generous rather than tuned.
+ */
+const MAXIMUM_FRAGMENTS = 1024;
 
 export interface WebSocketOptions {
   /** The most one message may total, fragments included. */
@@ -143,6 +157,11 @@ export function acceptKey(key: string): string {
  * and a client that has not yet seen 101 has no framing to read one with.
  */
 export function refuseUpgrade(socket: Duplex, status: number, message: string): void {
+  // Node took its own listeners off this socket when it handed it over, and
+  // nothing reads it from here on. A peer that resets the connection instead of
+  // closing it would otherwise raise an `error` nobody listens for, which ends
+  // the process: anybody can do that with a refused upgrade and no credential.
+  socket.on("error", () => socket.destroy());
   const body = `${message}\n`;
   socket.end(
     `HTTP/1.1 ${status} ${statusText(status)}\r\n` +
@@ -151,7 +170,9 @@ export function refuseUpgrade(socket: Duplex, status: number, message: string): 
       "connection: close\r\n\r\n" +
       body,
   );
+  destroySoon(socket);
 }
+
 
 function statusText(status: number): string {
   switch (status) {
@@ -183,8 +204,14 @@ export class WebSocketConnection {
   private readonly socket: Duplex;
   private readonly options: WebSocketOptions;
 
-  /** What has arrived and not yet been read as whole frames. */
-  private pending: Buffer = Buffer.alloc(0);
+  /**
+   * What has arrived and not yet been read as whole frames.
+   *
+   * A queue that copies each chunk once, where this used to join every chunk
+   * to all it held: a frame sent a byte at a time then cost the square of its
+   * length to read.
+   */
+  private readonly pending = new ByteQueue();
 
   /** The fragments of a message that is not finished, and how much they total. */
   private fragments: Buffer[] = [];
@@ -214,7 +241,7 @@ export class WebSocketConnection {
         return;
       }
       this.lastHeard = Date.now();
-      this.pending = Buffer.concat([this.pending, chunk]);
+      this.pending.append(chunk);
       this.drain();
     });
     socket.on("error", () => {
@@ -237,7 +264,7 @@ export class WebSocketConnection {
     this.heartbeat.unref?.();
 
     if (head.length > 0) {
-      this.pending = Buffer.concat([this.pending, head]);
+      this.pending.append(head);
       this.drain();
     }
   }
@@ -290,6 +317,9 @@ export class WebSocketConnection {
     this.write(OPCODE.close, payload);
     this.finish(reason === "" ? `closed with ${code}` : reason);
     this.socket.end();
+    // Ended, and then not left to the peer: one that never closes its own half
+    // would keep this descriptor for as long as it liked.
+    destroySoon(this.socket);
   }
 
   /** Read whole frames out of what has arrived, and stop where one is incomplete. */
@@ -312,7 +342,7 @@ export class WebSocketConnection {
    * about, because tolerating it is what lets a proxy be poisoned.
    */
   private readFrame(): { opcode: number; payload: Buffer; final: boolean } | undefined {
-    const buffer = this.pending;
+    const buffer = this.pending.view();
     if (buffer.length < 2) {
       return undefined;
     }
@@ -382,7 +412,7 @@ export class WebSocketConnection {
       // for through a helper because this runs once per byte of every message.
       payload[index] = (buffer[offset + index] ?? 0) ^ (mask[index % 4] ?? 0);
     }
-    this.pending = buffer.subarray(offset + length);
+    this.pending.consume(offset + length);
     return { opcode, payload, final };
   }
 
@@ -398,6 +428,7 @@ export class WebSocketConnection {
       case OPCODE.close:
         this.finish("the client closed the session");
         this.socket.end();
+        destroySoon(this.socket);
         return;
       case OPCODE.binary:
         this.close(CLOSE.unsupportedData, "this protocol is text");
@@ -429,7 +460,15 @@ export class WebSocketConnection {
       this.close(CLOSE.tooLarge, "that message is larger than this server accepts");
       return;
     }
-    this.fragments.push(frame.payload);
+    // An empty piece adds nothing to the message, so nothing is kept for it:
+    // the byte count above would never have noticed any number of them.
+    if (frame.payload.length > 0) {
+      if (this.fragments.length >= MAXIMUM_FRAGMENTS) {
+        this.close(CLOSE.policy, "that message arrived in more pieces than this server gathers");
+        return;
+      }
+      this.fragments.push(frame.payload);
+    }
 
     if (!frame.final) {
       return;
@@ -495,7 +534,7 @@ export class WebSocketConnection {
     // dropped as it arrives, which costs nothing, where a paused socket would
     // never see the peer's own end of the connection and would sit half open
     // until something else closed it.
-    this.pending = Buffer.alloc(0);
+    this.pending.clear();
     this.fragments = [];
     this.fragmentBytes = 0;
     this.options.onClose(reason);

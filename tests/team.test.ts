@@ -22,6 +22,15 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  decodeRepositoryCreateRequest,
+  decodeRepositoryGetRequest,
+  encodeRepositoryResponse,
+  METHOD_REPOSITORY_CREATE,
+  METHOD_REPOSITORY_GET,
+} from "../src/grpc/messages.js";
+import { GrpcServer } from "../src/grpc/server.js";
+import { GRPC_NOT_FOUND, GrpcStatusError } from "../src/grpc/status.js";
 import { identityConfig, type IdentityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
@@ -81,9 +90,12 @@ import {
   type AuthorizeRequest,
 } from "../src/identity/oauth.js";
 import { createHash } from "node:crypto";
+import { createApiToken } from "../src/identity/apitokens.js";
+import { ACCESS_ASKS_PER_HOUR } from "../src/collab/access.js";
 import {
   createProject,
   forgetProject,
+  IMPORT_PREFIX,
   listProjects,
   newProjectId,
 } from "../src/projects/registry.js";
@@ -126,10 +138,14 @@ const hasher = new ScryptPasswordHasher(CHEAP);
 const openServers: Server[] = [];
 const openDatabases: DatabaseSync[] = [];
 const openClients: Client[] = [];
+const openLoreservers: GrpcServer[] = [];
 
 afterEach(async () => {
   while (openClients.length > 0) {
     openClients.pop()?.close();
+  }
+  while (openLoreservers.length > 0) {
+    await openLoreservers.pop()?.close();
   }
   while (openServers.length > 0) {
     const server = openServers.pop();
@@ -450,6 +466,24 @@ describe("opening a session", () => {
     const token = team.tokenFor("ada");
     disableUser(team.database, "ada");
     expect(await upgradeStatus(team.origin, TEAM_SOCKET_PATH, token)).toBe(401);
+  });
+
+  it("refuses one whose token was minted for a repository's data connection", async () => {
+    const team = await harness();
+    await account(team.database, "ada");
+    const ada = requireUser(team.database, "ada");
+    const repository = mintToken(ada, team.keys.signingKey, team.config, { purpose: "repository" }).token;
+    const reader = mintToken(ada, team.keys.signingKey, team.config, { purpose: "reader" }).token;
+
+    // Signed by this server and naming a live account, so nothing but what it
+    // is for is wrong with it. It is handed to the version-control server's
+    // data plane, and whoever reads it there must not get a session with it.
+    expect(await upgradeStatus(team.origin, TEAM_SOCKET_PATH, repository)).toBe(401);
+    // Nor whoever reads the one this server's own reader keeps on its disk.
+    expect(await upgradeStatus(team.origin, TEAM_SOCKET_PATH, reader)).toBe(401);
+    // The same account's sign-in token opens one, so it was the token.
+    const client = await team.connect(team.tokenFor("ada"));
+    expect(client.hello?.account.username).toBe("ada");
   });
 
   it("says who is calling, what it serves, and what it speaks", async () => {
@@ -1039,9 +1073,61 @@ describe("a project's history over the socket", () => {
   });
 });
 
+/** gRPC's ALREADY_EXISTS, which loreserver refuses a taken name with. */
+const GRPC_ALREADY_EXISTS = 6;
+
+/**
+ * A loreserver that holds repositories in a map, by id, and answers the two
+ * calls making a project makes: whether one of an id is in its store, and a
+ * create, which it refuses for a name it already holds in the words the real
+ * one uses.
+ */
+async function loreserverHolding(held: ReadonlyMap<string, string> = new Map()): Promise<{ port: number; asked: string[] }> {
+  const asked: string[] = [];
+  const server = await GrpcServer.start({
+    port: 0,
+    methods: {
+      [METHOD_REPOSITORY_GET]: (call) => {
+        const query = decodeRepositoryGetRequest(call.message);
+        const id = query?.kind === "id" ? query.id : "";
+        asked.push(`get ${id}`);
+        const name = held.get(id);
+        if (name === undefined) {
+          throw new GrpcStatusError(GRPC_NOT_FOUND, "Repository not found");
+        }
+        return encodeRepositoryResponse({
+          id, name, description: "", defaultBranchId: newProjectId(), defaultBranchName: "main", creator: "somebody", created: 1, metadata: "",
+        });
+      },
+      [METHOD_REPOSITORY_CREATE]: (call) => {
+        const wanted = decodeRepositoryCreateRequest(call.message);
+        asked.push(`create ${wanted.name}`);
+        const holder = [...held].find(([, name]) => name === wanted.name)?.[0];
+        if (holder !== undefined) {
+          throw new GrpcStatusError(
+            GRPC_ALREADY_EXISTS,
+            `Repository ${wanted.name} already exist with id ${holder} which does not match ${wanted.id}`,
+          );
+        }
+        return encodeRepositoryResponse({
+          id: wanted.id, name: wanted.name, description: wanted.description, defaultBranchId: wanted.defaultBranchId,
+          defaultBranchName: wanted.defaultBranchName, creator: "somebody", created: 1, metadata: "",
+        });
+      },
+    },
+  });
+  openLoreservers.push(server);
+  return { port: server.port, asked };
+}
+
 describe("making a project over the socket", () => {
   it("adopts a repository the author already has, and tells whoever holds the list", async () => {
-    const team = await harness();
+    // Publishing, by somebody who is not an operator: the repository is on the
+    // author's disk and loreserver's store has never heard of it. That is asked
+    // (see "a project that was taken off the list" below), and nothing else is.
+    const lore = await loreserverHolding();
+    const team = await harness({ dataPort: lore.port });
+    await account(team.database, "olga", { groups: [ADMIN_ROLE] });
     await account(team.database, "ada");
     const repositoryId = newProjectId();
 
@@ -1056,11 +1142,11 @@ describe("making a project over the socket", () => {
       description: "eight months of it",
       repositoryId,
     });
-    // Adopting asks loreserver for nothing - the harness dials a port it made
-    // sure nothing answers on, so an answer at all is the assertion that none
-    // was asked for.
+    // Adopting asks loreserver for no repository: the one thing it was asked
+    // is whether it already had this one.
     const project = answer["project"] as { id: string; name: string };
     expect(project).toMatchObject({ id: repositoryId, name: "driftwood" });
+    expect(lore.asked).toEqual([`get ${repositoryId}`]);
 
     await watcher.until(() => watcher.events.length > 0);
     const event = watcher.events[0]?.payload as { kind: string; project: string };
@@ -1069,7 +1155,9 @@ describe("making a project over the socket", () => {
   });
 
   it("hands a repeated create back the same project, and announces nothing again", async () => {
-    const team = await harness();
+    const lore = await loreserverHolding();
+    const team = await harness({ dataPort: lore.port });
+    await account(team.database, "olga", { groups: [ADMIN_ROLE] });
     await account(team.database, "ada");
     const repositoryId = newProjectId();
 
@@ -1147,6 +1235,66 @@ describe("making a project over the socket", () => {
       repositoryId: newProjectId(),
     });
     expect(answer.code).toBe("conflict");
+  });
+
+  it("does not hand a project that was taken off the list to whoever names its repository", async () => {
+    // The row went and the repository stayed in loreserver's store, as
+    // `projects.forget` leaves it. Its id used to be all it took to become its
+    // owner: any account that may make projects, which by default is every one.
+    const forgotten = newProjectId();
+    const lore = await loreserverHolding(new Map([[forgotten, "harbour"]]));
+    const team = await harness({ dataPort: lore.port });
+    await account(team.database, "olga", { groups: [ADMIN_ROLE] });
+    await account(team.database, "mallory");
+    const mallory = await team.connect(team.tokenFor("mallory"));
+
+    const answer = await mallory.call(TEAM_METHODS.projectsCreate, { name: "mine-now", repositoryId: forgotten });
+
+    expect(answer.code).toBe("conflict");
+    // Whose act it is, and nothing about the repository: not what it is called.
+    expect(answer.message).toContain("operators");
+    expect(answer.message).not.toContain("harbour");
+    expect(listProjects(team.database)).toEqual([]);
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM project_members").get()).toEqual({ n: 0 });
+
+    // An operator brings it back, as before, and loreserver is not asked.
+    const olga = await team.connect(team.tokenFor("olga"));
+    const back = await olga.value(TEAM_METHODS.projectsCreate, { name: "harbour", repositoryId: forgotten });
+    expect(back["project"]).toMatchObject({ id: forgotten, name: "harbour" });
+    expect(lore.asked).toEqual([`get ${forgotten}`]);
+  });
+
+  it("does not adopt for anybody but an operator when loreserver cannot be asked", async () => {
+    // Nothing answers on the harness's data port. An operator's adoption asks
+    // nothing and goes through; anybody else's is refused rather than taken on
+    // trust, because the question that went unanswered was whose repository it is.
+    const { team, ada, bob } = await administered();
+
+    const refused = await bob.call(TEAM_METHODS.projectsCreate, { name: "driftwood", repositoryId: newProjectId() });
+    expect(refused.code).toBe("unavailable");
+    expect(listProjects(team.database)).toEqual([]);
+
+    const adopted = await ada.call(TEAM_METHODS.projectsCreate, { name: "driftwood", repositoryId: newProjectId() });
+    expect(adopted.code).toBeUndefined();
+  });
+
+  it("names the repository holding a name to an operator, and to nobody else", async () => {
+    // A plain create of a name loreserver still holds for a forgotten project.
+    // The id is the handle on that project: recording it again and deleting it
+    // are both an operator's, so only an operator is given it.
+    const forgotten = newProjectId();
+    const lore = await loreserverHolding(new Map([[forgotten, "harbour"]]));
+    const { team, ada, bob } = await administered({ dataPort: lore.port });
+
+    const toBob = await bob.call(TEAM_METHODS.projectsCreate, { name: "harbour" });
+    expect(toBob.code).toBe("conflict");
+    expect(toBob.message).not.toContain(forgotten);
+    expect(toBob.message).toContain("operator");
+
+    const toAda = await ada.call(TEAM_METHODS.projectsCreate, { name: "harbour" });
+    expect(toAda.code).toBe("conflict");
+    expect(toAda.message).toContain(forgotten);
+    expect(listProjects(team.database)).toEqual([]);
   });
 
   it("rolls the row back when loreserver will not make the repository", async () => {
@@ -1234,6 +1382,51 @@ describe("what a project's members see over the socket", () => {
     expect((await owner.call(TEAM_METHODS.projectsDelete, { name: "Lighthouse" })).code).toBe("not-found");
     expect((await owner.call(TEAM_METHODS.projectsDelete, { name: "harbour", repositoryId: project.id })).code).toBe("bad-params");
     expect(listProjects(team.database)).toHaveLength(1);
+  });
+});
+
+describe("naming a project one cannot see, to delete it or to record its repository", () => {
+  it("is answered as naming nothing is, by id and by name", async () => {
+    // projects.delete with a repository id answered three different things
+    // about a project the caller has no role in - its name, given its id; that
+    // its name is a project's; that the pair is one - and none of them was
+    // what an id that names nothing answers. projects.create said of its id
+    // that it was already a project.
+    const team = await harness();
+    const ada = await account(team.database, "ada");
+    const noraId = await account(team.database, "nora");
+    const project = createProject(team.database, { id: newProjectId(), name: "lighthouse", description: "", createdBy: ada });
+    removeProjectMember(team.database, project.id, noraId);
+    const nora = await team.connect(team.tokenFor("nora"));
+    const nothing = newProjectId();
+
+    // By name alone it was already so.
+    expect((await nora.call(TEAM_METHODS.projectsDelete, { name: "lighthouse" })).code).toBe("not-found");
+
+    const none = await nora.call(TEAM_METHODS.projectsDelete, { name: "anything", repositoryId: nothing });
+    expect(none.code).toBe("refused");
+    for (const params of [
+      { name: "lighthouse", repositoryId: project.id },
+      { name: "a-guess", repositoryId: project.id },
+      { name: "lighthouse", repositoryId: nothing },
+    ]) {
+      const answer = await nora.call(TEAM_METHODS.projectsDelete, params);
+      expect({ params, code: answer.code, message: answer.message }).toEqual({ params, code: none.code, message: none.message });
+    }
+    expect(listProjects(team.database)).toHaveLength(1);
+
+    const taken = await nora.call(TEAM_METHODS.projectsCreate, { name: "mine", repositoryId: project.id });
+    expect(taken.code).toBe("conflict");
+    expect(taken.message).not.toContain(project.id);
+    expect(taken.message).not.toContain("lighthouse");
+    expect(taken.message).not.toContain("already a project");
+    expect(listProjects(team.database)).toHaveLength(1);
+
+    // Somebody in the project is still told what is in the way.
+    const owner = await team.connect(team.tokenFor("ada"));
+    expect((await owner.call(TEAM_METHODS.projectsDelete, { name: "harbour", repositoryId: project.id })).message).toContain("lighthouse");
+    expect((await owner.call(TEAM_METHODS.projectsDelete, { name: "lighthouse", repositoryId: nothing })).code).toBe("conflict");
+    expect((await owner.call(TEAM_METHODS.projectsCreate, { name: "again", repositoryId: project.id })).message).toContain("already a project");
   });
 });
 
@@ -2107,6 +2300,40 @@ describe("conversations", () => {
     expect(refusal.code).toBe("refused");
     const deletion = await bob.call(TEAM_METHODS.commentsDelete, { comment });
     expect(deletion.code).toBe("refused");
+  });
+
+  it("holds an edit to the role its author has now, and still lets them take their own words back", async () => {
+    // Having written a comment as an editor was all an edit asked. Made a
+    // viewer, who reads a project's conversations and does not write in them,
+    // its author went on rewriting what they had said, and every rewrite was
+    // announced to the project.
+    const { project, ada, bob, team } = await withProject();
+    const opened = await bob.value(TEAM_METHODS.threadsCreate, {
+      project,
+      anchor: { document: "story/act-one.json" },
+      body: "as an editor",
+    });
+    const thread = (opened["thread"] as { id: string }).id;
+    const comment = (opened["comment"] as { id: string }).id;
+    const bobId = requireUser(team.database, "bob").id;
+
+    setProjectMember(team.database, { projectId: project, userId: bobId, role: "viewer" });
+    const edit = await bob.call(TEAM_METHODS.commentsEdit, { comment, body: "as a viewer" });
+    expect(edit.code).toBe("refused");
+    const kept = await ada.value(TEAM_METHODS.threadsGet, { thread });
+    expect((kept["comments"] as { body: string }[])[0]?.body).toBe("as an editor");
+
+    // Taking it back is not writing in the conversation: a viewer may.
+    expect((await bob.call(TEAM_METHODS.commentsDelete, { comment })).code).toBeUndefined();
+    const after = await ada.value(TEAM_METHODS.threadsGet, { thread });
+    expect((after["comments"] as { body: string; deletedAt?: number }[])[0]).toMatchObject({ body: "" });
+
+    // Out of the project altogether, the comment is not there for them at all.
+    const second = await ada.value(TEAM_METHODS.threadsReply, { thread, body: "still here" });
+    void second;
+    removeProjectMember(team.database, project, bobId);
+    expect((await bob.call(TEAM_METHODS.commentsDelete, { comment })).code).toBe("not-found");
+    expect((await bob.call(TEAM_METHODS.commentsEdit, { comment, body: "from outside" })).code).toBe("not-found");
   });
 
   it("keeps a withdrawn comment in its place, without its body", async () => {
@@ -3178,7 +3405,88 @@ describe("what is attached to a project without being in it", () => {
     ).toBe(1);
   });
 
-  it("is replaced and taken off by its author and by nobody else", async () => {
+  it("is not written, replaced or taken off by a viewer, who reads what is attached", async () => {
+    // A viewer could fill a project to its ceiling - twenty thousand records of
+    // sixty-four kilobytes - and nobody but the viewer could take one off.
+    const { ada, bob, project, team } = await withTwo();
+    const bobId = requireUser(team.database, "bob").id;
+    const mine = await bob.value(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const id = (mine["record"] as { id: string }).id;
+    await ada.send("subscribe", { topic: projectOverlayTopic(project) });
+
+    setProjectMember(team.database, { projectId: project, userId: bobId, role: "viewer" });
+
+    const fresh = await bob.call(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    expect(fresh.code).toBe("refused");
+    // Having written it as an editor does not keep the pen in a viewer's hand.
+    expect((await bob.call(TEAM_METHODS.overlayPut, { id, anchor: { revision: "rev-2" }, body: "{\"later\":true}" })).code).toBe("refused");
+    expect((await bob.call(TEAM_METHODS.overlayDrop, { id })).code).toBe("refused");
+
+    const listed = (await bob.value(TEAM_METHODS.overlayList, { project }))["records"] as { id: string; body: string }[];
+    expect(listed).toMatchObject([{ id, body: "{}" }]);
+    await ada.value(TEAM_METHODS.serverPing, {});
+    expect(ada.events).toEqual([]);
+  });
+
+  it("is out of reach of whoever wrote it once they are out of the project", async () => {
+    // Authorship was the only thing asked, so somebody removed from a project
+    // went on rewriting and dropping what they had left in it, and every change
+    // was announced to the people still there.
+    const { ada, bob, project, team } = await withTwo();
+    const written = await bob.value(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const id = (written["record"] as { id: string }).id;
+    await ada.send("subscribe", { topic: projectOverlayTopic(project) });
+
+    removeProjectMember(team.database, project, requireUser(team.database, "bob").id);
+
+    // What a record that is not there answers, for each: not-found, and nothing.
+    const missing = await bob.call(TEAM_METHODS.overlayPut, { id: randomUUID(), anchor: { revision: "rev-2" }, body: "{}" });
+    const replaced = await bob.call(TEAM_METHODS.overlayPut, { id, anchor: { revision: "rev-2" }, body: "{\"mine\":true}" });
+    expect(replaced.code).toBe("not-found");
+    expect(replaced.message).toBe(missing.message);
+    expect(await bob.value(TEAM_METHODS.overlayDrop, { id })).toEqual({});
+
+    const kept = (await ada.value(TEAM_METHODS.overlayList, { project }))["records"] as { id: string; body: string }[];
+    expect(kept).toMatchObject([{ id, body: "{}" }]);
+    expect(ada.events).toEqual([]);
+  });
+
+  it("is taken off by an owner of the project, whoever wrote it", async () => {
+    const { ada, bob, project } = await withTwo();
+    const written = await bob.value(TEAM_METHODS.overlayPut, {
+      project,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const id = (written["record"] as { id: string }).id;
+    await bob.send("subscribe", { topic: projectOverlayTopic(project) });
+
+    // Replacing stays the author's: nobody's words are rewritten under their name.
+    expect((await ada.call(TEAM_METHODS.overlayPut, { id, anchor: { revision: "rev-2" }, body: "{}" })).code).toBe("refused");
+    await ada.value(TEAM_METHODS.overlayDrop, { id });
+
+    expect((await ada.value(TEAM_METHODS.overlayList, { project }))["records"]).toEqual([]);
+    await bob.until(() => bob.events.length > 0);
+    expect(bob.events[0]?.payload).toMatchObject({ kind: "overlay-dropped", record: id });
+  });
+
+  it("is replaced by its author alone, and taken off by nobody but its author and the owners", async () => {
     const { ada, bob, project } = await withTwo();
     const written = await ada.value(TEAM_METHODS.overlayPut, {
       project,
@@ -4892,6 +5200,59 @@ describe("a server closed to collaboration", () => {
     expect(listProjects(team.database)).toHaveLength(0);
   });
 
+  it("serves an ordinary account its own account and the ping, and refuses everything else there is", async () => {
+    // The rule used to name what was refused: the coordination plane, and
+    // seven methods about what is on the server. Every method added since was
+    // therefore served - discovery, asking to join, a project's documents,
+    // its members, its to-dos - on a server its operators had closed.
+    const { team, ada, bob } = await administered();
+    const project = createProject(team.database, {
+      id: newProjectId(),
+      name: "lighthouse",
+      description: "",
+      createdBy: requireUser(team.database, "ada").id,
+    });
+    await ada.value(TEAM_METHODS.adminSettingsSet, { label: "collaboration", value: "closed" });
+
+    // Written out here rather than read from the server, so that adding to it is a decision somebody sees.
+    const kept = new Set<string>([
+      TEAM_METHODS.serverPing,
+      TEAM_METHODS.accountPolicy,
+      TEAM_METHODS.accountProfileGet,
+      TEAM_METHODS.accountProfileUpdate,
+      TEAM_METHODS.accountDevicesList,
+      TEAM_METHODS.accountDevicesRevoke,
+      TEAM_METHODS.accountTotpStatus,
+      TEAM_METHODS.accountTotpBegin,
+      TEAM_METHODS.accountTotpConfirm,
+      TEAM_METHODS.accountTotpDisable,
+      TEAM_METHODS.accountTotpRecovery,
+      TEAM_METHODS.accountTokensList,
+      TEAM_METHODS.accountTokensCreate,
+      TEAM_METHODS.accountTokensRevoke,
+      TEAM_METHODS.accountStudioConfig,
+      TEAM_METHODS.accountStudioConfigDelete,
+    ]);
+    const served: string[] = [];
+    for (const method of teamMethods().map((one) => one.name)) {
+      const answer = await bob.call(method, { project: project.id });
+      const shut = answer.code === "refused" && (answer.message ?? "").includes("closed to collaboration");
+      if (!shut) served.push(method);
+    }
+    expect(served.sort()).toEqual([...kept].sort());
+
+    // An operator is refused the coordination plane, as anybody is, and nothing else.
+    const withheld: string[] = [];
+    for (const method of teamMethods()) {
+      if (COORDINATION_CAPABILITIES.includes(method.capability)) continue;
+      // Reads only: this is asking what is refused, not changing the server under the test.
+      if (!/\.(list|get|status|history|policy|key|locks|heatmap|discover|prefs|ping)$/.test(method.name)) continue;
+      const answer = await ada.call(method.name, { project: project.id });
+      if ((answer.message ?? "").includes("closed to collaboration")) withheld.push(method.name);
+    }
+    expect(withheld).toEqual([]);
+  });
+
   it("says what happened, in a sentence the person refused can act on", async () => {
     const { bob } = await closed();
 
@@ -5411,9 +5772,11 @@ describe("a team project's documents, with this server as their authority", () =
     }
     (team.service as { readings?: unknown }).readings = new Reader();
 
-    const listed = await ada.value(TEAM_METHODS.docFiles, { project, revision: "r1" });
-    expect(listed).toMatchObject({ revision: "r1", files: [{ path: new Reader().path, size: 5 }] });
-    const one = await ada.value(TEAM_METHODS.docFiles, { project, revision: "r1", path: new Reader().path });
+    // A revision as the store names one; anything shorter is refused before a reader is asked.
+    const saved = "5d048680dc3efddd";
+    const listed = await ada.value(TEAM_METHODS.docFiles, { project, revision: saved });
+    expect(listed).toMatchObject({ revision: saved, files: [{ path: new Reader().path, size: 5 }] });
+    const one = await ada.value(TEAM_METHODS.docFiles, { project, revision: saved, path: new Reader().path });
     expect(Buffer.from(one["chunk"] as string, "base64").toString()).toBe("story");
   });
 
@@ -5490,6 +5853,68 @@ describe("a team project's documents, with this server as their authority", () =
     expect(second["session"]).toBe(again.hello?.session);
     expect(second["session"]).not.toBe(first["session"]);
     expect(await again.value(TEAM_METHODS.docIntent, insertRow(project, "r3"))).toMatchObject({ kind: "effect", effect: { seq: 2 } });
+  });
+
+  it("refuses an edit that names the prototype, before anything is applied, stored or told", async () => {
+    // The kernel looks a record up by the id an edit names, and on a plain
+    // object the id `__proto__` finds `Object.prototype`: this edit used to
+    // rename "that scene", which is to say every object in the process, and
+    // was then stored and sent to every Studio on the project.
+    const { ada, bob, project, team } = await withDocuments();
+    await follow(ada, project);
+    await follow(bob, project);
+    await bob.send("subscribe", { topic: projectDocTopic(project) });
+    const before = Object.getOwnPropertyNames(Object.prototype);
+    const document = { doc: "story", storyId: STORY };
+
+    // Sent as text, the way a client that means it would: an object literal
+    // here would set a prototype rather than carry a key.
+    for (const [index, op] of [
+      '{"op":"rename-scene","sceneId":"__proto__","name":"polluted"}',
+      '{"op":"update-scene","sceneId":"x","fields":{"__proto__":{"polluted":true}}}',
+      '{"op":"update-scene","sceneId":"x","fields":{"constructor":{"polluted":true}}}',
+      '{"op":"update-scene","sceneId":"x","fields":{"prototype":{"polluted":true}}}',
+    ].entries()) {
+      const refused = await ada.call(TEAM_METHODS.docIntent, {
+        project,
+        clientId: `poison-${index}`,
+        document,
+        op: JSON.parse(op) as unknown,
+      });
+      expect(refused.code).toBe("bad-params");
+    }
+
+    expect(Object.getOwnPropertyNames(Object.prototype)).toEqual(before);
+    expect(({} as { name?: unknown }).name).toBeUndefined();
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+    await bob.value(TEAM_METHODS.serverPing, {});
+    expect(bob.events.filter((event) => event.topic === projectDocTopic(project))).toEqual([]);
+    // An honest edit still lands, with the first seq.
+    expect(await ada.value(TEAM_METHODS.docIntent, insertRow(project, "r1"))).toMatchObject({ kind: "effect", effect: { seq: 1 } });
+  });
+
+  it("refuses an edit whose list names one row over and over, or more rows than an edit holds", async () => {
+    // A selection is a set. The kernel's work on a list is the whole of a row's
+    // subtree, twice, for every id in it, and that walk is quadratic - so a
+    // list of one big row repeated was an hour of this server answering nobody.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    await ada.value(TEAM_METHODS.docIntent, insertRow(project, "r1"));
+    const move = (clientId: string, blockIds: string[]) => ({
+      project,
+      clientId,
+      document: { doc: "story", storyId: STORY },
+      op: { op: "move-blocks", sceneId: SCENE, moves: [{ blockIds, target: { parentId: null } }] },
+    });
+
+    const repeated = await ada.call(TEAM_METHODS.docIntent, move("twice", ["r1", "r1"]));
+    expect(repeated.code).toBe("bad-params");
+    const crowded = await ada.call(TEAM_METHODS.docIntent, move("crowd", Array.from({ length: 3000 }, (_, index) => `x${index}`)));
+    expect(crowded.code).toBe("bad-params");
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 1 });
+
+    // The same row once is a move like any other.
+    expect(await ada.value(TEAM_METHODS.docIntent, move("once", ["r1"]))).toMatchObject({ kind: "effect" });
   });
 
   it("lets a reviewer follow the project and refuses their edits", async () => {
@@ -5585,6 +6010,194 @@ describe("a team project's documents, with this server as their authority", () =
       path: "editor/transform-presets.json",
       absent: true,
     });
+  });
+
+  it("refuses a whole file at a path a disk reads as something else, or cannot hold at all", async () => {
+    // The kernel asks about the letters as written. A disk that ignores case
+    // reads .GIT as .git and Editor/ui/uidoc.json as the interface document,
+    // and Windows will not make NUL.txt or a name ending in a dot - and a
+    // version that cannot be written is every later version failing with it.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    const put = (path: unknown, content: unknown = { encoding: "utf8", data: "x" }) => ({
+      project,
+      clientId: `file-${String(path)}`,
+      document: { doc: "file", path },
+      op: { op: "put-file", content },
+      basedOn: 0,
+    });
+
+    for (const path of [
+      ".GIT/config",
+      "a/.Lore/x",
+      ".nlstudio./layout.json",
+      "NUL.txt",
+      "a/com1",
+      "a:b.txt",
+      "notes.",
+      "notes.txt ",
+      "a/b\nc.txt",
+      "Editor/ui/uidoc.json",
+      "editor/Story/index.json",
+      "Assets/content/ab/12/cd34",
+      "Dist/game.exe",
+      42,
+    ]) {
+      const refused = await ada.call(TEAM_METHODS.docIntent, put(path));
+      expect({ path, code: refused.code }).toEqual({ path, code: "bad-params" });
+      // What was sent is not read back to whoever sent it.
+      expect(refused.message).not.toContain(String(path));
+    }
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+
+    // A file where the project has a folder, and a file under what is a file.
+    await ada.value(TEAM_METHODS.docIntent, put("editor/save-schema.json"));
+    expect((await ada.call(TEAM_METHODS.docIntent, put("editor"))).code).toBe("conflict");
+    expect((await ada.call(TEAM_METHODS.docIntent, put("EDITOR/Story"))).code).toBe("conflict");
+    expect((await ada.call(TEAM_METHODS.docIntent, put("editor/save-schema.json/more.txt"))).code).toBe("conflict");
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 1 });
+
+    // Names an author gives a file are all still names, and taking a file away
+    // is never refused for what it is called: that is how a bad one leaves.
+    for (const path of ["README.md", "scripts/Main.ts", "docs/第一章 草稿.txt", "editor/save-schema.json", "icon (2).png"]) {
+      expect({ path, code: (await ada.call(TEAM_METHODS.docIntent, put(path, { encoding: "utf8", data: "y" }))).code }).toEqual({ path, code: undefined });
+    }
+    expect((await ada.call(TEAM_METHODS.docIntent, put("NUL.txt", null))).code).toBeUndefined();
+  });
+
+  it("refuses a whole file whose transfer says anything but its id, its digest and its size", async () => {
+    // The kernel hands a transfer back with the file's path in front of it, so
+    // a path written into the transfer was the one the bytes were written at:
+    // an edit held to the rules for icon.png, and bytes in the repository's own
+    // folder.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    const digest = "b".repeat(64);
+    const put = (clientId: string, blob: Record<string, unknown>) => ({
+      project,
+      clientId,
+      document: { doc: "file", path: "icon.png" },
+      op: { op: "put-file", content: { blob } },
+      basedOn: 0,
+    });
+
+    const planted = await ada.call(TEAM_METHODS.docIntent, put("planted", { transferId: "t1", digest, size: 3, path: ".lore/hooks/post-sync" }));
+    expect(planted.code).toBe("bad-params");
+    expect(planted.message).not.toContain(".lore");
+    expect((await ada.call(TEAM_METHODS.docIntent, put("extra", { transferId: "t1", digest, size: 3, replace: false }))).code).toBe("bad-params");
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+
+    // What Studio sends is those three, and it lands.
+    expect(await ada.value(TEAM_METHODS.docIntent, put("honest", { transferId: "t1", digest, size: 3 }))).toMatchObject({ kind: "effect" });
+  });
+
+  it("refuses an asset made or replaced with no well-formed word about its bytes", async () => {
+    // The kernel reads `bytes.from` of every asset such an edit names, each
+    // time the project is opened, and throws where there is none: one edit
+    // like this in the log was a project nobody could open again.
+    const { ada, project, team } = await withDocuments();
+    await follow(ada, project);
+    const asset = "ab12cd34-0000-4000-8000-000000000001";
+    const digest = "b".repeat(64);
+    const part = { path: null, transferId: "t1", size: 3, digest };
+    const send = (clientId: string, op: Record<string, unknown>) => ada.call(TEAM_METHODS.docIntent, {
+      project,
+      clientId,
+      document: { doc: "assets", assetType: "image" },
+      op: { assetType: "image", ...op },
+      basedOn: 0,
+    });
+    const create = (bytes?: unknown, record: unknown = { id: asset, name: "bg" }) => ({
+      op: "create-assets",
+      creates: [{ record, ...(bytes === undefined ? {} : { bytes }) }],
+    });
+
+    const malformed: Array<Record<string, unknown>> = [
+      create(),
+      create(null),
+      create("transfer"),
+      create({}),
+      create({ from: "transfer" }),
+      create({ from: "transfer", parts: "t1" }),
+      create({ from: "transfer", parts: [null] }),
+      create({ from: "transfer", parts: [{ ...part, transferId: 7 }] }),
+      create({ from: "transfer", parts: [{ ...part, size: -1 }] }),
+      create({ from: "transfer", parts: [{ ...part, size: "3" }] }),
+      create({ from: "transfer", parts: [{ ...part, digest: undefined }] }),
+      create({ from: "transfer", parts: [{ ...part, path: 5 }] }),
+      create({ from: "transfer", parts: [part] }, null),
+      { op: "create-assets", creates: "all of them" },
+      { op: "create-assets", creates: [null] },
+      { op: "replace-asset-content", assetId: asset, record: { id: asset } },
+      { op: "replace-asset-content", assetId: asset, record: { id: asset }, bytes: { from: "transfer", parts: [{ ...part, size: 1.5 }] } },
+    ];
+    for (const [index, op] of malformed.entries()) {
+      expect({ index, code: (await send(`bad-${index}`, op)).code }).toEqual({ index, code: "bad-params" });
+    }
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
+
+    // What Studio sends lands: bytes on their way as a transfer, and bytes that are somewhere else.
+    expect((await send("good-1", create({ from: "transfer", parts: [part, { ...part, transferId: "t2", path: "textures/skin.png" }] }))).code).toBeUndefined();
+    expect((await send("good-2", create({ from: "elsewhere" }, { id: "cd34ef56-0000-4000-8000-000000000002", name: "remote" }))).code).toBeUndefined();
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 2 });
+  });
+
+  it("reads a saved version's file only once it knows the path is one it serves, and the file one it hands out", async () => {
+    // The file was read whole into memory first and the path asked about
+    // afterwards, for every chunk of 512 KiB: any member of a project could
+    // have this server read any file of any version - a film, the repository's
+    // ignore file - as often as they cared to ask.
+    const { ada, project, team } = await withDocuments();
+    const reads: string[] = [];
+    const asked: string[] = [];
+    const files = [
+      { path: "editor/save-schema.json", size: 11 },
+      { path: "cutscenes/film.bin", size: 33 * 1024 * 1024 },
+      { path: ".loreignore", size: 4 },
+      { path: "editor/story-comments.json", size: 2 },
+    ];
+    (team.service as { readings?: unknown }).readings = {
+      revisionFiles: async (_project: string, revision: string, use: (tree: unknown) => Promise<unknown>) => {
+        asked.push(revision);
+        return use({
+          revision: "abcdef0123456789",
+          files,
+          read: async (path: string) => {
+            reads.push(path);
+            return files.some((file) => file.path === path) ? Buffer.from("{\"slots\":3}") : undefined;
+          },
+          close: async () => undefined,
+        });
+      },
+    };
+    const revision = "abcdef0123456789";
+
+    // A path this method does not serve is not read to find that out.
+    for (const path of [".loreignore", "editor/story-comments.json", "../outside", "a//b", "nowhere.txt"]) {
+      const refused = await ada.call(TEAM_METHODS.docFiles, { project, revision, path });
+      expect({ path, code: refused.code }).toEqual({ path, code: "not-found" });
+    }
+    expect(reads).toEqual([]);
+
+    // Nor is a file larger than this server hands out, which the list already gave the size of.
+    const large = await ada.call(TEAM_METHODS.docFiles, { project, revision, path: "cutscenes/film.bin" });
+    expect(large.code).toBe("refused");
+    expect(reads).toEqual([]);
+
+    // A revision is an id or `head`; anything else is not handed to the reader at all.
+    asked.length = 0;
+    for (const wrong of ["../../etc", "abc", "rev 1", "a".repeat(129), "head/../x"]) {
+      expect({ wrong, code: (await ada.call(TEAM_METHODS.docFiles, { project, revision: wrong })).code }).toEqual({ wrong, code: "bad-params" });
+    }
+    expect(asked).toEqual([]);
+
+    // What it serves, it serves as before: the list, and a file a chunk at a time.
+    const listed = await ada.value(TEAM_METHODS.docFiles, { project, revision: "head" });
+    expect((listed["files"] as { path: string }[]).map((file) => file.path)).toEqual(["editor/save-schema.json", "cutscenes/film.bin"]);
+    const file = await ada.value(TEAM_METHODS.docFiles, { project, revision, path: "editor/save-schema.json" });
+    expect(file).toMatchObject({ revision, path: "editor/save-schema.json", size: 11, offset: 0 });
+    expect(Buffer.from(file["chunk"] as string, "base64").toString("utf8")).toBe("{\"slots\":3}");
+    expect(reads).toEqual(["editor/save-schema.json"]);
   });
 
   it("hides the capability from a server holding no authorities", async () => {
@@ -5788,6 +6401,81 @@ describe("permission templates and asking for access", () => {
     expect(() => setProjectAccess(team.database, "everyone")).toThrow();
   });
 
+  it("offers a newcomer the projects there are to join, and no row that is not one yet or any longer", async () => {
+    // Every row of the table was offered, by id, name and description: a
+    // package still being imported, which is nobody's project until it
+    // finishes, and a project its owners had archived.
+    const { ada, project, team } = await withTwo();
+    setProjectAccess(team.database, "none");
+    const adaId = requireUser(team.database, "ada").id;
+    const shelved = createProject(team.database, { id: newProjectId(), name: "shelved", description: "last year's", createdBy: adaId });
+    team.database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(1, shelved.id);
+    const arriving = createProject(team.database, {
+      id: newProjectId(),
+      name: "arriving",
+      description: "",
+      createdBy: adaId,
+      clientId: `${IMPORT_PREFIX}one`,
+    });
+    await account(team.database, "nora");
+    const nora = await team.connect(team.tokenFor("nora"));
+
+    expect((await nora.value(TEAM_METHODS.projectsDiscover))["projects"]).toEqual([{ id: project, name: "lighthouse" }]);
+    void ada;
+    void arriving;
+  });
+
+  it("says of a project's requests, to somebody outside it, what it says of a project that is not there", async () => {
+    // The list narrowed to a project answered empty for one that exists and
+    // not-found for one that does not, by id or by name, to any account.
+    const { ada, project, team } = await withTwo();
+    setProjectAccess(team.database, "none");
+    const adaId = requireUser(team.database, "ada").id;
+    const shelved = createProject(team.database, { id: newProjectId(), name: "shelved", description: "", createdBy: adaId });
+    team.database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(1, shelved.id);
+    await account(team.database, "nora");
+    const nora = await team.connect(team.tokenFor("nora"));
+
+    const nothing = await nora.call(TEAM_METHODS.accessRequestsList, { project: newProjectId() });
+    expect(nothing.code).toBe("not-found");
+    for (const reference of [project, "lighthouse", shelved.id, "shelved"]) {
+      const answer = await nora.call(TEAM_METHODS.accessRequestsList, { project: reference });
+      expect({ reference, code: answer.code, message: answer.message }).toEqual({ reference, code: "not-found", message: nothing.message });
+    }
+    // Having asked to join does not make the project one she can ask about: her own request is in her own list.
+    await nora.value(TEAM_METHODS.accessRequestsCreate, { project });
+    expect((await nora.call(TEAM_METHODS.accessRequestsList, { project })).code).toBe("not-found");
+    expect((await nora.value(TEAM_METHODS.accessRequestsList))["mine"]).toHaveLength(1);
+    // Its owner is still answered.
+    expect(((await ada.value(TEAM_METHODS.accessRequestsList, { project }))["toDecide"] as unknown[]).length).toBe(1);
+  });
+
+  it("lets an account ask about a project a few times an hour, and tells it to wait after that", async () => {
+    // Each ask replaces the last and tells the project's owners and every
+    // operator again, on their topics and in their notifications: unbounded,
+    // any account could keep all of them busy for as long as it liked.
+    const { ada, project, team } = await withTwo();
+    setProjectAccess(team.database, "none");
+    await account(team.database, "nora");
+    const nora = await team.connect(team.tokenFor("nora"));
+    await ada.send("subscribe", { topic: TOPIC_PROJECTS });
+
+    for (let asks = 0; asks < ACCESS_ASKS_PER_HOUR; asks += 1) {
+      await nora.value(TEAM_METHODS.accessRequestsCreate, { project, message: `asking ${asks}` });
+    }
+    const refused = await nora.call(TEAM_METHODS.accessRequestsCreate, { project, message: "and again" });
+    expect(refused.code).toBe("refused");
+    expect(refused.message).toMatch(/wait \d+ minutes?/);
+
+    // Nothing was written and nobody was told for the one that was refused.
+    await ada.value(TEAM_METHODS.serverPing, {});
+    expect(ada.events.filter((event) => (event.payload as { kind?: string }).kind === "access-request")).toHaveLength(ACCESS_ASKS_PER_HOUR);
+    const mine = (await nora.value(TEAM_METHODS.accessRequestsList))["mine"] as { message?: string }[];
+    expect(mine.map((request) => request.message)).toEqual([`asking ${ACCESS_ASKS_PER_HOUR - 1}`]);
+    // An ask that was refused for what it asked did not count towards the bound, and neither does withdrawing.
+    expect((await ada.call(TEAM_METHODS.accessRequestsCreate, { project })).code).toBe("conflict");
+  });
+
   it("lets a newcomer find a project, ask to join it, and be let in by its owner", async () => {
     const { ada, project, team } = await withTwo();
     setProjectAccess(team.database, "none");
@@ -5825,6 +6513,9 @@ describe("permission templates and asking for access", () => {
     // Bob is an editor, not an owner, and decides nothing.
     const bob = await team.connect(team.tokenFor("bob"));
     expect((await bob.value(TEAM_METHODS.accessRequestsList))["toDecide"]).toEqual([]);
+    // Asked about the project he is in, he is told as much: it is there, and none of it is his to decide.
+    expect(await bob.value(TEAM_METHODS.accessRequestsList, { project })).toEqual({ mine: [], toDecide: [] });
+    expect(((await ada.value(TEAM_METHODS.accessRequestsList, { project }))["toDecide"] as unknown[]).length).toBe(1);
     expect((await bob.call(TEAM_METHODS.accessRequestsDecide, { id, approve: true })).code).toBe("not-found");
 
     const decided = await ada.value(TEAM_METHODS.accessRequestsDecide, { id, approve: true, note: "welcome" });
@@ -5947,6 +6638,61 @@ describe("account policies", () => {
   });
 });
 
+describe("a session opened with an API token that names its projects", () => {
+  it("is its account in those projects and nobody in any other, however the other is reached", async () => {
+    // The token's list was asked about once, on the way in, of the one
+    // parameter called `project`. A thread, a comment or an attached record of
+    // another project is reached by its own id, and a list across projects by
+    // no parameter at all: each was answered by what the account may do.
+    const team = await harness();
+    const adaId = await account(team.database, "ada");
+    const first = createProject(team.database, { id: newProjectId(), name: "lighthouse", description: "", createdBy: adaId });
+    const second = createProject(team.database, { id: newProjectId(), name: "harbour", description: "", createdBy: adaId });
+    const ada = await team.connect(team.tokenFor("ada"));
+    const opened = await ada.value(TEAM_METHODS.threadsCreate, {
+      project: second.id,
+      anchor: { document: "story/act-one.json" },
+      body: "said in harbour",
+    });
+    const thread = (opened["thread"] as { id: string }).id;
+    const comment = (opened["comment"] as { id: string }).id;
+    const attached = await ada.value(TEAM_METHODS.overlayPut, {
+      project: second.id,
+      anchor: { document: "story/act-one.json", revision: "rev-1" },
+      kind: "review",
+      body: "{}",
+    });
+    const record = (attached["record"] as { id: string }).id;
+
+    const token = createApiToken(team.database, adaId, { name: "ci", projects: [first.id], write: true });
+    const scoped = await team.connect(token.token);
+
+    // A list across projects is the projects it names.
+    const listed = (await scoped.value(TEAM_METHODS.projectsList))["projects"] as { id: string }[];
+    expect(listed.map((project) => project.id)).toEqual([first.id]);
+
+    // Something inside the other project, by its own id, is not there.
+    expect((await scoped.call(TEAM_METHODS.threadsGet, { thread })).code).toBe("not-found");
+    expect((await scoped.call(TEAM_METHODS.threadsReply, { thread, body: "from a token kept elsewhere" })).code).toBe("not-found");
+    expect((await scoped.call(TEAM_METHODS.commentsEdit, { comment, body: "rewritten" })).code).toBe("not-found");
+    expect((await scoped.call(TEAM_METHODS.overlayPut, { id: record, anchor: { revision: "rev-2" }, body: "{\"mine\":1}" })).code).toBe("not-found");
+    expect(await scoped.value(TEAM_METHODS.overlayDrop, { id: record })).toEqual({});
+    expect((await scoped.send("subscribe", { topic: `project:${second.id}/threads` })).code).toBeDefined();
+
+    // Named by the parameter the gate reads, the account is told why - it is its own project.
+    const named = await scoped.call(TEAM_METHODS.projectsGet, { project: second.id });
+    expect(named.code).toBe("refused");
+    expect(named.message).toContain("does not reach");
+
+    // Nothing in harbour moved, and the project the token is for answers as it always did.
+    const after = await ada.value(TEAM_METHODS.threadsGet, { thread });
+    expect((after["comments"] as { body: string }[]).map((one) => one.body)).toEqual(["said in harbour"]);
+    expect(((await ada.value(TEAM_METHODS.overlayList, { project: second.id }))["records"] as { body: string }[]).map((one) => one.body)).toEqual(["{}"]);
+    expect(await scoped.value(TEAM_METHODS.threadsList, { project: first.id })).toHaveProperty("threads");
+    expect((await scoped.value(TEAM_METHODS.projectsGet, { project: first.id }))["project"]).toMatchObject({ id: first.id });
+  });
+});
+
 describe("presence and live rooms stay inside their project", () => {
   /** ada's project, bob in it as an editor, and nora with an account and no role in it. */
   async function withOutsider(): Promise<{ team: Harness; project: string; ada: Client; bob: Client; nora: Client }> {
@@ -5975,10 +6721,61 @@ describe("presence and live rooms stay inside their project", () => {
     const opened = await ada.value(TEAM_METHODS.liveOpen, { project, revision: "rev-1", story: "story-1", rule: "code" });
     const session = (opened["session"] as { id: string }).id;
 
-    // The four digits are enough to learn the room's id, and that is all they are enough for.
-    const found = await nora.value(TEAM_METHODS.liveByCode, { code: opened["code"] });
-    expect((found["session"] as { id: string }).id).toBe(session);
+    // The four digits find the room for somebody in its project, and for
+    // nobody else: to nora they are four digits no room is using.
+    const found = await nora.call(TEAM_METHODS.liveByCode, { code: opened["code"] });
+    expect(found.code).toBe("not-found");
     expect((await nora.send("subscribe", { topic: `live:${session}` })).code).toBe("not-found");
+  });
+
+  it("answers a room's code only to somebody who can see the room's project", async () => {
+    // There are ten thousand codes. Answered to any signed-in account, working
+    // through them listed every open room on the server: its project, the
+    // document, its title, who is in it and what their machines are called.
+    const { project, ada, bob, nora } = await withOutsider();
+    await ada.value(TEAM_METHODS.clientsAnnounce, { ...announcement("nomen", project), label: "Ada's laptop" });
+    const opened = await ada.value(TEAM_METHODS.liveOpen, { project, revision: "rev-1", story: "story-1", title: "Chapter 3", rule: "code" });
+    const session = (opened["session"] as { id: string }).id;
+    const code = opened["code"] as string;
+    const unused = code === "0000" ? "0001" : "0000";
+
+    // The same answer, word for word, as a code nobody is using.
+    const taken = await nora.call(TEAM_METHODS.liveByCode, { code });
+    const free = await nora.call(TEAM_METHODS.liveByCode, { code: unused });
+    expect(taken.code).toBe("not-found");
+    expect(taken.message).toBe(free.message);
+    // And joining by it is the same refusal, not one about announcing first.
+    const joining = await nora.call(TEAM_METHODS.liveJoin, { code });
+    expect(joining.code).toBe("not-found");
+    expect(joining.message).toBe(taken.message);
+
+    // Somebody in the project who was read the digits still finds the room.
+    const found = await bob.value(TEAM_METHODS.liveByCode, { code });
+    expect((found["session"] as { id: string }).id).toBe(session);
+  });
+
+  it("answers a room's id to somebody with no role in its project as it answers an id that names nothing", async () => {
+    // Somebody taken out of the project still remembers the id. Each of these
+    // used to say something other than "no such room" about a room that was
+    // there, which is how to find out that it is.
+    const { project, ada, nora } = await withOutsider();
+    await ada.value(TEAM_METHODS.clientsAnnounce, announcement("nomen", project));
+    const opened = await ada.value(TEAM_METHODS.liveOpen, { project, revision: "rev-1", story: "story-1" });
+    const session = (opened["session"] as { id: string }).id;
+    const nothing = randomUUID();
+
+    for (const [method, params] of [
+      [TEAM_METHODS.liveJoin, {}],
+      [TEAM_METHODS.liveRequestJoin, {}],
+      [TEAM_METHODS.liveSay, { payload: null }],
+      [TEAM_METHODS.liveRule, { rule: "open" }],
+      [TEAM_METHODS.liveAnswerJoin, { instance: "nomen", admit: true }],
+      [TEAM_METHODS.liveClose, {}],
+    ] as const) {
+      const real = await nora.call(method, { session, ...params });
+      const missing = await nora.call(method, { session: nothing, ...params });
+      expect({ method, code: real.code, message: real.message }).toEqual({ method, code: "not-found", message: missing.message });
+    }
   });
 
   it("takes a removed member out of the room's topic and out of the room", async () => {

@@ -12,6 +12,7 @@
  * never negotiated, and answering with the compressed bytes read as a message
  * is worse than saying so.
  */
+import { ByteQueue } from "../byteQueue.js";
 import {
   GRPC_INVALID_ARGUMENT,
   GRPC_RESOURCE_EXHAUSTED,
@@ -65,39 +66,48 @@ export function encodeFrame(message: Uint8Array): Buffer {
  * a length somebody promised and starts being memory this process holds.
  */
 export class FrameAssembler {
-  #buffered: Buffer = Buffer.alloc(0);
+  // Held in a queue that copies each chunk once. Joining every chunk to all
+  // that was held, as this used to, made a message sent a byte at a time cost
+  // the square of its length, on a stream nobody had yet been asked to sign.
+  readonly #held = new ByteQueue();
   #decoded = 0;
   readonly #maximumMessages: number;
+  readonly #maximumBytes: number;
 
-  /** Read a call that carries at most this many messages. */
-  constructor(maximumMessages: number) {
+  /**
+   * Read a call that carries at most this many messages, none larger than this.
+   *
+   * The size is the caller's to lower and nobody's to raise: a side that knows
+   * what it is about to be sent says so, and is then not holding four mebibytes
+   * for a stranger on the strength of five bytes of prefix.
+   */
+  constructor(maximumMessages: number, maximumBytes: number = MAXIMUM_MESSAGE_BYTES) {
     this.#maximumMessages = maximumMessages;
+    this.#maximumBytes = Math.min(maximumBytes, MAXIMUM_MESSAGE_BYTES);
   }
 
   /** Take one chunk and return every message it completed. */
   push(chunk: Uint8Array): Buffer[] {
-    this.#buffered = Buffer.concat([
-      this.#buffered,
-      Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-    ]);
+    this.#held.append(chunk);
 
     const messages: Buffer[] = [];
-    while (this.#buffered.length >= PREFIX_BYTES) {
-      const compressed = this.#buffered.readUInt8(0);
+    while (this.#held.length >= PREFIX_BYTES) {
+      const held = this.#held.view();
+      const compressed = held.readUInt8(0);
       if (compressed !== 0) {
         throw new GrpcStatusError(
           GRPC_UNIMPLEMENTED,
           "this message is compressed, and no compression was agreed for this call",
         );
       }
-      const length = this.#buffered.readUInt32BE(1);
-      if (length > MAXIMUM_MESSAGE_BYTES) {
+      const length = held.readUInt32BE(1);
+      if (length > this.#maximumBytes) {
         throw new GrpcStatusError(
           GRPC_RESOURCE_EXHAUSTED,
-          `a message of ${length} bytes is larger than the ${MAXIMUM_MESSAGE_BYTES} this accepts`,
+          `a message of ${length} bytes is larger than the ${this.#maximumBytes} this accepts`,
         );
       }
-      if (this.#buffered.length < PREFIX_BYTES + length) {
+      if (held.length < PREFIX_BYTES + length) {
         break;
       }
       // Refused where the message would have been decoded, rather than by
@@ -120,8 +130,9 @@ export class FrameAssembler {
           `this method takes ${allowed}, and this call carried more`,
         );
       }
-      messages.push(this.#buffered.subarray(PREFIX_BYTES, PREFIX_BYTES + length));
-      this.#buffered = this.#buffered.subarray(PREFIX_BYTES + length);
+      // Copied out, because the queue reuses the room a message sat in.
+      messages.push(Buffer.from(held.subarray(PREFIX_BYTES, PREFIX_BYTES + length)));
+      this.#held.consume(PREFIX_BYTES + length);
       this.#decoded += 1;
     }
     return messages;
@@ -134,6 +145,6 @@ export class FrameAssembler {
    * a different failure from a stream that carried none.
    */
   get incomplete(): boolean {
-    return this.#buffered.length > 0;
+    return this.#held.length > 0;
   }
 }

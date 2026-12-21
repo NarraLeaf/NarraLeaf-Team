@@ -260,6 +260,9 @@ export async function projectCreate(
         name: options.name,
         ...(options.description === undefined ? {} : { description: options.description }),
         ...(options.repositoryId === undefined ? {} : { repositoryId: options.repositoryId }),
+        // Whoever holds the storage root may record any repository again: this
+        // is the rescue plane, and it is how a forgotten project is brought back.
+        mayBringBack: true,
       },
     );
 
@@ -278,6 +281,11 @@ export async function projectCreate(
         // Worded by the registry, which is what refused, and carried through
         // unedited for the same reason a server's refusal is.
         throw new Error(outcome.message);
+      case "repository-held":
+      case "repository-unchecked":
+        // Neither arrives here: both come of asking loreserver whether the
+        // repository is somebody else's, and this plane is not asked.
+        throw new Error("the repository could not be recorded");
       case "name-held":
       case "repository-refused":
         // loreserver's own sentence, and the row it was about is already gone.
