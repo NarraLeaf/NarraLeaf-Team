@@ -17,6 +17,9 @@
  * Who may read: any role in the project, by console cookie or bearer token. A
  * project the caller has no role in is a 404, as everywhere. Reviewers and
  * viewers read the project here and only here — they never reach loreserver.
+ * An account that has to add a second step to its sign-in, and has not, reads
+ * nothing: the socket holds it to setting one up, and a door beside the socket
+ * that did not would be the way round it.
  *
  * What is served is held to the revision's own tree: a path is looked up in the
  * list Lore gave, never joined onto a directory, so `..` and friends name
@@ -27,6 +30,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { identifyCaller } from "../identity/bearer.js";
+import { totpEnabled, twoFactorRequired } from "../identity/totp.js";
 import { identifyWebSession, webSessionCookie } from "../identity/websessions.js";
 import type { UserRecord } from "../identity/users.js";
 import { maySeeProject } from "../projects/members.js";
@@ -71,15 +75,32 @@ const INLINE_TYPES: Readonly<Record<string, string>> = {
 /** What every file answer may do in a browser: nothing but be shown. */
 const FILE_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'";
 
-/** The caller, by console cookie or bearer token, or undefined. */
-function caller(service: TeamService, request: IncomingMessage): UserRecord | undefined {
+/**
+ * Said to an account that has to add a second step before it does anything else. The sentence
+ * the socket's gate says (`gateCall` in src/team/session.ts), because it is the same rule.
+ */
+export const ENROL_FIRST = "two-step sign-in is required for this account; set it up first";
+
+/**
+ * Whether an identified account is held to setting up a second step, as the socket holds it.
+ *
+ * Asked on every request rather than when the cookie or the token was made, like everything
+ * else about who is calling: the requirement is a setting an operator turns on while people
+ * are signed in.
+ */
+export function mustEnrolFirst(service: TeamService, user: UserRecord): boolean {
+  return twoFactorRequired(service.database, user.id) && !totpEnabled(service.database, user.id);
+}
+
+/** The caller, by console cookie or bearer token; `"enrol"` for one held to adding a second step; or undefined. */
+function caller(service: TeamService, request: IncomingMessage): UserRecord | "enrol" | undefined {
   const header = request.headers["authorization"];
-  if (header !== undefined) {
-    const identified = identifyCaller(service.database, service.keys, service.config, Array.isArray(header) ? header[0] : header);
-    return identified.kind === "identified" ? identified.user : undefined;
-  }
-  const identified = identifyWebSession(service.database, webSessionCookie(request.headers.cookie));
-  return identified.kind === "identified" ? identified.user : undefined;
+  const identified =
+    header !== undefined
+      ? identifyCaller(service.database, service.keys, service.config, Array.isArray(header) ? header[0] : header)
+      : identifyWebSession(service.database, webSessionCookie(request.headers.cookie));
+  if (identified.kind !== "identified") return undefined;
+  return mustEnrolFirst(service, identified.user) ? "enrol" : identified.user;
 }
 
 /** Answer a request if it is one of these, and say whether it was. */
@@ -204,6 +225,10 @@ async function answer(
   const user = caller(service, request);
   if (user === undefined) {
     refuse(response, 401, "sign in to read this project");
+    return;
+  }
+  if (user === "enrol") {
+    refuse(response, 403, ENROL_FIRST);
     return;
   }
   let projectRef: string;

@@ -19,6 +19,10 @@
  * way; nothing reads it whole into memory. Everything else about builds - the
  * list, renaming, which one to play, removing - is a call (src/team/methods/production.ts).
  *
+ * Who is calling is asked what the socket asks (`gateCall` in src/team/session.ts): an account
+ * that has to add a second step to its sign-in and has not does nothing here, and nothing is
+ * written into an archived project.
+ *
  * A share link answers to nobody signed in. It reads only what the link lists,
  * at the revision the link was frozen at, and every use of it is written to the
  * audit log and counted on the link.
@@ -57,6 +61,7 @@ import { importPackage } from "../projects/import.js";
 import { judgeCollaboration } from "../team/collaboration.js";
 import { mayCreateProjects } from "../team/methods/projects.js";
 import { gateCall } from "../team/session.js";
+import { archivedRefusal } from "../projects/archived.js";
 import { maySeeProject, projectAudience, projectRole } from "../projects/members.js";
 import { copyPackageFiles, readProjectPackage, ProjectPackageError, type ProjectPackage } from "../projects/package.js";
 import { RepositoryNotEmptyError } from "../projects/workingCopy.js";
@@ -71,7 +76,7 @@ import {
 } from "../team/protocol.js";
 import type { TeamService } from "../team/service.js";
 import { imageKind } from "./avatars.js";
-import { answerRevision } from "./files.js";
+import { answerRevision, ENROL_FIRST, mustEnrolFirst } from "./files.js";
 import { sameOrigin } from "./origin.js";
 import { answering, refuse, sendJson } from "./studio.js";
 
@@ -93,14 +98,16 @@ const FULL = "this project has used all the storage this server gives it; delete
 
 export type Publish = (topic: string, payload: unknown, audience?: ReadonlySet<string>) => void;
 
-function caller(service: TeamService, request: IncomingMessage): { user: UserRecord; cookie: boolean } | undefined {
+/** The caller, by console cookie or bearer token; `"enrol"` for one held to adding a second step; or undefined. */
+function caller(service: TeamService, request: IncomingMessage): { user: UserRecord; cookie: boolean } | "enrol" | undefined {
   const header = request.headers["authorization"];
-  if (header !== undefined) {
-    const identified = identifyCaller(service.database, service.keys, service.config, Array.isArray(header) ? header[0] : header);
-    return identified.kind === "identified" ? { user: identified.user, cookie: false } : undefined;
-  }
-  const identified = identifyWebSession(service.database, webSessionCookie(request.headers.cookie));
-  return identified.kind === "identified" ? { user: identified.user, cookie: true } : undefined;
+  const identified =
+    header !== undefined
+      ? identifyCaller(service.database, service.keys, service.config, Array.isArray(header) ? header[0] : header)
+      : identifyWebSession(service.database, webSessionCookie(request.headers.cookie));
+  if (identified.kind !== "identified") return undefined;
+  if (mustEnrolFirst(service, identified.user)) return "enrol";
+  return { user: identified.user, cookie: header === undefined };
 }
 
 function decode(part: string | undefined): string | undefined {
@@ -155,6 +162,11 @@ async function project(
     request.resume();
     return;
   }
+  if (who === "enrol") {
+    deny(403, ENROL_FIRST);
+    request.resume();
+    return;
+  }
   if (write && who.cookie && !sameOrigin(request)) {
     deny(403, "that request came from somewhere else");
     request.resume();
@@ -165,6 +177,13 @@ async function project(
   const found = ref === undefined ? undefined : findProject(service.database, ref);
   if (found === undefined || !maySeeProject(service.database, found.id, who.user)) {
     refuse(response, 404, "there is no project of that id on this server");
+    request.resume();
+    return;
+  }
+  // Every write here is into the project; reading what an archived one holds goes on.
+  const archived = write ? archivedRefusal(found) : undefined;
+  if (archived !== undefined) {
+    refuse(response, 403, archived);
     request.resume();
     return;
   }
@@ -196,7 +215,8 @@ async function uploadPackage(
     ? sendJson(response, status, { error, cleanup: "not-created" })
     : refuse(response, status, error);
   const allowed = () => {
-    const current = caller(service, request)?.user;
+    const again = caller(service, request);
+    const current = again === undefined || again === "enrol" ? undefined : again.user;
     const method = { name: TEAM_METHODS.projectsCreate, capability: "session" } as const;
     return current?.id === user.id && mayCreateProjects({ options: service, user: current }) &&
       judgeCollaboration(service.database, current, method).kind === "allowed" &&

@@ -16,7 +16,9 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
+import { REQUIRE_TWO_FACTOR, setPolicy } from "../src/identity/policy.js";
 import { mintToken } from "../src/identity/tokens.js";
+import { beginTotp, confirmTotp, totpCode } from "../src/identity/totp.js";
 import { createUser, requireUser } from "../src/identity/users.js";
 import { removeProjectMember, setProjectMember } from "../src/projects/members.js";
 import type { RevisionTree } from "../src/projects/read.js";
@@ -239,6 +241,56 @@ describe("the picture routes", () => {
     expect(svg.status).toBe(415);
     const viewer = await t.call("PUT", `/api/team/v1/projects/${t.project.id}/attachments`, { token: t.tokenFor("vic"), body: PNG });
     expect(viewer.status).toBe(403);
+  });
+});
+
+describe("what the socket's gate asks, asked on these routes too", () => {
+  it("holds an account that has to add a second step, and has not, to adding it", async () => {
+    const t = await serve();
+    recordBuild(t.database, { id: "b1", projectId: t.project.id, name: "one", file: "g.zip", size: 1, sha256: "s", uploadedBy: t.user("eve").id });
+    const picture = await t.call("PUT", `/api/team/v1/projects/${t.project.id}/attachments`, { token: t.tokenFor("eve"), body: PNG });
+    const pictureUrl = (JSON.parse(picture.body) as { url: string }).url;
+    setPolicy(t.database, REQUIRE_TWO_FACTOR, "on");
+
+    const eve = { token: t.tokenFor("eve") };
+    const refused = [
+      await t.call("GET", `/api/team/v1/projects/${t.project.id}/builds/b1`, eve),
+      await t.call("PUT", `/api/team/v1/projects/${t.project.id}/builds?name=x&file=x.zip`, { ...eve, body: "bytes" }),
+      await t.call("GET", pictureUrl, eve),
+      await t.call("PUT", `/api/team/v1/projects/${t.project.id}/attachments`, { ...eve, body: PNG }),
+      await t.call("PUT", `/api/team/v1/projects/${t.project.id}/package`, { token: t.tokenFor("ada"), body: "bytes" }),
+      await t.call("POST", "/api/team/v1/projects/import", { token: t.tokenFor("ada"), body: "bytes" }),
+    ];
+    expect(refused.map((answer) => answer.status)).toEqual([403, 403, 403, 403, 403, 403]);
+    for (const answer of refused) expect((JSON.parse(answer.body) as { error: string }).error).toMatch(/two-step sign-in is required/);
+    expect(listBuilds(t.database, t.user("ada"), t.project.id).map((build) => build.id)).toEqual(["b1"]);
+    expect(t.database.prepare("SELECT COUNT(*) AS n FROM attachments").get()).toEqual({ n: 1 });
+
+    confirmTotp(t.database, t.user("eve").id, totpCode(beginTotp(t.database, t.user("eve").id)));
+    expect((await t.call("GET", `/api/team/v1/projects/${t.project.id}/builds/b1`, eve)).status).not.toBe(403);
+    expect((await t.call("PUT", `/api/team/v1/projects/${t.project.id}/builds?name=x&file=x.zip`, { ...eve, body: "bytes" })).status).toBe(200);
+  });
+
+  it("takes nothing into an archived project, and still hands over what it holds", async () => {
+    const t = await serve();
+    const kept = await t.call("PUT", `/api/team/v1/projects/${t.project.id}/builds?name=Demo&file=demo.zip`, { token: t.tokenFor("eve"), body: "a build" });
+    const buildId = (JSON.parse(kept.body) as { build: { id: string } }).build.id;
+    const picture = await t.call("PUT", `/api/team/v1/projects/${t.project.id}/attachments`, { token: t.tokenFor("eve"), body: PNG });
+    const pictureUrl = (JSON.parse(picture.body) as { url: string }).url;
+    t.database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(Date.now(), t.project.id);
+
+    const refused = [
+      await t.call("PUT", `/api/team/v1/projects/${t.project.id}/builds?name=x&file=x.zip`, { token: t.tokenFor("eve"), body: "bytes" }),
+      await t.call("PUT", `/api/team/v1/projects/${t.project.id}/attachments`, { token: t.tokenFor("eve"), body: PNG }),
+      await t.call("PUT", `/api/team/v1/projects/${t.project.id}/package`, { token: t.tokenFor("ada"), body: "bytes" }),
+    ];
+    expect(refused.map((answer) => answer.status)).toEqual([403, 403, 403]);
+    for (const answer of refused) expect((JSON.parse(answer.body) as { error: string }).error).toBe("this project is archived; restore it to change anything in it");
+    expect(listBuilds(t.database, t.user("ada"), t.project.id).map((build) => build.id)).toEqual([buildId]);
+    expect(t.database.prepare("SELECT COUNT(*) AS n FROM attachments").get()).toEqual({ n: 1 });
+
+    expect((await t.call("GET", `/api/team/v1/projects/${t.project.id}/builds/${buildId}`, { token: t.tokenFor("vic") })).body).toBe("a build");
+    expect((await t.call("GET", pictureUrl, { token: t.tokenFor("vic") })).status).toBe(200);
   });
 });
 
