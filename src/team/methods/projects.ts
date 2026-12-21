@@ -88,6 +88,18 @@ const TEMPLATE_LIMIT = 64;
 /** The most a client id may be. Long enough for a UUID and a word, short of a payload. */
 const CLIENT_ID_LIMIT = 128;
 
+/**
+ * What somebody is told who names, for a new project, a repository this server
+ * already has that is not theirs to take.
+ *
+ * It says whose act bringing a project back is, and nothing about the
+ * repository beyond that: the caller knew its id, and is told neither what it
+ * is called nor that there is anything in it.
+ */
+const REPOSITORY_NOT_YOURS =
+  "a repository of that id is already on this server; if it belongs to a project that was taken off " +
+  "the list, bringing that project back is done by this server's operators";
+
 /** How many revisions a page of history holds when it is not asked for a number. */
 const DEFAULT_HISTORY_LIMIT = 20;
 
@@ -467,6 +479,11 @@ export function projectMethods(): TeamMethod[] {
           throw new MethodError("not-found", "there is no template of that id");
         }
 
+        // Bringing back a project that was taken off the list is an operator's
+        // act. Asked once, here, and handed on: it decides whether an adoption
+        // is checked against loreserver's store and what a conflict may say.
+        const operator = isOperator(context.user.groups);
+
         // The one call that makes or adopts a project: it writes the row before it
         // asks loreserver and rolls the row back if loreserver refuses, adopts
         // rather than creates when a repository id is given, and hands back the row
@@ -476,6 +493,7 @@ export function projectMethods(): TeamMethod[] {
           ...(description === undefined ? {} : { description }),
           ...(repositoryId === undefined ? {} : { repositoryId }),
           ...(clientId === undefined ? {} : { clientId }),
+          mayBringBack: operator,
         });
 
         switch (result.kind) {
@@ -491,13 +509,32 @@ export function projectMethods(): TeamMethod[] {
               "conflict",
               `the repository ${result.repositoryId} is already a project on this server`,
             );
+          case "repository-held":
+            throw new MethodError("conflict", REPOSITORY_NOT_YOURS);
+          case "repository-unchecked":
+            // Not adopted, because nothing said the repository was nobody's. The
+            // reason is loreserver's own, or this server's about asking it, and
+            // goes to the operator's log as every other server's refusal does.
+            throw new MethodError(
+              "unavailable",
+              `this server could not ask whether that repository is already in its store, so it was not recorded: ${result.message}`,
+            );
           case "name-taken":
             throw new MethodError("conflict", result.message);
           case "name-held":
             // A repository by this name is in loreserver's store and on nobody's
-            // list. The id is said in this server's own words, in parentheses,
-            // so that the console can offer the two ways out: record it again
-            // (`repositoryId`), or delete it for good (`projects.delete`).
+            // list. For an operator the id is said in this server's own words,
+            // in parentheses, so that the console can offer the two ways out:
+            // record it again (`repositoryId`), or delete it for good
+            // (`projects.delete`). Both are an operator's, so nobody else is
+            // handed the id: it names a repository they have no place in.
+            if (!operator) {
+              throw new MethodError(
+                "conflict",
+                `the name ${name} is still held on this server by a project that was taken off its list; ` +
+                  "an operator can bring that project back, or delete it for good to free the name",
+              );
+            }
             throw new MethodError(
               "conflict",
               result.repositoryId === undefined

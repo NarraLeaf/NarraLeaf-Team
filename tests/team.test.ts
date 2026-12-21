@@ -22,6 +22,15 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  decodeRepositoryCreateRequest,
+  decodeRepositoryGetRequest,
+  encodeRepositoryResponse,
+  METHOD_REPOSITORY_CREATE,
+  METHOD_REPOSITORY_GET,
+} from "../src/grpc/messages.js";
+import { GrpcServer } from "../src/grpc/server.js";
+import { GRPC_NOT_FOUND, GrpcStatusError } from "../src/grpc/status.js";
 import { identityConfig, type IdentityConfig } from "../src/identity/config.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { KeyStore } from "../src/identity/keys.js";
@@ -126,10 +135,14 @@ const hasher = new ScryptPasswordHasher(CHEAP);
 const openServers: Server[] = [];
 const openDatabases: DatabaseSync[] = [];
 const openClients: Client[] = [];
+const openLoreservers: GrpcServer[] = [];
 
 afterEach(async () => {
   while (openClients.length > 0) {
     openClients.pop()?.close();
+  }
+  while (openLoreservers.length > 0) {
+    await openLoreservers.pop()?.close();
   }
   while (openServers.length > 0) {
     const server = openServers.pop();
@@ -1039,9 +1052,61 @@ describe("a project's history over the socket", () => {
   });
 });
 
+/** gRPC's ALREADY_EXISTS, which loreserver refuses a taken name with. */
+const GRPC_ALREADY_EXISTS = 6;
+
+/**
+ * A loreserver that holds repositories in a map, by id, and answers the two
+ * calls making a project makes: whether one of an id is in its store, and a
+ * create, which it refuses for a name it already holds in the words the real
+ * one uses.
+ */
+async function loreserverHolding(held: ReadonlyMap<string, string> = new Map()): Promise<{ port: number; asked: string[] }> {
+  const asked: string[] = [];
+  const server = await GrpcServer.start({
+    port: 0,
+    methods: {
+      [METHOD_REPOSITORY_GET]: (call) => {
+        const query = decodeRepositoryGetRequest(call.message);
+        const id = query?.kind === "id" ? query.id : "";
+        asked.push(`get ${id}`);
+        const name = held.get(id);
+        if (name === undefined) {
+          throw new GrpcStatusError(GRPC_NOT_FOUND, "Repository not found");
+        }
+        return encodeRepositoryResponse({
+          id, name, description: "", defaultBranchId: newProjectId(), defaultBranchName: "main", creator: "somebody", created: 1, metadata: "",
+        });
+      },
+      [METHOD_REPOSITORY_CREATE]: (call) => {
+        const wanted = decodeRepositoryCreateRequest(call.message);
+        asked.push(`create ${wanted.name}`);
+        const holder = [...held].find(([, name]) => name === wanted.name)?.[0];
+        if (holder !== undefined) {
+          throw new GrpcStatusError(
+            GRPC_ALREADY_EXISTS,
+            `Repository ${wanted.name} already exist with id ${holder} which does not match ${wanted.id}`,
+          );
+        }
+        return encodeRepositoryResponse({
+          id: wanted.id, name: wanted.name, description: wanted.description, defaultBranchId: wanted.defaultBranchId,
+          defaultBranchName: wanted.defaultBranchName, creator: "somebody", created: 1, metadata: "",
+        });
+      },
+    },
+  });
+  openLoreservers.push(server);
+  return { port: server.port, asked };
+}
+
 describe("making a project over the socket", () => {
   it("adopts a repository the author already has, and tells whoever holds the list", async () => {
-    const team = await harness();
+    // Publishing, by somebody who is not an operator: the repository is on the
+    // author's disk and loreserver's store has never heard of it. That is asked
+    // (see "a project that was taken off the list" below), and nothing else is.
+    const lore = await loreserverHolding();
+    const team = await harness({ dataPort: lore.port });
+    await account(team.database, "olga", { groups: [ADMIN_ROLE] });
     await account(team.database, "ada");
     const repositoryId = newProjectId();
 
@@ -1056,11 +1121,11 @@ describe("making a project over the socket", () => {
       description: "eight months of it",
       repositoryId,
     });
-    // Adopting asks loreserver for nothing - the harness dials a port it made
-    // sure nothing answers on, so an answer at all is the assertion that none
-    // was asked for.
+    // Adopting asks loreserver for no repository: the one thing it was asked
+    // is whether it already had this one.
     const project = answer["project"] as { id: string; name: string };
     expect(project).toMatchObject({ id: repositoryId, name: "driftwood" });
+    expect(lore.asked).toEqual([`get ${repositoryId}`]);
 
     await watcher.until(() => watcher.events.length > 0);
     const event = watcher.events[0]?.payload as { kind: string; project: string };
@@ -1069,7 +1134,9 @@ describe("making a project over the socket", () => {
   });
 
   it("hands a repeated create back the same project, and announces nothing again", async () => {
-    const team = await harness();
+    const lore = await loreserverHolding();
+    const team = await harness({ dataPort: lore.port });
+    await account(team.database, "olga", { groups: [ADMIN_ROLE] });
     await account(team.database, "ada");
     const repositoryId = newProjectId();
 
@@ -1147,6 +1214,66 @@ describe("making a project over the socket", () => {
       repositoryId: newProjectId(),
     });
     expect(answer.code).toBe("conflict");
+  });
+
+  it("does not hand a project that was taken off the list to whoever names its repository", async () => {
+    // The row went and the repository stayed in loreserver's store, as
+    // `projects.forget` leaves it. Its id used to be all it took to become its
+    // owner: any account that may make projects, which by default is every one.
+    const forgotten = newProjectId();
+    const lore = await loreserverHolding(new Map([[forgotten, "harbour"]]));
+    const team = await harness({ dataPort: lore.port });
+    await account(team.database, "olga", { groups: [ADMIN_ROLE] });
+    await account(team.database, "mallory");
+    const mallory = await team.connect(team.tokenFor("mallory"));
+
+    const answer = await mallory.call(TEAM_METHODS.projectsCreate, { name: "mine-now", repositoryId: forgotten });
+
+    expect(answer.code).toBe("conflict");
+    // Whose act it is, and nothing about the repository: not what it is called.
+    expect(answer.message).toContain("operators");
+    expect(answer.message).not.toContain("harbour");
+    expect(listProjects(team.database)).toEqual([]);
+    expect(team.database.prepare("SELECT COUNT(*) AS n FROM project_members").get()).toEqual({ n: 0 });
+
+    // An operator brings it back, as before, and loreserver is not asked.
+    const olga = await team.connect(team.tokenFor("olga"));
+    const back = await olga.value(TEAM_METHODS.projectsCreate, { name: "harbour", repositoryId: forgotten });
+    expect(back["project"]).toMatchObject({ id: forgotten, name: "harbour" });
+    expect(lore.asked).toEqual([`get ${forgotten}`]);
+  });
+
+  it("does not adopt for anybody but an operator when loreserver cannot be asked", async () => {
+    // Nothing answers on the harness's data port. An operator's adoption asks
+    // nothing and goes through; anybody else's is refused rather than taken on
+    // trust, because the question that went unanswered was whose repository it is.
+    const { team, ada, bob } = await administered();
+
+    const refused = await bob.call(TEAM_METHODS.projectsCreate, { name: "driftwood", repositoryId: newProjectId() });
+    expect(refused.code).toBe("unavailable");
+    expect(listProjects(team.database)).toEqual([]);
+
+    const adopted = await ada.call(TEAM_METHODS.projectsCreate, { name: "driftwood", repositoryId: newProjectId() });
+    expect(adopted.code).toBeUndefined();
+  });
+
+  it("names the repository holding a name to an operator, and to nobody else", async () => {
+    // A plain create of a name loreserver still holds for a forgotten project.
+    // The id is the handle on that project: recording it again and deleting it
+    // are both an operator's, so only an operator is given it.
+    const forgotten = newProjectId();
+    const lore = await loreserverHolding(new Map([[forgotten, "harbour"]]));
+    const { team, ada, bob } = await administered({ dataPort: lore.port });
+
+    const toBob = await bob.call(TEAM_METHODS.projectsCreate, { name: "harbour" });
+    expect(toBob.code).toBe("conflict");
+    expect(toBob.message).not.toContain(forgotten);
+    expect(toBob.message).toContain("operator");
+
+    const toAda = await ada.call(TEAM_METHODS.projectsCreate, { name: "harbour" });
+    expect(toAda.code).toBe("conflict");
+    expect(toAda.message).toContain(forgotten);
+    expect(listProjects(team.database)).toEqual([]);
   });
 
   it("rolls the row back when loreserver will not make the repository", async () => {

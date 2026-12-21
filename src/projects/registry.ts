@@ -192,6 +192,17 @@ export interface NewProject {
    * composed rather than a raw client id.
    */
   readonly clientId?: string;
+  /**
+   * False to write the row and nobody's place in it.
+   *
+   * A row with no members is a project only the operators have a role in, and
+   * that is what it is for: ./create.ts writes one while it asks loreserver
+   * whether a repository somebody claims is already in the store, so that the
+   * question has an answer and the account asking it has, meanwhile, no way
+   * into the repository it is asking about. Whoever writes one seeds the
+   * members afterwards (./members.ts) or takes the row away again.
+   */
+  readonly members?: boolean;
 }
 
 /**
@@ -233,7 +244,9 @@ export function createProject(database: DatabaseSync, input: NewProject): Projec
     throw error;
   }
 
-  seedProjectMembers(database, input.id, input.createdBy);
+  if (input.members !== false) {
+    seedProjectMembers(database, input.id, input.createdBy);
+  }
   return toProject(database.prepare(`${SELECT_ALL} WHERE id = ?`).get(input.id)!);
 }
 
