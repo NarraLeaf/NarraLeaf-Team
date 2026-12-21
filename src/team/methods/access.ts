@@ -24,7 +24,7 @@ import {
 import { notify } from "../../collab/notifications.js";
 import { adminUserBody } from "../../identity/answers.js";
 import { findUserById, setProjectCreator } from "../../identity/users.js";
-import { findProjectMember, setProjectMember } from "../../projects/members.js";
+import { findProjectMember, projectRole, setProjectMember } from "../../projects/members.js";
 import { findProject } from "../../projects/registry.js";
 import { projectMemberBody } from "../../projects/answers.js";
 import { boundedCount, flag, MethodError, oneOf, optionalText, paramsObject, requiredText, type MethodContext, type TeamMethod } from "../methods.js";
@@ -104,7 +104,11 @@ export function accessMethods(): TeamMethod[] {
         const projectRef = optionalText(read, "project", ID_LIMIT);
         const database = context.options.database;
         const project = projectRef === undefined ? undefined : findProject(database, projectRef);
-        if (projectRef !== undefined && project === undefined) {
+        // Narrowed to a project, this is a question about that project, so it is answered as
+        // every such question is: to somebody with a role in it. To anybody else the project is
+        // not there - whether it is or not, by id or by name - and an empty list would have said
+        // that it is. Their own request for it, if they made one, is in their own list unnarrowed.
+        if (projectRef !== undefined && (project === undefined || projectRole(database, project.id, context.user) === undefined)) {
           throw new MethodError("not-found", "there is no project of that id on this server");
         }
         const lists = listAccessRequests(database, context.user, {

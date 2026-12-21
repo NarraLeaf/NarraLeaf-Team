@@ -93,6 +93,7 @@ import { createHash } from "node:crypto";
 import {
   createProject,
   forgetProject,
+  IMPORT_PREFIX,
   listProjects,
   newProjectId,
 } from "../src/projects/registry.js";
@@ -6221,6 +6222,55 @@ describe("permission templates and asking for access", () => {
     expect(() => setProjectAccess(team.database, "everyone")).toThrow();
   });
 
+  it("offers a newcomer the projects there are to join, and no row that is not one yet or any longer", async () => {
+    // Every row of the table was offered, by id, name and description: a
+    // package still being imported, which is nobody's project until it
+    // finishes, and a project its owners had archived.
+    const { ada, project, team } = await withTwo();
+    setProjectAccess(team.database, "none");
+    const adaId = requireUser(team.database, "ada").id;
+    const shelved = createProject(team.database, { id: newProjectId(), name: "shelved", description: "last year's", createdBy: adaId });
+    team.database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(1, shelved.id);
+    const arriving = createProject(team.database, {
+      id: newProjectId(),
+      name: "arriving",
+      description: "",
+      createdBy: adaId,
+      clientId: `${IMPORT_PREFIX}one`,
+    });
+    await account(team.database, "nora");
+    const nora = await team.connect(team.tokenFor("nora"));
+
+    expect((await nora.value(TEAM_METHODS.projectsDiscover))["projects"]).toEqual([{ id: project, name: "lighthouse" }]);
+    void ada;
+    void arriving;
+  });
+
+  it("says of a project's requests, to somebody outside it, what it says of a project that is not there", async () => {
+    // The list narrowed to a project answered empty for one that exists and
+    // not-found for one that does not, by id or by name, to any account.
+    const { ada, project, team } = await withTwo();
+    setProjectAccess(team.database, "none");
+    const adaId = requireUser(team.database, "ada").id;
+    const shelved = createProject(team.database, { id: newProjectId(), name: "shelved", description: "", createdBy: adaId });
+    team.database.prepare("UPDATE projects SET archived_at = ? WHERE id = ?").run(1, shelved.id);
+    await account(team.database, "nora");
+    const nora = await team.connect(team.tokenFor("nora"));
+
+    const nothing = await nora.call(TEAM_METHODS.accessRequestsList, { project: newProjectId() });
+    expect(nothing.code).toBe("not-found");
+    for (const reference of [project, "lighthouse", shelved.id, "shelved"]) {
+      const answer = await nora.call(TEAM_METHODS.accessRequestsList, { project: reference });
+      expect({ reference, code: answer.code, message: answer.message }).toEqual({ reference, code: "not-found", message: nothing.message });
+    }
+    // Having asked to join does not make the project one she can ask about: her own request is in her own list.
+    await nora.value(TEAM_METHODS.accessRequestsCreate, { project });
+    expect((await nora.call(TEAM_METHODS.accessRequestsList, { project })).code).toBe("not-found");
+    expect((await nora.value(TEAM_METHODS.accessRequestsList))["mine"]).toHaveLength(1);
+    // Its owner is still answered.
+    expect(((await ada.value(TEAM_METHODS.accessRequestsList, { project }))["toDecide"] as unknown[]).length).toBe(1);
+  });
+
   it("lets a newcomer find a project, ask to join it, and be let in by its owner", async () => {
     const { ada, project, team } = await withTwo();
     setProjectAccess(team.database, "none");
@@ -6258,6 +6308,9 @@ describe("permission templates and asking for access", () => {
     // Bob is an editor, not an owner, and decides nothing.
     const bob = await team.connect(team.tokenFor("bob"));
     expect((await bob.value(TEAM_METHODS.accessRequestsList))["toDecide"]).toEqual([]);
+    // Asked about the project he is in, he is told as much: it is there, and none of it is his to decide.
+    expect(await bob.value(TEAM_METHODS.accessRequestsList, { project })).toEqual({ mine: [], toDecide: [] });
+    expect(((await ada.value(TEAM_METHODS.accessRequestsList, { project }))["toDecide"] as unknown[]).length).toBe(1);
     expect((await bob.call(TEAM_METHODS.accessRequestsDecide, { id, approve: true })).code).toBe("not-found");
 
     const decided = await ada.value(TEAM_METHODS.accessRequestsDecide, { id, approve: true, note: "welcome" });

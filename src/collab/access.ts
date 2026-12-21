@@ -26,7 +26,7 @@ import {
   type ProjectArea,
   type ProjectRole,
 } from "../projects/members.js";
-import { findProject } from "../projects/registry.js";
+import { findProject, PROJECT_ROW_IS_A_PROJECT } from "../projects/registry.js";
 import {
   ACCESS_REQUEST_MESSAGE_LIMIT,
   type TeamAccessRequest,
@@ -335,7 +335,16 @@ export function listAccessRequests(
   return { mine, toDecide };
 }
 
-/** The projects an account has no role in, by name: what it may ask to join. */
+/**
+ * The projects an account has no role in, by name: what it may ask to join.
+ *
+ * ⚠ **This is the one answer that names projects to somebody outside them**, and it is meant to:
+ * a server whose projects nobody could find would be one nobody could ask to join. So what it
+ * names is kept to what there is to join. Not a row a package import is still holding, which is
+ * nobody's project until it finishes and gone if it fails. Not an archived project, which its
+ * owners have put away: it takes no new work, and naming it here is telling every account on the
+ * server what was shelved.
+ */
 export function discoverableProjects(
   database: DatabaseSync,
   viewer: UserRecord,
@@ -346,7 +355,9 @@ export function discoverableProjects(
     database
       .prepare(
         `SELECT id, name, description FROM projects
-          WHERE id NOT IN (SELECT project_id FROM project_members WHERE user_id = ?)
+          WHERE ${PROJECT_ROW_IS_A_PROJECT}
+            AND archived_at IS NULL
+            AND id NOT IN (SELECT project_id FROM project_members WHERE user_id = ?)
           ORDER BY name LIMIT ?`,
       )
       .all(viewer.id, limit) as Row[]

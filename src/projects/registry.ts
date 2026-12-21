@@ -171,6 +171,13 @@ const SELECT_ALL = "SELECT id, name, description, created_by, created_at, title,
 // import is visible for inspection and no request can resume its cleanup.
 export const IMPORT_PREFIX = `package-import:${randomUUID()}:`;
 const VISIBLE = `(client_id IS NULL OR client_id NOT GLOB '${IMPORT_PREFIX}*')`;
+/**
+ * {@link VISIBLE} for a query somewhere else that reads `projects` itself: the condition a row has
+ * to meet to be a project at all, rather than a name a package import is holding until it
+ * finishes. Every such query needs it, and one that leaves it out lists what {@link listProjects}
+ * never would.
+ */
+export const PROJECT_ROW_IS_A_PROJECT = VISIBLE;
 const SELECT_PROJECT = `${SELECT_ALL} WHERE ${VISIBLE}`;
 
 /** What a new project is made from. */
