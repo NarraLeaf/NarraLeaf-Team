@@ -6139,10 +6139,61 @@ describe("presence and live rooms stay inside their project", () => {
     const opened = await ada.value(TEAM_METHODS.liveOpen, { project, revision: "rev-1", story: "story-1", rule: "code" });
     const session = (opened["session"] as { id: string }).id;
 
-    // The four digits are enough to learn the room's id, and that is all they are enough for.
-    const found = await nora.value(TEAM_METHODS.liveByCode, { code: opened["code"] });
-    expect((found["session"] as { id: string }).id).toBe(session);
+    // The four digits find the room for somebody in its project, and for
+    // nobody else: to nora they are four digits no room is using.
+    const found = await nora.call(TEAM_METHODS.liveByCode, { code: opened["code"] });
+    expect(found.code).toBe("not-found");
     expect((await nora.send("subscribe", { topic: `live:${session}` })).code).toBe("not-found");
+  });
+
+  it("answers a room's code only to somebody who can see the room's project", async () => {
+    // There are ten thousand codes. Answered to any signed-in account, working
+    // through them listed every open room on the server: its project, the
+    // document, its title, who is in it and what their machines are called.
+    const { project, ada, bob, nora } = await withOutsider();
+    await ada.value(TEAM_METHODS.clientsAnnounce, { ...announcement("nomen", project), label: "Ada's laptop" });
+    const opened = await ada.value(TEAM_METHODS.liveOpen, { project, revision: "rev-1", story: "story-1", title: "Chapter 3", rule: "code" });
+    const session = (opened["session"] as { id: string }).id;
+    const code = opened["code"] as string;
+    const unused = code === "0000" ? "0001" : "0000";
+
+    // The same answer, word for word, as a code nobody is using.
+    const taken = await nora.call(TEAM_METHODS.liveByCode, { code });
+    const free = await nora.call(TEAM_METHODS.liveByCode, { code: unused });
+    expect(taken.code).toBe("not-found");
+    expect(taken.message).toBe(free.message);
+    // And joining by it is the same refusal, not one about announcing first.
+    const joining = await nora.call(TEAM_METHODS.liveJoin, { code });
+    expect(joining.code).toBe("not-found");
+    expect(joining.message).toBe(taken.message);
+
+    // Somebody in the project who was read the digits still finds the room.
+    const found = await bob.value(TEAM_METHODS.liveByCode, { code });
+    expect((found["session"] as { id: string }).id).toBe(session);
+  });
+
+  it("answers a room's id to somebody with no role in its project as it answers an id that names nothing", async () => {
+    // Somebody taken out of the project still remembers the id. Each of these
+    // used to say something other than "no such room" about a room that was
+    // there, which is how to find out that it is.
+    const { project, ada, nora } = await withOutsider();
+    await ada.value(TEAM_METHODS.clientsAnnounce, announcement("nomen", project));
+    const opened = await ada.value(TEAM_METHODS.liveOpen, { project, revision: "rev-1", story: "story-1" });
+    const session = (opened["session"] as { id: string }).id;
+    const nothing = randomUUID();
+
+    for (const [method, params] of [
+      [TEAM_METHODS.liveJoin, {}],
+      [TEAM_METHODS.liveRequestJoin, {}],
+      [TEAM_METHODS.liveSay, { payload: null }],
+      [TEAM_METHODS.liveRule, { rule: "open" }],
+      [TEAM_METHODS.liveAnswerJoin, { instance: "nomen", admit: true }],
+      [TEAM_METHODS.liveClose, {}],
+    ] as const) {
+      const real = await nora.call(method, { session, ...params });
+      const missing = await nora.call(method, { session: nothing, ...params });
+      expect({ method, code: real.code, message: real.message }).toEqual({ method, code: "not-found", message: missing.message });
+    }
   });
 
   it("takes a removed member out of the room's topic and out of the room", async () => {
