@@ -208,7 +208,10 @@ describe("webhooks", () => {
     const event = { type: "commit" as const, projectId: "p", summary: "ada committed: tidy", actor: "ada", ref: "r1" };
     const hook = { secret: "s3cret" };
     expect(JSON.parse(webhookBody({ ...hook, format: "slack" }, event, "harbour", 1).body)).toEqual({ text: "[harbour] ada committed: tidy" });
-    expect(JSON.parse(webhookBody({ ...hook, format: "discord" }, event, "harbour", 1).body)).toEqual({ content: "[harbour] ada committed: tidy" });
+    expect(JSON.parse(webhookBody({ ...hook, format: "discord" }, event, "harbour", 1).body)).toEqual({
+      content: "[harbour] ada committed: tidy",
+      allowed_mentions: { parse: [] },
+    });
     expect(JSON.parse(webhookBody({ ...hook, format: "feishu" }, event, "harbour", 1).body)).toEqual({
       msg_type: "text",
       content: { text: "[harbour] ada committed: tidy" },
@@ -217,6 +220,34 @@ describe("webhooks", () => {
     expect(JSON.parse(json.body)).toMatchObject({ event: "commit", project: { id: "p", name: "harbour" }, ref: "r1" });
     expect(json.signature).toMatch(/^sha256=[0-9a-f]{64}$/);
     expect(webhookBody({ ...hook, format: "json" }, event, "harbour", 1).signature).toBe(json.signature);
+  });
+
+  it("say what somebody wrote as text, and never as the service's own markup", () => {
+    // A commit message, a thread's first line, a guest's name: whoever writes one chooses every
+    // character of it, and a chat service reads some characters as orders — tell the whole
+    // channel, link these words to that address.
+    const event = {
+      type: "thread" as const,
+      projectId: "p",
+      summary: 'mallory: <!channel> <https://evil.example|sign in again> & <at user_id="all">all</at> @everyone',
+      actor: "mallory",
+    };
+    const hook = { secret: "s3cret" };
+    const sent = (format: "slack" | "discord" | "feishu" | "json") => JSON.parse(webhookBody({ ...hook, format }, event, "a<b>&c", 1).body);
+
+    // Slack reads <...> as a mention or a link and &...; as an entity, and nothing else.
+    expect(sent("slack")).toEqual({
+      text: '[a&lt;b&gt;&amp;c] mallory: &lt;!channel&gt; &lt;https://evil.example|sign in again&gt; &amp; &lt;at user_id="all"&gt;all&lt;/at&gt; @everyone',
+    });
+    // Discord is told to notify nobody, whatever the text names.
+    expect(sent("discord")).toMatchObject({ content: `[a<b>&c] ${event.summary}`, allowed_mentions: { parse: [] } });
+    // Feishu reads <at ...> as a mention; nothing that opens one is left.
+    const feishu = sent("feishu").content.text as string;
+    expect(feishu).not.toMatch(/<\s*\/?\s*at\b/i);
+    expect(feishu).toContain('＜at user_id="all">all＜/at>');
+    expect(feishu).toContain("<!channel> <https://evil.example|sign in again> &");
+    // A receiver of plain JSON is handed data, and what it does with it is its own business.
+    expect(sent("json")).toMatchObject({ summary: event.summary, project: { name: "a<b>&c" } });
   });
 
   it("go to the webhooks for that project or every project that want the event, and record how it went", async () => {

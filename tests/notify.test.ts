@@ -315,10 +315,15 @@ describe("digest", () => {
     writePrefs(database, bob.id, { digest: "daily", hook: "https://open.feishu.cn/open-apis/bot/v2/hook/abc" });
     notify(database, [bob.id], { kind: "mention", projectId: project.id, actorId: user("ada").id, summary: "看看" }, 10_000);
 
+    // What somebody else wrote goes into bob's channel as text, not as a mention of everybody in it.
+    notify(database, [bob.id], { kind: "mention", projectId: project.id, actorId: user("ada").id, summary: '<at user_id="all">all</at>' }, 10_001);
+
     await digestJob(database, 20_000);
     expect(relay.transcript).toContain("RCPT TO:<bob@example.com>");
     expect(posted).toHaveLength(1);
     expect(JSON.parse(posted[0]!.body)).toMatchObject({ msg_type: "text" });
+    expect(JSON.parse(posted[0]!.body).content.text).toContain("＜at user_id");
+    expect(JSON.parse(posted[0]!.body).content.text).not.toContain("<at");
     // Done until a day has gone by.
     await digestJob(database, 30_000);
     expect(posted).toHaveLength(1);

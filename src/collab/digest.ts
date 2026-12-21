@@ -21,7 +21,7 @@ import { readPolicy, PUBLIC_URL } from "../identity/policy.js";
 import type { TeamNotificationKind } from "../team/protocol.js";
 import { categoriesOn, digestSettings, hookFormatOf, kindsOf } from "./prefs.js";
 import { plainAddress, sendMail, smtpSettings } from "./smtp.js";
-import { webhookAddressRefusal, webhookFetch, WEBHOOK_TIMEOUT_MS } from "./webhooks.js";
+import { chatMessage, webhookAddressRefusal, webhookFetch, WEBHOOK_TIMEOUT_MS } from "./webhooks.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A tick an hour, so a digest a few minutes early is still the one that is due. */
@@ -110,16 +110,13 @@ export function composeDigest(database: DatabaseSync, user: UserRecord, since: n
   return { count: total, subject: `NarraLeaf Team：${total} 条未读通知`, text: body.join("\n") };
 }
 
-/** The body a personal hook is posted. */
+/**
+ * The body a personal hook is posted. The lines of a digest are other people's words, so they go
+ * as text and not as the service's markup: see `chatMessage`.
+ */
 function hookBody(url: string, text: string): string {
-  switch (hookFormatOf(url)) {
-    case "feishu":
-      return JSON.stringify({ msg_type: "text", content: { text } });
-    case "discord":
-      return JSON.stringify({ content: text.slice(0, 1900) });
-    case "slack":
-      return JSON.stringify({ text });
-  }
+  const format = hookFormatOf(url);
+  return JSON.stringify(chatMessage(format, format === "discord" ? text.slice(0, 1900) : text));
 }
 
 /** Post text to a personal hook. Answers the status, 0 for none; a refused address is 0 too. */
