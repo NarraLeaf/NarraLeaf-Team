@@ -21,7 +21,7 @@ import { describeRefusal } from "../identity/bearer.js";
 import { defaultPasswordHasher } from "../identity/passwords.js";
 import { OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_ISSUER, OIDC_LABEL, PUBLIC_URL, readPolicy } from "../identity/policy.js";
 import { resetTarget, usePasswordReset } from "../identity/resets.js";
-import { externalAccount } from "../identity/sso.js";
+import { externalAccount, type ExternalIdentity } from "../identity/sso.js";
 import { totpEnabled, twoFactorRequired } from "../identity/totp.js";
 import { isOperator, type UserRecord } from "../identity/users.js";
 import {
@@ -290,6 +290,33 @@ export async function verifyIdToken(
   return claims;
 }
 
+/**
+ * Who a checked id_token is about, as src/identity/sso.ts takes it.
+ *
+ * `email_verified` is read as true only when the token says exactly that: the
+ * boolean, or the string some providers send in its place. Absent is not
+ * verified. The claim is optional in OpenID Connect, and a provider that says
+ * nothing about an address has vouched for nothing, so reading silence as a
+ * yes would let an address anybody typed into their profile find an account.
+ */
+export function oidcIdentity(issuer: string, claims: Record<string, unknown>): ExternalIdentity {
+  const text = (name: string): string | undefined => {
+    const value = claims[name];
+    return typeof value === "string" && value !== "" ? value : undefined;
+  };
+  const username = text("preferred_username");
+  const email = text("email");
+  const displayName = text("name");
+  const verified = claims["email_verified"];
+  return {
+    provider: "oidc",
+    subject: `${issuer}#${String(claims["sub"])}`,
+    ...(username === undefined ? {} : { username }),
+    ...(email === undefined ? {} : { email, emailVerified: verified === true || verified === "true" }),
+    ...(displayName === undefined ? {} : { displayName }),
+  };
+}
+
 async function oidcCallback(service: TeamService, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const database = service.database;
   const query = new URL(request.url ?? "/", "http://team.invalid").searchParams;
@@ -339,15 +366,7 @@ async function oidcCallback(service: TeamService, request: IncomingMessage, resp
     fail("invalid", claims);
     return;
   }
-  const text = (name: string): string | undefined => (typeof claims[name] === "string" && claims[name] !== "" ? (claims[name] as string) : undefined);
-  const email = claims["email_verified"] === false ? undefined : text("email");
-  const outcome = await externalAccount(database, {
-    provider: "oidc",
-    subject: `${issuer}#${String(claims["sub"])}`,
-    ...(text("preferred_username") === undefined ? {} : { username: text("preferred_username") as string }),
-    ...(email === undefined ? {} : { email }),
-    ...(text("name") === undefined ? {} : { displayName: text("name") as string }),
-  });
+  const outcome = await externalAccount(database, oidcIdentity(issuer, claims));
   if (outcome.kind !== "matched") {
     fail(outcome.kind === "disabled" ? "disabled" : "unknown", outcome.kind === "disabled" ? "that account is disabled" : "no account matches and none is made");
     return;

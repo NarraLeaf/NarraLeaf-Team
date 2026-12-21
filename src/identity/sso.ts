@@ -2,10 +2,28 @@
  * Turning somebody a directory or an identity provider vouched for into an
  * account here.
  *
- * Matched, in order, by the provider's subject (once an account has signed in
- * that way), by email, and by username. When none matches, an account is made
- * only if `sso.oidc_create_accounts` is on; it gets a random password nobody
- * knows and no groups, so it is a member of nothing until somebody adds it.
+ * Matched first by the provider's subject, once an account has signed in that
+ * way. What may stand in for a subject the first time depends on who is
+ * vouching, because it has to be something that party has actually checked:
+ *
+ *   - **An OpenID Connect provider** has checked an address only when the
+ *     id_token says `email_verified` is true, so an account is found by its
+ *     address then and never otherwise. It is never found by username.
+ *     OpenID Connect Core (section 5.7) says as much: `sub` is the only claim
+ *     that identifies somebody, `preferred_username` is whatever the person
+ *     typed into their own profile, and an `email` nobody verified is the
+ *     same. Matching on either would let anybody at the provider sign in here
+ *     as an operator by naming one, with no password and no second step, and
+ *     the link written below would keep them there.
+ *   - **A directory** has just checked that person's password for that name,
+ *     which is the whole of what a bind is, so its accounts are found by
+ *     username.
+ *
+ * When none matches, an account is made only if `sso.oidc_create_accounts` is
+ * on. A provider's `preferred_username` may name it, since a name that is
+ * already somebody's is refused rather than taken over. It gets a random
+ * password nobody knows and no groups, so it is a member of nothing until
+ * somebody adds it.
  */
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -18,8 +36,19 @@ export interface ExternalIdentity {
   readonly provider: "oidc" | "ldap";
   /** The provider's stable id for the person; for LDAP, the username. */
   readonly subject: string;
+  /**
+   * What the provider calls the person. It finds an account only for a
+   * directory; from an OpenID Connect provider it is a suggestion for the name
+   * of an account that is about to be made.
+   */
   readonly username?: string;
   readonly email?: string;
+  /**
+   * Whether the provider says it has checked that the person receives mail at
+   * {@link email}. Absent is no: an address is used to find an account, and is
+   * recorded on one that is made, only when this is true.
+   */
+  readonly emailVerified?: boolean;
   readonly displayName?: string;
 }
 
@@ -55,17 +84,28 @@ export async function externalAccount(
     .prepare("SELECT user_id FROM sso_subjects WHERE provider = ? AND subject = ?")
     .get(identity.provider, identity.subject);
   let user = linked === undefined ? undefined : findUserById(database, String(linked["user_id"]));
-  if (user === undefined && identity.email !== undefined && identity.email !== "") {
-    user = byEmail(database, identity.email);
-  }
-  if (user === undefined && identity.username !== undefined) {
-    user = findUser(database, identity.username);
+  // An address the provider has verified, or nothing. Unverified, it is a
+  // string the person chose, and is neither matched on nor written down.
+  const email =
+    identity.emailVerified === true && identity.email !== undefined && identity.email !== ""
+      ? identity.email
+      : undefined;
+  if (user === undefined) {
+    // The one thing each kind of provider has checked for itself; the header
+    // of this file says why it is not the same thing for both.
+    if (identity.provider === "ldap") {
+      user = identity.username === undefined ? undefined : findUser(database, identity.username);
+    } else if (email !== undefined) {
+      user = byEmail(database, email);
+    }
   }
   let created = false;
   if (user === undefined) {
     if (!policySwitch(database, OIDC_CREATE)) {
       return { kind: "unknown" };
     }
+    // Only a name for the account, so an unverified address will do for it: a
+    // name somebody already has is refused on the next line, not handed over.
     const username = usernameFrom(identity.username ?? identity.email ?? "");
     if (username === undefined || findUser(database, username) !== undefined) {
       return { kind: "unknown" };
@@ -74,7 +114,10 @@ export async function externalAccount(
       username,
       password: randomBytes(24).toString("base64url"),
       ...(identity.displayName === undefined ? {} : { displayName: identity.displayName.slice(0, 40) }),
-      ...(identity.email === undefined ? {} : { email: identity.email }),
+      // Verified or left off. An address kept here is one a later sign-in is
+      // matched by, so recording an unverified one would let somebody make the
+      // account its real owner is then signed in to.
+      ...(email === undefined ? {} : { email }),
     });
     insertUser(database, prepared);
     user = findUserById(database, prepared.id);

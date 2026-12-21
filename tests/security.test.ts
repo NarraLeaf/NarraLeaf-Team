@@ -23,7 +23,7 @@ import { openMigratedDatabase } from "../src/identity/database.js";
 import { identityLayout } from "../src/identity/layout.js";
 import { bindDnFor, bindRequest, bindResult, escapeDnValue } from "../src/identity/ldap.js";
 import { ScryptPasswordHasher, type ScryptParameters } from "../src/identity/passwords.js";
-import { BUILD_LIMIT_MB, REQUIRE_TWO_FACTOR, setPolicy, STORAGE_QUOTA_MB } from "../src/identity/policy.js";
+import { BUILD_LIMIT_MB, OIDC_CREATE, REQUIRE_TWO_FACTOR, setPolicy, STORAGE_QUOTA_MB } from "../src/identity/policy.js";
 import { createPasswordReset, resetTarget, usePasswordReset } from "../src/identity/resets.js";
 import { externalAccount, usernameFrom } from "../src/identity/sso.js";
 import {
@@ -41,7 +41,7 @@ import { createUser, requireUser } from "../src/identity/users.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { extractTarGz, safeTarget, writeTarGzFile, type TarEntry } from "../src/tar.js";
 import { gateCall } from "../src/team/session.js";
-import { verifyIdToken } from "../src/web/consoleSecurity.js";
+import { oidcIdentity, verifyIdToken } from "../src/web/consoleSecurity.js";
 import { useTemporaryRoots } from "./temporary.js";
 
 const temporaryRoot = useTemporaryRoots("nlteam-security-");
@@ -439,15 +439,106 @@ describe("single sign-on", () => {
     expect(typeof (await verifyIdToken(jwt(base, stranger), expected, keys, now))).toBe("string");
   });
 
-  it("links an identity to an account by email or name, and makes none unless allowed", async () => {
+  it("links an identity to an account by an address the provider verified, and makes none unless allowed", async () => {
     const { database } = await team();
     database.prepare("UPDATE users SET email = ? WHERE username = ?").run("eve@example.com", "eve");
-    const byMail = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#1`, email: "EVE@example.com" });
+    const byMail = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#1`,
+      email: "EVE@example.com",
+      emailVerified: true,
+    });
     expect(byMail.kind === "matched" && byMail.user.username).toBe("eve");
     // Linked now: the same subject finds eve without an email.
     const again = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#1` });
     expect(again.kind === "matched" && again.user.username).toBe("eve");
     expect((await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#2`, username: "zed" })).kind).toBe("unknown");
     expect(usernameFrom("Zed.Smith@example.com")).toBe("zed.smith");
+  });
+
+  it("never takes a provider's word for a username, or for an address it has not verified", async () => {
+    const { database, ada } = await team();
+    database.prepare("UPDATE users SET email = ? WHERE username = ?").run("ada@example.com", "ada");
+    database.prepare("INSERT INTO user_groups (user_id, group_name) VALUES (?, 'admin')").run(ada.id);
+    const linked = (): number =>
+      Number(database.prepare("SELECT COUNT(*) AS n FROM sso_subjects").get()?.["n"]);
+
+    // `preferred_username` is whatever the person typed into their profile at
+    // the provider. Naming an operator there is not being that operator.
+    const byName = await externalAccount(database, { provider: "oidc", subject: `${ISSUER}#mallory`, username: "ada" });
+    expect(byName.kind).toBe("unknown");
+    // An address the provider did not vouch for, with and without saying so.
+    for (const emailVerified of [undefined, false]) {
+      const byMail = await externalAccount(database, {
+        provider: "oidc",
+        subject: `${ISSUER}#mallory`,
+        email: "ada@example.com",
+        ...(emailVerified === undefined ? {} : { emailVerified }),
+      });
+      expect(byMail.kind).toBe("unknown");
+    }
+    expect(linked()).toBe(0);
+
+    // Making accounts changes none of it: the name is taken, so none is made,
+    // and the one that holds it is still not handed over.
+    setPolicy(database, OIDC_CREATE, "on");
+    const made = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#mallory`,
+      username: "ada",
+      email: "ada@example.com",
+    });
+    expect(made.kind).toBe("unknown");
+    expect(linked()).toBe(0);
+  });
+
+  it("reads email_verified as true only when the id_token says exactly that", () => {
+    const claims = { sub: "u1", email: "ada@example.com", preferred_username: "ada", name: "Ada" };
+    expect(oidcIdentity(ISSUER, { ...claims, email_verified: true })).toEqual({
+      provider: "oidc",
+      subject: `${ISSUER}#u1`,
+      username: "ada",
+      email: "ada@example.com",
+      emailVerified: true,
+      displayName: "Ada",
+    });
+    expect(oidcIdentity(ISSUER, { ...claims, email_verified: "true" }).emailVerified).toBe(true);
+    // Absent is not verified: OpenID Connect makes the claim optional, and a
+    // provider that says nothing has vouched for nothing.
+    for (const value of [undefined, false, "false", "TRUE", 1, "yes", null, {}]) {
+      const read = oidcIdentity(ISSUER, value === undefined ? claims : { ...claims, email_verified: value });
+      expect(read.emailVerified).toBe(false);
+    }
+  });
+
+  it("still finds a directory's person by the name the directory checked", async () => {
+    const { database } = await team();
+    const first = await externalAccount(database, { provider: "ldap", subject: "eve", username: "eve" });
+    expect(first.kind === "matched" && first.user.username).toBe("eve");
+    expect(first.kind === "matched" && first.created).toBe(false);
+  });
+
+  it("does not record an address the provider has not verified on an account it makes", async () => {
+    const { database } = await team();
+    setPolicy(database, OIDC_CREATE, "on");
+    const made = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#zed`,
+      username: "zed",
+      email: "eve@example.com",
+    });
+    expect(made.kind === "matched" && made.created).toBe(true);
+    // Kept, it would be found later by the real owner of that address signing
+    // in with it verified, who would then be working inside zed's account.
+    expect(made.kind === "matched" && made.user.email).toBeUndefined();
+
+    const vouched = await externalAccount(database, {
+      provider: "oidc",
+      subject: `${ISSUER}#yan`,
+      username: "yan",
+      email: "yan@example.com",
+      emailVerified: true,
+    });
+    expect(vouched.kind === "matched" && vouched.user.email).toBe("yan@example.com");
   });
 });
