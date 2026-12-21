@@ -590,6 +590,27 @@ export async function createUser(
 }
 
 /**
+ * Take away what an account holds that a bumped `token_epoch` does not reach.
+ *
+ * The epoch refuses every signed token and every console session, because each
+ * of those records the epoch it was made at. A personal API token records
+ * none: it is a row looked up by its hash (./apitokens.ts), so it has to go as
+ * a row. Left behind, one made by whoever had the account for an afternoon
+ * would go on working after the operator revoked that account's tokens, after
+ * its password was reset, and after it was disabled and enabled again, which
+ * are the three things done to an account somebody else got into.
+ *
+ * Called beside every bump of the epoch, here and in ./resets.ts, and opening
+ * no transaction for the reason {@link insertUser} opens none: the callers
+ * that have one put this inside it, and the rest are a command writing two
+ * rows. Written as SQL rather than through ./apitokens.ts, which reads this
+ * module.
+ */
+export function dropStandingCredentials(database: DatabaseSync, userId: string): void {
+  database.prepare("DELETE FROM api_tokens WHERE user_id = ?").run(userId);
+}
+
+/**
  * Stop an account from getting anything new.
  *
  * Two things happen at once, and both are needed. `disabled_at` refuses the
@@ -597,11 +618,14 @@ export async function createUser(
  * already issued unrenewable. Neither reaches back and cancels a token that is
  * already out there — ./tokens.ts sets out exactly what that leaves open.
  *
- * `tokens_invalidated_at` moves with the epoch, here and in
- * {@link revokeUserTokens}, and those are the only two places the epoch is
- * bumped. A moment written anywhere else, or left behind by one of them, would
- * be a screen saying an account's tokens were last refused at a time they were
- * not.
+ * `tokens_invalidated_at` moves with the epoch, here, in
+ * {@link revokeUserTokens} and where a reset link is spent (./resets.ts), and
+ * those are the only places the epoch is bumped short of deleting the account.
+ * A moment written anywhere else, or left behind by one of them, would be a
+ * screen saying an account's tokens were last refused at a time they were not.
+ *
+ * Its personal API tokens go too, and enabling the account does not bring them
+ * back: see {@link dropStandingCredentials}.
  */
 export function disableUser(database: DatabaseSync, username: string): UserRecord {
   const user = requireLiveUser(database, username);
@@ -612,6 +636,7 @@ export function disableUser(database: DatabaseSync, username: string): UserRecor
         "tokens_invalidated_at = ? WHERE id = ?",
     )
     .run(now, now, user.id);
+  dropStandingCredentials(database, user.id);
   return requireUser(database, user.username);
 }
 
@@ -637,6 +662,9 @@ export function enableUser(database: DatabaseSync, username: string): UserRecord
  * the one asked. That is the operation for a token that has got out, as
  * against an account that should not have one — ./tokens.ts sets out how far
  * either of them reaches, and where neither does.
+ *
+ * "Every token" includes the personal API tokens the account made, which carry
+ * no epoch and are deleted instead: see {@link dropStandingCredentials}.
  */
 export function revokeUserTokens(database: DatabaseSync, username: string): UserRecord {
   const user = requireLiveUser(database, username);
@@ -645,6 +673,7 @@ export function revokeUserTokens(database: DatabaseSync, username: string): User
       "UPDATE users SET token_epoch = token_epoch + 1, tokens_invalidated_at = ? WHERE id = ?",
     )
     .run(Date.now(), user.id);
+  dropStandingCredentials(database, user.id);
   return requireUser(database, user.username);
 }
 

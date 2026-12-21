@@ -37,7 +37,16 @@ import {
   totpState,
   verifySecondFactor,
 } from "../src/identity/totp.js";
-import { createUser, lockUser, requireUser, unlockUser } from "../src/identity/users.js";
+import {
+  createUser,
+  deleteUser,
+  disableUser,
+  enableUser,
+  lockUser,
+  requireUser,
+  revokeUserTokens,
+  unlockUser,
+} from "../src/identity/users.js";
 import { createProject, newProjectId } from "../src/projects/registry.js";
 import { extractTarGz, safeTarget, writeTarGzFile, type TarEntry } from "../src/tar.js";
 import { gateCall } from "../src/team/session.js";
@@ -128,6 +137,56 @@ describe("API tokens", () => {
     expect(listApiTokens(database, ada.id).map((row) => row.name).sort()).toEqual(["ci", "export"]);
     expect(revokeApiToken(database, ada.id, forever.record.id)).toBe(true);
     expect(identifyApiToken(database, forever.token).kind).toBe("refused");
+  });
+});
+
+describe("cutting an account off", () => {
+  /** An account holding one API token that works. */
+  async function holding() {
+    const context = await team();
+    const { token } = createApiToken(context.database, context.eve.id, { name: "ci", write: true });
+    expect(identifyApiToken(context.database, token).kind).toBe("identified");
+    return { ...context, token };
+  }
+
+  it("takes its API tokens when its tokens are revoked", async () => {
+    const { database, eve, token } = await holding();
+    revokeUserTokens(database, "eve");
+    // The operation for a credential that has got out. A token somebody made
+    // while they had the account is exactly such a credential.
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("takes its API tokens when it is disabled, and does not hand them back when it is enabled", async () => {
+    const { database, eve, token } = await holding();
+    disableUser(database, "eve");
+    enableUser(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("takes its API tokens when its password is set from a reset link", async () => {
+    const { database, eve, ada, token } = await holding();
+    const link = createPasswordReset(database, eve.id, ada.id);
+    expect((await usePasswordReset(database, hasher, link.token, "a brand new long password")).kind).toBe("done");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
+  });
+
+  it("leaves everybody else's API tokens alone", async () => {
+    const { database, ada, token } = await holding();
+    const other = createApiToken(database, ada.id, { name: "export", write: false });
+    revokeUserTokens(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(identifyApiToken(database, other.token).kind).toBe("identified");
+  });
+
+  it("takes its API tokens when it is deleted", async () => {
+    const { database, eve, token } = await holding();
+    deleteUser(database, "eve");
+    expect(identifyApiToken(database, token).kind).toBe("refused");
+    expect(listApiTokens(database, eve.id)).toEqual([]);
   });
 });
 
