@@ -2,9 +2,12 @@
  * The web console's sign-in, its page, and the socket it opens with a cookie.
  */
 import { mkdir, writeFile } from "node:fs/promises";
-import { createServer, request as httpRequest, type Server } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
+import { connect as connectHttp2 } from "node:http2";
+import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -26,7 +29,10 @@ import {
 import { createTeamSocket } from "../src/team/endpoint.js";
 import { TEAM_SOCKET_PATH } from "../src/team/protocol.js";
 import type { TeamService } from "../src/team/service.js";
+import { GrpcServer } from "../src/grpc/server.js";
+import { ensureCertificates } from "../src/tls/authority.js";
 import { CONSOLE_CSP } from "../src/web/console.js";
+import { originIsOurs, sameOrigin } from "../src/web/origin.js";
 import { UpdateCheck } from "../src/updates.js";
 import { webHandler } from "../src/web/router.js";
 import { useTemporaryRoots } from "./temporary.js";
@@ -92,14 +98,16 @@ async function harness(options: { built?: boolean; updates?: UpdateCheck } = {})
   }
 
   const socket = createTeamSocket({ service, version: "0.0.0-test", host: "127.0.0.1" });
-  const server = createServer(
-    webHandler(() => ({}) as never, { console: { service, ...(consoleDir === undefined ? {} : { root: consoleDir }) } }),
-  );
-  server.on("upgrade", (request, raw, head) => {
+  const pages = webHandler(() => ({}) as never, {
+    console: { service, ...(consoleDir === undefined ? {} : { root: consoleDir }) },
+  });
+  const upgrade = (request: IncomingMessage, raw: Duplex, head: Buffer): void => {
     if (!socket.handleUpgrade(request, raw, head)) {
       raw.destroy();
     }
-  });
+  };
+  const server = createServer(pages);
+  server.on("upgrade", upgrade);
   server.on("connection", (connection) => {
     connections.add(connection);
   });
@@ -143,7 +151,7 @@ async function harness(options: { built?: boolean; updates?: UpdateCheck } = {})
     });
 
   const signIn = async (username = "ada"): Promise<string> => {
-    const reply = await ask("POST", "/api/console/v1/sign-in", { origin: `https://${host}` }, {
+    const reply = await ask("POST", "/api/console/v1/sign-in", { origin: `http://${host}` }, {
       username,
       password: PASSWORD,
     });
@@ -156,7 +164,7 @@ async function harness(options: { built?: boolean; updates?: UpdateCheck } = {})
     return match[1];
   };
 
-  return { database, host, ask, signIn };
+  return { root, database, host, ask, signIn, pages, upgrade };
 }
 
 function upgrade(host: string, headers: Record<string, string>): Promise<number> {
@@ -189,7 +197,7 @@ function upgrade(host: string, headers: Record<string, string>): Promise<number>
 describe("the console's sign-in", () => {
   it("hands a browser an HttpOnly, Secure, host-only cookie for a right password", async () => {
     const team = await harness();
-    const reply = await team.ask("POST", "/api/console/v1/sign-in", { origin: `https://${team.host}` }, {
+    const reply = await team.ask("POST", "/api/console/v1/sign-in", { origin: `http://${team.host}` }, {
       username: "ada",
       password: PASSWORD,
     });
@@ -208,7 +216,7 @@ describe("the console's sign-in", () => {
 
   it("refuses a wrong password, and a request with no origin or another one", async () => {
     const team = await harness();
-    const wrong = await team.ask("POST", "/api/console/v1/sign-in", { origin: `https://${team.host}` }, {
+    const wrong = await team.ask("POST", "/api/console/v1/sign-in", { origin: `http://${team.host}` }, {
       username: "ada",
       password: "not it",
     });
@@ -235,7 +243,7 @@ describe("the console's sign-in", () => {
 
     // Sign-out is held to the origin like sign-in.
     expect((await team.ask("POST", "/api/console/v1/sign-out", header)).status).toBe(403);
-    const out = await team.ask("POST", "/api/console/v1/sign-out", { ...header, origin: `https://${team.host}` });
+    const out = await team.ask("POST", "/api/console/v1/sign-out", { ...header, origin: `http://${team.host}` });
     expect(out.status).toBe(200);
     expect(String(out.headers["set-cookie"])).toContain("Max-Age=0");
 
@@ -292,11 +300,11 @@ describe("a console session", () => {
     const cookie = await team.signIn();
     const header = { cookie: `${WEB_SESSION_COOKIE}=${cookie}` };
 
-    expect(await upgrade(team.host, { ...header, origin: `https://${team.host}` })).toBe(101);
+    expect(await upgrade(team.host, { ...header, origin: `http://${team.host}` })).toBe(101);
     // Another site's page starting the handshake would carry the cookie too.
     expect(await upgrade(team.host, { ...header, origin: "https://evil.example" })).toBe(403);
     expect(await upgrade(team.host, header)).toBe(403);
-    expect(await upgrade(team.host, { cookie: `${WEB_SESSION_COOKIE}=nope`, origin: `https://${team.host}` })).toBe(
+    expect(await upgrade(team.host, { cookie: `${WEB_SESSION_COOKIE}=nope`, origin: `http://${team.host}` })).toBe(
       401,
     );
   });
@@ -305,7 +313,7 @@ describe("a console session", () => {
     const team = await harness();
     const cookie = await team.signIn();
     const ws = new WebSocket(`ws://${team.host}${TEAM_SOCKET_PATH}`, {
-      headers: { cookie: `${WEB_SESSION_COOKIE}=${cookie}`, origin: `https://${team.host}` },
+      headers: { cookie: `${WEB_SESSION_COOKIE}=${cookie}`, origin: `http://${team.host}` },
     } as unknown as string[]);
     sockets.push(ws);
     const hello = await new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -314,6 +322,151 @@ describe("a console session", () => {
     });
     expect(hello["t"]).toBe("hello");
     expect((hello["account"] as { username: string }).username).toBe("ada");
+  });
+});
+
+describe("the page a request says it came from", () => {
+  /** A request as the checks read one: its headers, and whether it arrived over TLS. */
+  function arriving(encrypted: boolean, headers: Record<string, string>): IncomingMessage {
+    return { headers, socket: { encrypted } } as unknown as IncomingMessage;
+  }
+
+  it("has to name this server's scheme as well as its host", () => {
+    const host = "team.example:54080";
+    const overTls = (origin?: string): IncomingMessage =>
+      arriving(true, { host, ...(origin === undefined ? {} : { origin }) });
+
+    expect(sameOrigin(overTls(`https://${host}`))).toBe(true);
+    // The same host and port in the clear is a different origin, and one
+    // anybody on the path can serve a page from: the port answers a plaintext
+    // request too, and whatever answers first is what the browser runs. A
+    // SameSite=Lax cookie is sent to it all the same, since Lax asks about the
+    // site and not the scheme.
+    expect(sameOrigin(overTls(`http://${host}`))).toBe(false);
+    expect(originIsOurs(overTls(`http://${host}`))).toBe(false);
+    expect(sameOrigin(overTls("https://team.example:1"))).toBe(false);
+    expect(sameOrigin(overTls("https://evil.example"))).toBe(false);
+    expect(sameOrigin(overTls(`wss://${host}`))).toBe(false);
+    expect(sameOrigin(overTls("null"))).toBe(false);
+    expect(originIsOurs(overTls("null"))).toBe(false);
+    expect(sameOrigin(overTls("not a url"))).toBe(false);
+    // No origin at all is not a browser's page: taken where the answer is a
+    // token for something that is not a browser, refused where it is a cookie.
+    expect(originIsOurs(overTls())).toBe(true);
+    expect(sameOrigin(overTls())).toBe(false);
+  });
+
+  it("is http for a request that arrived in the clear, which is the development console", () => {
+    const host = "127.0.0.1:8080";
+    expect(sameOrigin(arriving(false, { host, origin: `http://${host}` }))).toBe(true);
+    // Nothing is listening for TLS there, so no page of this server has that
+    // origin, and a request claiming it did not come from one.
+    expect(sameOrigin(arriving(false, { host, origin: `https://${host}` }))).toBe(false);
+  });
+
+  it("reads the host from :authority, where HTTP/2 puts it", () => {
+    const host = "team.example:54080";
+    expect(sameOrigin(arriving(true, { ":authority": host, origin: `https://${host}` }))).toBe(true);
+    expect(sameOrigin(arriving(true, { ":authority": host, origin: `http://${host}` }))).toBe(false);
+  });
+
+  it("is told apart on the listener this server really runs, over HTTP/1.1, HTTP/2 and an upgrade", async () => {
+    const team = await harness();
+    const certificates = await ensureCertificates(team.root, { hostnames: [] });
+    // The listener `up` starts: TLS, the page handler for whatever is not gRPC,
+    // and the socket on an upgrade.
+    const listener = await GrpcServer.start({
+      port: 0,
+      tls: { cert: certificates.leafCertPem, key: certificates.leafKeyPem },
+      methods: {},
+      http1: team.pages,
+      upgrade: team.upgrade,
+    });
+    try {
+      const host = `127.0.0.1:${listener.port}`;
+      const tls = { host: "127.0.0.1", port: listener.port, servername: "localhost", ca: certificates.authority.pem };
+      const body = JSON.stringify({ username: "ada", password: PASSWORD });
+
+      const signIn = (origin: string): Promise<{ status: number; cookie: string | undefined }> =>
+        new Promise((resolve, reject) => {
+          const call = httpsRequest(
+            { ...tls, method: "POST", path: "/api/console/v1/sign-in", headers: { "content-type": "application/json", origin } },
+            (response) => {
+              response.resume();
+              response.on("end", () =>
+                resolve({
+                  status: response.statusCode ?? 0,
+                  cookie: new RegExp(`${WEB_SESSION_COOKIE}=([^;]+)`).exec(String(response.headers["set-cookie"]))?.[1],
+                }),
+              );
+            },
+          );
+          call.on("error", reject);
+          call.end(body);
+        });
+      expect((await signIn(`http://${host}`)).status).toBe(403);
+      const signedIn = await signIn(`https://${host}`);
+      expect(signedIn.status).toBe(200);
+
+      // A browser negotiates HTTP/2 on this port, where the request is another
+      // kind of object over the same socket.
+      const session = connectHttp2(`https://localhost:${listener.port}`, { ca: certificates.authority.pem });
+      try {
+        const over2 = (origin: string): Promise<number> =>
+          new Promise((resolve, reject) => {
+            const stream = session.request({
+              ":method": "POST",
+              ":path": "/api/console/v1/sign-in",
+              ":authority": host,
+              "content-type": "application/json",
+              origin,
+            });
+            stream.on("response", (headers) => {
+              stream.resume();
+              resolve(Number(headers[":status"]));
+            });
+            stream.on("error", reject);
+            stream.end(body);
+          });
+        expect(await over2(`http://${host}`)).toBe(403);
+        expect(await over2(`https://${host}`)).toBe(200);
+      } finally {
+        session.destroy();
+      }
+
+      // And the socket, which is where a cookie ridden from a page in the
+      // clear would have ended up: every method the console has.
+      const upgradeOver = (origin: string): Promise<number> =>
+        new Promise((resolve, reject) => {
+          const call = httpsRequest({
+            ...tls,
+            path: TEAM_SOCKET_PATH,
+            headers: {
+              host,
+              connection: "Upgrade",
+              upgrade: "websocket",
+              "sec-websocket-version": "13",
+              "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+              cookie: `${WEB_SESSION_COOKIE}=${signedIn.cookie ?? ""}`,
+              origin,
+            },
+          });
+          call.on("response", (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          });
+          call.on("upgrade", (_response, socket) => {
+            socket.destroy();
+            resolve(101);
+          });
+          call.on("error", reject);
+          call.end();
+        });
+      expect(await upgradeOver(`http://${host}`)).toBe(403);
+      expect(await upgradeOver(`https://${host}`)).toBe(101);
+    } finally {
+      await listener.close();
+    }
   });
 });
 

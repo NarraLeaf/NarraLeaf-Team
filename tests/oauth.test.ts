@@ -379,7 +379,7 @@ describe("over HTTP", () => {
         call.on("error", reject);
         call.end(body);
       });
-    const json = { "content-type": "application/json", origin: `https://${host}` };
+    const json = { "content-type": "application/json", origin: `http://${host}` };
     const signIn = await ask("POST", "/api/console/v1/sign-in", json, JSON.stringify({ username: "ada", password: PASSWORD }));
     const cookie = /__Host-nlteam=([^;]+)/.exec(String(signIn.headers["set-cookie"]))?.[1] ?? "";
     return { ...context, host, ask, json, session: `${WEB_SESSION_COOKIE}=${cookie}` };

@@ -130,7 +130,7 @@ describe("Studio settings on the server", () => {
         call.on("error", reject);
         call.end(body);
       });
-    return { ...context, keys, config, ask, cookie, origin: `https://127.0.0.1:${port}` };
+    return { ...context, keys, config, ask, cookie, origin: `http://127.0.0.1:${port}` };
   }
 
   const DOCUMENT = Buffer.from(JSON.stringify({ format: "narraleaf-studio-settings", version: 1, values: { theme: "dark" } }));

@@ -69,7 +69,7 @@ async function serve(options: { empty?: boolean } = {}) {
       call.on("error", reject);
       call.end(body);
     });
-  return { database, ask, cookieFor, origin: `https://127.0.0.1:${port}`, discovery };
+  return { database, ask, cookieFor, origin: `http://127.0.0.1:${port}`, discovery };
 }
 
 describe("a team's brand", () => {
