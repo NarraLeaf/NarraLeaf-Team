@@ -870,7 +870,7 @@ function latestError(context: MethodContext, webhookId: string): { error?: strin
  */
 function ownedProject(context: MethodContext, read: Record<string, unknown>): string {
   const projectId = projectRef(context, requiredText(read, "project", ID_LIMIT));
-  if (!isOperator(context.user.groups) && projectRole(context.options.database, projectId, context.user) !== "owner") {
+  if (projectRole(context.options.database, projectId, context.user) !== "owner") {
     throw new MethodError("refused", "only this project's owners manage its webhooks");
   }
   return projectId;
@@ -882,7 +882,7 @@ function ownedWebhook(context: MethodContext, read: Record<string, unknown>) {
   if (hook === undefined || hook.projectId === undefined || !projectVisible(context, hook.projectId)) {
     throw new MethodError("not-found", "there is no webhook of that id");
   }
-  if (!isOperator(context.user.groups) && projectRole(context.options.database, hook.projectId, context.user) !== "owner") {
+  if (projectRole(context.options.database, hook.projectId, context.user) !== "owner") {
     throw new MethodError("refused", "only this project's owners manage its webhooks");
   }
   return hook;

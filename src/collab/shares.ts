@@ -18,7 +18,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { recordDecision } from "../identity/audit.js";
 import { booleanColumn, integerColumn, optionalIntegerColumn, optionalTextColumn, textColumn, type Row } from "../identity/database.js";
-import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
+import { findUserById, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import { findProjectById } from "../projects/registry.js";
 import { SHARE_LINK_MAX_DAYS, type TeamShareLink, type TeamShareView } from "../team/protocol.js";
@@ -120,7 +120,9 @@ export function shareGuestView(database: DatabaseSync, share: ShareRecord): Team
 }
 
 function mayManage(database: DatabaseSync, projectId: string, user: UserRecord): boolean {
-  return projectRole(database, projectId, user) === "owner" || isOperator(user.groups);
+  // An operator is an owner of every project its credential reaches, which projectRole answers;
+  // asking the group beside it gave a token limited to some projects the rest of them back.
+  return projectRole(database, projectId, user) === "owner";
 }
 
 export function listShares(database: DatabaseSync, viewer: UserRecord, projectId: string): ShareRecord[] {

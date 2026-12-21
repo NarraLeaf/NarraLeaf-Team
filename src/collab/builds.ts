@@ -19,7 +19,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { booleanColumn, inTransaction, integerColumn, optionalTextColumn, textColumn, type Row } from "../identity/database.js";
 import { BUILD_LIMIT_MB, policyNumber, STORAGE_QUOTA_MB } from "../identity/policy.js";
-import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
+import { findUserById, type UserRecord } from "../identity/users.js";
 import { maySeeProject, projectRole } from "../projects/members.js";
 import type { TeamAttachment, TeamBuild } from "../team/protocol.js";
 import { each, fitting } from "./budget.js";
@@ -257,7 +257,7 @@ export async function deleteBuild(database: DatabaseSync, root: string, actor: U
   if (build === undefined || !maySeeProject(database, build.projectId, actor)) {
     throw new BuildRefusal("not-found", "there is no build of that id");
   }
-  const owner = projectRole(database, build.projectId, actor) === "owner" || isOperator(actor.groups);
+  const owner = projectRole(database, build.projectId, actor) === "owner";
   // Having uploaded it is not a right that outlasts being somebody who uploads: a build is what
   // the whole project plays, and a member made a viewer does not take it away.
   if (!owner && !(build.uploadedBy === actor.id && mayUploadBuild(database, build.projectId, actor))) {
@@ -304,7 +304,7 @@ export async function deleteAttachment(database: DatabaseSync, root: string, act
   if (attachment === undefined || !maySeeProject(database, attachment.projectId, actor)) {
     throw new BuildRefusal("not-found", "there is no picture of that id");
   }
-  const owner = projectRole(database, attachment.projectId, actor) === "owner" || isOperator(actor.groups);
+  const owner = projectRole(database, attachment.projectId, actor) === "owner";
   if (!owner && attachment.uploadedBy !== actor.id) {
     throw new BuildRefusal("refused", "an owner, or whoever put it there, takes a picture away");
   }
