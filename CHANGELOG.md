@@ -1,6 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.6]
+
+A server on which accounts are not members of each other's projects should
+upgrade: there a project could go unread and its edits unsaved as versions.
 
 ### _Fixes_
 
