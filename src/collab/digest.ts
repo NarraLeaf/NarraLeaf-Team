@@ -109,7 +109,7 @@ export function composeDigest(database: DatabaseSync, user: UserRecord, since: n
     ...(total > lines.length ? [`……还有 ${total - lines.length} 条`] : []),
     "",
     ...(site === "" ? [] : [`在控制台查看全部：${site}/console/notifications`, ""]),
-    "（可以在控制台的「通知设置」里改摘要的频率或关掉它。）",
+    "（可以在控制台的个人设置“通知”里关掉它。）",
   ];
   return { count: total, subject: `NarraLeaf Team：${total} 条未读通知`, text: body.join("\n") };
 }

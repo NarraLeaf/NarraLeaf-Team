@@ -5,7 +5,7 @@
  *  - {@link WatchToggle}: follow a project, or one scene of it.
  *  - {@link MentionField}: a text box that offers team members after an `@`.
  *  - {@link PersonHover}: an avatar that, hovered, says who it is, their local time, and whether they are on.
- *  - {@link NotificationSettings}: the switches, the digest, a personal address, and this browser's pushes.
+ *  - {@link NotificationSettings}: this device's pushes, and the summary sent to a personal address.
  */
 import {
   useCallback,
@@ -25,7 +25,6 @@ import {
 import {
   projectChatTopic,
   projectThreadsTopic,
-  TEAM_DIGEST_FREQUENCIES,
   TEAM_NOTIFICATION_CATEGORIES,
   TEAM_NOTIFICATION_CHANNELS,
   TEAM_REACTIONS,
@@ -47,7 +46,7 @@ import { Icon } from "./Icon";
 import { locale, t, type Phrase } from "./i18n";
 import { LockedNote } from "./Locked";
 import type { TeamConnection } from "./socket";
-import { Checkbox, FormDialog, SelectPanel, Skeleton, Subhead, toast, toastError } from "./ui";
+import { FormDialog, Skeleton, Subhead, Switch, toast, toastError } from "./ui";
 
 /** Whether the socket is open now: calls made before it is are refused, so asking waits for this. */
 export function useOpen(connection: TeamConnection): boolean {
@@ -529,7 +528,10 @@ export const CATEGORY_PHRASE: Record<TeamNotificationCategory, Phrase> = {
 export const CHANNEL_PHRASE: Record<TeamNotificationChannel, Phrase> = { inapp: "chanInapp", push: "chanPush", email: "chanEmail" };
 export const DIGEST_PHRASE: Record<TeamDigestFrequency, Phrase> = { off: "digestOff", daily: "digestDaily", weekly: "digestWeekly" };
 
-/** Where each kind of notification goes, the digest, a personal address, and this browser's pushes. */
+/**
+ * Pushes to this device, and a summary to a Feishu or Slack address. The switches by kind and
+ * channel are kept by the server and still hold; only the ones somebody closed are said here.
+ */
 export function NotificationSettings({ connection, open, policy }: { connection: TeamConnection; open: boolean; policy?: TeamAccountPolicy | undefined }) {
   const switchesLocked = policy?.notificationSwitches !== undefined;
   const digestLocked = policy?.digest !== undefined;
@@ -552,10 +554,6 @@ export function NotificationSettings({ connection, open, policy }: { connection:
     prefs.switches.find((entry) => entry.category === category && entry.channel === channel)?.enabled ?? true;
   const set = (change: Record<string, unknown>) =>
     connection.call<{ prefs: TeamNotificationPrefs }>("notifications.prefs.set", change).then((answer) => setPrefs(answer.prefs));
-  const flip = (category: TeamNotificationCategory, channel: TeamNotificationChannel, enabled: boolean) => {
-    setPrefs({ ...prefs, switches: [...prefs.switches.filter((entry) => entry.category !== category || entry.channel !== channel), { category, channel, enabled }] });
-    void set({ switches: [{ category, channel, enabled }] }).catch(toastError);
-  };
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -568,51 +566,14 @@ export function NotificationSettings({ connection, open, policy }: { connection:
   };
   const testHook = (url: string) => run(() => connection.call("notifications.hook.test", { url }).then(() => toast(t("hookTested"))));
   const canPush = pushSupported();
+  const closed = TEAM_NOTIFICATION_CATEGORIES.flatMap((category) => TEAM_NOTIFICATION_CHANNELS.filter((channel) => !on(category, channel)).map((channel) => ({ category, channel })));
+  const mailTo = prefs.mail ? prefs.email : undefined;
+  const summaryOn = prefs.digest !== "off";
+  const summaryTo = [prefs.hook === undefined ? undefined : t("summaryToBot"), mailTo].filter((part) => part !== undefined);
   return (
     <>
       <div id="notifications">
         <Subhead title={t("notificationSettings")}>{t("notificationSettingsLead")}</Subhead>
-        {switchesLocked ? (
-          <p className="small">
-            <LockedNote />
-          </p>
-        ) : null}
-        <div className="box notify-matrix-box">
-          <table className="notify-matrix">
-            <thead>
-              <tr>
-                <th />
-                {TEAM_NOTIFICATION_CHANNELS.map((channel) => (
-                  <th key={channel} scope="col">
-                    {t(CHANNEL_PHRASE[channel])}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {TEAM_NOTIFICATION_CATEGORIES.map((category) => (
-                <tr key={category}>
-                  <th scope="row">{t(CATEGORY_PHRASE[category])}</th>
-                  {TEAM_NOTIFICATION_CHANNELS.map((channel) => (
-                    <td key={channel}>
-                      <Checkbox
-                        checked={on(category, channel)}
-                        onChange={(enabled) => flip(category, channel, enabled)}
-                        disabled={switchesLocked}
-                        label={<span className="visually-hidden">{`${t(CATEGORY_PHRASE[category])} · ${t(CHANNEL_PHRASE[channel])}`}</span>}
-                      />
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <p className="muted small settings-note">{t("notifyMatrixHint")}</p>
-      </div>
-
-      <div>
-        <Subhead title={t("notifyWays")}>{t("notifyWaysLead")}</Subhead>
         <div className="box">
           <div className="box-row">
             <Icon name="bell" size={18} />
@@ -620,81 +581,36 @@ export function NotificationSettings({ connection, open, policy }: { connection:
               <strong>{t("pushTitle")}</strong>
               <span>{!canPush ? t("pushUnsupported") : subscribed ? t("pushOnHere", { count: String(prefs.pushSubscriptions) }) : t("pushOffHere")}</span>
             </div>
-            {!canPush ? null : subscribed ? (
+            {!canPush ? null : (
               <div className="box-row-actions">
-                <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => connection.call<{ reached: number }>("push.test").then((answer) => toast(t("pushTested", { count: String(answer.reached) }))))}>
-                  {t("sendTest")}
-                </button>
-                <button
-                  className="btn btn-sm"
+                {subscribed ? (
+                  <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => connection.call<{ reached: number }>("push.test").then((answer) => toast(t("pushTested", { count: String(answer.reached) }))))}>
+                    {t("sendTest")}
+                  </button>
+                ) : null}
+                <Switch
+                  label={t("pushTitle")}
+                  checked={subscribed}
                   disabled={busy}
-                  onClick={() =>
+                  onChange={(wanted) =>
                     void run(async () => {
-                      const next = await unsubscribeBrowser(connection);
+                      const next = wanted ? await subscribeBrowser(connection) : await unsubscribeBrowser(connection);
                       if (next !== undefined) setPrefs(next);
-                      setSubscribed(false);
+                      setSubscribed(wanted);
+                      if (wanted) toast(t("pushTurnedOn"));
                     })
                   }
-                >
-                  {t("pushTurnOff")}
-                </button>
+                />
               </div>
-            ) : (
-              <button
-                className="btn btn-primary btn-sm"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    setPrefs(await subscribeBrowser(connection));
-                    setSubscribed(true);
-                    toast(t("pushTurnedOn"));
-                  })
-                }
-              >
-                {t("pushTurnOn")}
-              </button>
             )}
           </div>
           <div className="box-row">
             <Icon name="send" size={18} />
             <div className="box-row-text">
               <strong>
-                {t("digest")} {digestLocked ? <LockedNote /> : null}
+                {t(prefs.digest === "weekly" ? "summaryWeekly" : "summaryDaily")} {digestLocked || hookLocked ? <LockedNote /> : null}
               </strong>
-              <span>{prefs.mail ? (prefs.email === undefined ? t("digestNoEmail") : t("digestTo", { email: prefs.email })) : t("digestNoMail")}</span>
-            </div>
-            <div className="box-row-actions">
-              <button
-                className="btn btn-sm"
-                disabled={busy}
-                onClick={() =>
-                  void run(() =>
-                    connection
-                      .call<{ count: number; errors: string[] }>("notifications.digest.now", { period: prefs.digest === "weekly" ? "weekly" : "daily" })
-                      .then((answer) => (answer.errors.length > 0 ? toastError(new Error(answer.errors.join("; "))) : toast(answer.count === 0 ? t("digestNothing") : t("digestSent", { count: String(answer.count) })))),
-                  )
-                }
-              >
-                {t("digestNow")}
-              </button>
-              <SelectPanel<TeamDigestFrequency>
-                label={t("digest")}
-                value={prefs.digest}
-                options={TEAM_DIGEST_FREQUENCIES.map((value) => ({ value, label: t(DIGEST_PHRASE[value]) }))}
-                onChange={(digest) => void set({ digest }).catch(toastError)}
-                disabled={digestLocked}
-                size="small"
-                align="end"
-              />
-            </div>
-          </div>
-          <div className="box-row">
-            <Icon name="link" size={18} />
-            <div className="box-row-text">
-              <strong>
-                {t("personalHook")} {hookLocked ? <LockedNote /> : null}
-              </strong>
-              {prefs.hook === undefined ? <span>{t("personalHookHint")}</span> : <span className="mono box-row-ellipsis" title={prefs.hook}>{prefs.hook}</span>}
+              <span>{summaryTo.length === 0 ? t("personalHookHint") : t("summaryTo", { where: summaryTo.join(t("listComma")) })}</span>
             </div>
             <div className="box-row-actions">
               {prefs.hook === undefined ? null : (
@@ -704,12 +620,27 @@ export function NotificationSettings({ connection, open, policy }: { connection:
               )}
               {hookLocked ? null : (
                 <button className="btn btn-sm" onClick={() => setEditingHook(prefs.hook ?? "")}>
-                  {prefs.hook === undefined ? t("hookSetUp") : t("edit")}
+                  {prefs.hook === undefined ? t("hookSetUp") : t("hookEdit")}
                 </button>
+              )}
+              {summaryTo.length === 0 && !summaryOn ? null : (
+                <Switch label={t("summaryDaily")} checked={summaryOn} disabled={busy || digestLocked} onChange={(wanted) => void run(() => set({ digest: wanted ? "daily" : "off" }))} />
               )}
             </div>
           </div>
         </div>
+        {closed.length === 0 ? null : (
+          <p className="muted small settings-note">
+            {t("notifyClosed", { what: closed.map(({ category, channel }) => `${t(CATEGORY_PHRASE[category])} · ${t(CHANNEL_PHRASE[channel])}`).join(t("listComma")) })}{" "}
+            {switchesLocked ? (
+              <LockedNote />
+            ) : (
+              <button className="link" disabled={busy} onClick={() => void run(() => set({ switches: closed.map((entry) => ({ ...entry, enabled: true })) }))}>
+                {t("notifyOpenAll")}
+              </button>
+            )}
+          </p>
+        )}
       </div>
       {editingHook === undefined ? null : (
         <FormDialog
@@ -718,7 +649,10 @@ export function NotificationSettings({ connection, open, policy }: { connection:
           submitLabel={t("save")}
           onClose={() => setEditingHook(undefined)}
           onSubmit={async () => {
-            await set({ hook: editingHook.trim() === "" ? null : editingHook.trim() });
+            const hook = editingHook.trim() === "" ? null : editingHook.trim();
+            // An address is for the summary, so one given starts it, and the last one gone stops it.
+            const digest = digestLocked ? undefined : hook === null ? (mailTo === undefined ? "off" : undefined) : summaryOn ? undefined : "daily";
+            await set({ hook, ...(digest === undefined ? {} : { digest }) });
             toast(t("saved"));
           }}
         >
