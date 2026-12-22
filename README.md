@@ -77,7 +77,7 @@ downloaded on first start. Write this `compose.yaml`, changing
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.1.6
+    image: ghcr.io/narraleaf/team:1.1.7
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com

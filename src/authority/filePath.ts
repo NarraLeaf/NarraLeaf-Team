@@ -80,6 +80,11 @@ export function fileNameFault(path: unknown): string | undefined {
     if (CONTROL.test(segment) || segment.includes(":")) {
       return "a file's name holds no colon and no control character";
     }
+    // The parts of a path become the keys of whatever lists a project's files as a tree, and
+    // this one key is the prototype of the object it is set on. No project has a use for it.
+    if (segment === "__proto__") {
+      return "no file or folder of a project is named __proto__";
+    }
     if (/[. ]$/u.test(segment)) {
       return "a file's name does not end in a dot or a space";
     }
@@ -142,17 +147,46 @@ export function fileAliasFault(path: string): string | undefined {
 }
 
 /**
+ * A path as a disk that folds names tells two of them apart: folded, and with
+ * each letter composed, because `é` written as one character and as `e` with
+ * an accent after it are one name on macOS.
+ */
+function foldSpelling(path: string): string {
+  return foldPath(path.normalize("NFC"));
+}
+
+/**
  * Why a file may not be put at a path given the files a project already holds:
- * it would be a file where there is a folder, or under what is a file. Or
- * undefined.
+ * it is another spelling of one of them, or it would be a file where there is a
+ * folder, or under what is a file. Or undefined.
  *
- * Either one is a version that cannot be written - the working copy has the
- * other thing there - and so the last version the project ever saves. Compared
- * folded, because the working copy may be on a disk that folds.
+ * Another spelling - `Scripts/Intro.ts` beside `scripts/intro.ts` - is two
+ * files here and one on every disk that folds names, which is every Studio on
+ * Windows or macOS following the project. The second put lands on the first
+ * file there; a Studio that then finds one file where it was told of two sends
+ * the difference back as deletions, and the file is gone for everybody. The
+ * file as the project spells it is still written and removed, and so is
+ * either file of a project that already held both before this was asked.
+ *
+ * The other two are a version that cannot be written - the working copy has
+ * the other thing there - and so the last version the project ever saves.
+ * All three are compared folded, because the working copy may be on a disk
+ * that folds, and no sentence repeats the path.
  */
 export function fileCollisionFault(path: string, held: Iterable<string>): string | undefined {
   const mine = foldPath(path);
+  const spelt = foldSpelling(path);
+  let asWritten = false;
+  let respelt = false;
   for (const other of held) {
+    if (other === path) {
+      asWritten = true;
+      continue;
+    }
+    if (foldSpelling(other) === spelt) {
+      respelt = true;
+      continue;
+    }
     const theirs = foldPath(other);
     if (theirs.startsWith(`${mine}/`)) {
       return "that path is a folder of this project: there are files under it";
@@ -160,6 +194,9 @@ export function fileCollisionFault(path: string, held: Iterable<string>): string
     if (mine.startsWith(`${theirs}/`)) {
       return "that path is under a file of this project, which is not a folder";
     }
+  }
+  if (respelt && !asWritten) {
+    return "that path is another spelling of a file this project already has, and a disk that ignores case keeps one file for the two: put the file at the path as the project spells it";
   }
   return undefined;
 }
