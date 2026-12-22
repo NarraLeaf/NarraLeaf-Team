@@ -269,19 +269,35 @@ describe("where the bytes of a whole file are written", () => {
     op: { op: "put-file", content: { blob } },
   });
 
-  it("is the path the edit addressed, whatever the transfer says of itself", async () => {
-    // The kernel hands back the transfer with the file's path in front of it,
-    // so a path written into the transfer came out on top: the edit was held
-    // to the rules for icon.png and its bytes were written somewhere else -
-    // into the repository's own folder, if that is what it said.
+  it("is the path the edit addressed, and an edit whose transfer names a place of its own is refused", async () => {
+    // A kernel up to 4 handed back the transfer with the file's path in front
+    // of it, so a path written into the transfer came out on top: the edit was
+    // held to the rules for icon.png and its bytes were written somewhere else -
+    // into the repository's own folder, if that is what it said. From 5 a
+    // transfer is an id, a digest and a size and nothing else, and an edit
+    // that brings anything more is not applied.
     const db = await database();
     const repository = new FakeRepository();
     const server = authorities(db, repository, [], { now: 0 }, { blobs: new Map([["t1", BYTES]]) });
-    const answer = await server.intent(PROJECT, {
+    const planted = await server.intent(PROJECT, {
       clientId: "f1",
       accountId: "u1",
       by: "Mallory",
       ...file("icon.png", { transferId: "t1", digest: DIGEST, size: 3, path: ".lore/hooks/post-sync" }),
+      basedOn: 0,
+    });
+    expect(planted).toMatchObject({ kind: "refusal", reason: "rejected" });
+    await server.bytesArrived(PROJECT, "t1");
+    await server.snapshot(PROJECT);
+    expect(repository.blobs.at(-1) ?? []).toEqual([]);
+    expect((await server.base(PROJECT))?.files.get("icon.png")).toBeUndefined();
+
+    // The same file with a transfer that says only what one says lands where the edit addressed it.
+    const answer = await server.intent(PROJECT, {
+      clientId: "f2",
+      accountId: "u1",
+      by: "Mallory",
+      ...file("icon.png", { transferId: "t1", digest: DIGEST, size: 3 }),
       basedOn: 0,
     });
     expect(answer).toMatchObject({ kind: "effect" });
@@ -319,8 +335,13 @@ describe("where the bytes of a whole file are written", () => {
     expect(await server.load(PROJECT)).toBe(true);
     await server.snapshot(PROJECT);
 
-    expect((repository.blobs.at(-1) ?? []).map((blob) => blob.path)).toEqual(["icon.png"]);
+    // None of the three is a file of the project now. The first was, to a kernel
+    // up to 4, with its bytes at the path it addressed; from 5 a transfer that
+    // names a place is no transfer, the edit is not applied, and nothing is owed
+    // for it. The other two name a transfer and a path no project shares.
+    expect((repository.blobs.at(-1) ?? []).map((blob) => blob.path)).toEqual([]);
     expect(lines.filter((line) => line.includes("owes no bytes"))).toHaveLength(2);
+    expect(lines.some((line) => line.includes("reopened with 3 logged edits that no longer applied"))).toBe(true);
     // And the project goes on being edited and saved.
     expect(await server.intent(PROJECT, insert("a"))).toMatchObject({ kind: "effect", effect: { seq: 4 } });
     await server.snapshot(PROJECT);
@@ -335,10 +356,11 @@ describe("an edit that names its bytes badly", () => {
   const NO_BYTES = { op: "create-assets", assetType: "image", creates: [{ record: { id: ASSET, name: "bg" } }] };
 
   it("does not stop a project opening when one is already in the log", async () => {
-    // The kernel reads `create.bytes.from` of every asset an edit makes, and
-    // throws where there is no `bytes`. That read happens for every effect in
-    // the log each time a project is opened, so one such effect was a project
-    // nobody could open again.
+    // A kernel up to 4 read `create.bytes.from` of every asset an edit makes,
+    // and threw where there was no `bytes`. That read happens for every effect
+    // in the log each time a project is opened, so one such effect was a project
+    // nobody could open again. From 5 the kernel files no such asset and names
+    // no transfer for it; the authorities' own guard stays for a kernel that throws.
     const db = await database();
     const repository = new FakeRepository();
     appendEffect(db, PROJECT, { seq: 1, clientId: "old-1", accountId: "u1", by: "Mallory", document: ASSETS, op: NO_BYTES, at: 1 });
@@ -352,16 +374,19 @@ describe("an edit that names its bytes badly", () => {
     const server = authorities(db, repository, [], { now: 0 }, { log: (line) => lines.push(line) });
     expect(await server.load(PROJECT)).toBe(true);
 
-    expect(lines.filter((line) => line.includes("could not be read for the bytes it owes"))).toHaveLength(2);
+    expect(lines.filter((line) => line.includes("could not be read for the bytes it owes"))).toEqual([]);
+    expect(server.status()[0]?.owedFiles).toBe(0);
     expect(await server.intent(PROJECT, insert("a"))).toMatchObject({ kind: "effect", effect: { seq: 3 } });
     await server.snapshot(PROJECT);
     expect(rowsOf(repository)).toEqual(["a"]);
   });
 
-  it("is answered, published and owes nothing when one gets as far as the authorities", async () => {
-    // The read also happened after the edit was written to the log and before
-    // anybody was told: the sender got an error for an edit that had landed,
-    // and everybody following the project missed a seq.
+  it("is not applied, is published to nobody and owes nothing when one gets as far as the authorities", async () => {
+    // Under a kernel up to 4 the edit was applied, and the read for its bytes
+    // came after it was written to the log and before anybody was told: the
+    // sender got an error for an edit that had landed, and everybody following
+    // the project missed a seq. From 5 an asset with no word about its bytes is
+    // not filed, so the edit changes nothing and is answered as one that did not.
     const db = await database();
     const events: DocTopicEvent[] = [];
     const lines: string[] = [];
@@ -369,10 +394,10 @@ describe("an edit that names its bytes badly", () => {
 
     const answer = await server.intent(PROJECT, { clientId: "n1", accountId: "u1", by: "Mallory", document: ASSETS, op: NO_BYTES });
 
-    expect(answer).toMatchObject({ kind: "effect", effect: { seq: 1 } });
-    expect(events).toMatchObject([{ kind: "doc-effect", effect: { seq: 1 } }]);
-    expect(lines.some((line) => line.includes("could not be read for the bytes it owes"))).toBe(true);
-    expect(server.status()[0]?.owedFiles).toBe(0);
+    expect(answer).toMatchObject({ kind: "refusal", reason: "nothing-there" });
+    expect(events).toEqual([]);
+    expect(lines.filter((line) => line.includes("could not be read for the bytes it owes"))).toEqual([]);
+    expect(server.status()[0]?.owedFiles ?? 0).toBe(0);
   });
 });
 
@@ -900,7 +925,9 @@ describe("the project authorities", () => {
                 from: "transfer",
                 parts: [
                   { path: "textures/skin.png", transferId: "b1", size: 3, digest: DIGEST },
-                  // Climbs out of the asset: never written anywhere.
+                  // Climbs out of the asset: never written anywhere, and from kernel 5 it takes
+                  // the asset's other parts with it - a Studio refuses every byte of an asset
+                  // with such a part, so the server holding some would be a file no Studio has.
                   { path: "../escape.png", transferId: "bad", size: 3, digest: DIGEST },
                 ],
               },
@@ -913,16 +940,12 @@ describe("the project authorities", () => {
       for (const transfer of ["a1", "b1", "bad"]) await live.bytesArrived(PROJECT, transfer);
       await live.snapshot(PROJECT);
       const written = (repository.blobs.at(-1) ?? []).map((blob) => blob.path).sort();
-      expect(written).toEqual([
-        "assets/content/ab/12/cd34000040008000000000000001",
-        "assets/content/cd/34/ef56000040008000000000000002/textures/skin.png",
-      ]);
+      expect(written).toEqual(["assets/content/ab/12/cd34000040008000000000000001"]);
       // Where those bytes went is a path of the project that is taken, though the authority holds
       // no file there: it is what a new file's path is compared with.
       expect(await live.takenPaths(PROJECT)).toEqual(expect.arrayContaining([
         "assets/assets.metadata.image.json",
         "assets/content/ab/12/cd34000040008000000000000001",
-        "assets/content/cd/34/ef56000040008000000000000002",
       ]));
     });
 

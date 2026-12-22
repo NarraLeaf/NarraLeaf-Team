@@ -4,8 +4,11 @@
  * A whole file reaches a project by its path (`put-file`), the path is whatever
  * the sender wrote, and it ends as a file in a working copy on this server's
  * disk and in every clone of the repository. The kernel asks whether a path is
- * one a team project shares, and asks it of the letters as written. A disk does
- * not read them that way: on Windows and on a Mac `.GIT` is `.git` and
+ * one a team project shares. Up to kernel 4 it asked that of the letters as
+ * written; from 5 it asks much of what is here itself. What is here is asked
+ * first whichever kernel is bundled, and answers in a sentence that does not
+ * quote the path. A disk does not read the letters as written: on Windows and
+ * on a Mac `.GIT` is `.git` and
  * `Editor/ui/uidoc.json` is the interface document, Windows also drops the dots
  * and spaces a name ends in, will not make a file called `NUL` or `COM1.txt`,
  * and reads `a:b` as a stream of `a`. A path of that kind either lands on
@@ -94,12 +97,17 @@ export function fileNameFault(path: unknown): string | undefined {
  * Why a whole file may not be put at a path that is, but for its capitals, a
  * path the kernel treats differently - or undefined.
  *
- * The kernel's rules are about exact paths, and three of them decide what a
- * `put-file` may do: a path it does not share as a file is refused, a path that
- * is a document is parsed before it is held, and the first folders of a path
- * say which area of the project it is in, which is what an editor kept to some
- * areas is held to. Written with a capital somewhere, a path slips all three
- * and is still, on a disk that ignores case, the file they were about.
+ * Three of the kernel's rules decide what a `put-file` may do: a path it does
+ * not share as a file is refused, a path that is a document is parsed before it
+ * is held, and the first folders of a path say which area of the project it is
+ * in, which is what an editor kept to some areas is held to. Written with a
+ * capital somewhere, a path slipped all three under a kernel that read the
+ * letters, and is still, on a disk that ignores case, the file they were about.
+ *
+ * A kernel from 5 on reads the area without regard to case and refuses a
+ * spelling it would handle another way than the plain one - an asset's bytes
+ * under `Assets/content`. That refusal is asked for here as well, so it is
+ * answered as the others are and not as an edit the kernel threw at.
  */
 export function fileAliasFault(path: string): string | undefined {
   const folded = path.toLowerCase();
@@ -117,6 +125,15 @@ export function fileAliasFault(path: string): string | undefined {
   }
   if (isProjectDocumentPath(folded) && !isProjectDocumentPath(path)) {
     return "that path differs only in case from a document's, and a document is put at its own path";
+  }
+  let sharedAsWritten: boolean;
+  try {
+    sharedAsWritten = isTeamFilePath(path);
+  } catch {
+    sharedAsWritten = false;
+  }
+  if (!sharedAsWritten) {
+    return "that path differs only in case from one the project keeps for something else, and a file is put at the path as the project spells it";
   }
   if (projectAreaOf(folded) !== projectAreaOf(path)) {
     return "that path differs only in case from one in another area of the project";

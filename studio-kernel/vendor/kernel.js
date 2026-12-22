@@ -1,6 +1,6 @@
 // Generated from NarraLeaf Studio's src/shared/authority/kernel.ts by scripts/vendor-studio.mjs. Do not edit it by hand.
 
-// ../nls-kernel-beta/src/shared/types/appTag.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/appTag.ts
 var APP_TAG_SCHEMA_VERSION = 1;
 var APP_TAG_ID_RELEASE = "main";
 var LEGACY_APP_TAG_ID_RELEASE = "release";
@@ -192,7 +192,7 @@ function normalizeAppTagDocument(document) {
   }
 }
 
-// ../nls-kernel-beta/src/shared/types/assetSet.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/assetSet.ts
 var ASSET_SET_SCHEMA_VERSION = 1;
 var ASSET_AXIS_RESIDENCY_ORDER = Object.freeze({
   build: 0,
@@ -350,11 +350,11 @@ function migrateProjectAssetSetDocument(raw) {
   return normalizeProjectAssetSets(raw);
 }
 
-// ../nls-kernel-beta/src/shared/types/story/document.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/document.ts
 var STORY_LIBRARY_INDEX_SCHEMA_VERSION = 2;
 var STORY_DOCUMENT_SCHEMA_VERSION = 32;
 
-// ../nls-kernel-beta/src/shared/types/story/sceneLayers.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/sceneLayers.ts
 var STORY_LAYER_FOLLOW_MAX = 2;
 var STORY_LAYER_DISTANCE_MIN = 1 / STORY_LAYER_FOLLOW_MAX;
 function clampLayerFollow(value, min = 0, max = STORY_LAYER_FOLLOW_MAX) {
@@ -454,12 +454,12 @@ function rebindSceneLayerIds(value, rebind) {
   return changed ? next : value;
 }
 
-// ../nls-kernel-beta/src/shared/types/story/displayableTarget.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/displayableTarget.ts
 function normalizeStageObjectName(value) {
   return value?.trim() || "object";
 }
 
-// ../nls-kernel-beta/src/shared/types/story/order.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/order.ts
 function listSceneBlocksInDocumentOrder(scene, options) {
   if (!scene) {
     return [];
@@ -518,12 +518,12 @@ function deriveUnassignedSceneIds(document) {
   return listSceneIdsInDocumentOrder(document).filter((sceneId) => !claimed.has(sceneId));
 }
 
-// ../nls-kernel-beta/src/shared/types/story/sceneRuntimeName.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/sceneRuntimeName.ts
 function sceneRuntimeName(scene) {
   return scene.runtimeName || scene.name || scene.id;
 }
 
-// ../nls-kernel-beta/src/shared/utils/error.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/error.ts
 var RendererError = class extends Error {
   /**
    * `options` is forwarded so a re-throw can keep the original as its `cause`.
@@ -540,7 +540,21 @@ var RendererError = class extends Error {
   }
 };
 
-// ../nls-kernel-beta/src/shared/utils/storyId.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/recordKeys.ts
+function ownEntry(map, key) {
+  if (map === null || map === void 0 || typeof key !== "string" || !Object.hasOwn(map, key)) {
+    return void 0;
+  }
+  return map[key];
+}
+function isForbiddenRecordKey(key) {
+  return typeof key !== "string" || key === "__proto__" || key === "constructor" || key === "prototype";
+}
+function defineEntry(map, key, value) {
+  Object.defineProperty(map, key, { value, enumerable: true, configurable: true, writable: true });
+}
+
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/storyId.ts
 var STORY_UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isValidStoryId(value) {
   return typeof value === "string" && STORY_UUID_V4_PATTERN.test(value);
@@ -551,7 +565,7 @@ function assertValidStoryId(value, label = "Story id") {
   }
 }
 
-// ../nls-kernel-beta/src/shared/utils/storyTime.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/storyTime.ts
 var MS_PER_SECOND = 1e3;
 function storyMsToSeconds(ms) {
   return Math.round(ms) / MS_PER_SECOND;
@@ -563,7 +577,7 @@ function formatStorySecondsValue(ms) {
   return String(storyMsToSeconds(ms));
 }
 
-// ../nls-kernel-beta/src/shared/story/migrateStoryDocument.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/migrateStoryDocument.ts
 var CANONICAL_STORY_COMMAND_SPELLING = {
   command: (_commandId, token) => token,
   param: (_commandId, param) => param,
@@ -975,7 +989,7 @@ function transitionRefKey(block) {
   return action === "setBackground" || action === "character" || action === "image" ? "transition" : null;
 }
 
-// ../nls-kernel-beta/src/shared/story/normalizeStoryDocument.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/normalizeStoryDocument.ts
 function assertSupportedStoryDocument(document) {
   if (document.schemaVersion > STORY_DOCUMENT_SCHEMA_VERSION) {
     throw new StoryDocumentTooNewError(document.schemaVersion, STORY_DOCUMENT_SCHEMA_VERSION);
@@ -1033,6 +1047,7 @@ function normalizeScene(scene) {
     blocks[id] = {
       ...block,
       id,
+      // Keep misplaced rows reachable for placement diagnostics and editing.
       childrenIds: (block.childrenIds ?? []).filter((childId) => source[childId])
     };
   }
@@ -1043,9 +1058,6 @@ function normalizeScene(scene) {
       if (!rootBlockIds.includes(block.id)) {
         rootBlockIds.push(block.id);
       }
-    }
-    if (block.kind === "jump") {
-      block.childrenIds = [];
     }
   }
   const normalized = {
@@ -1072,7 +1084,47 @@ function normalizeScene(scene) {
   } else {
     normalized.layers = layers;
   }
-  return normalized;
+  return restoreJumpChildren(normalized);
+}
+function restoreJumpChildren(scene) {
+  const rows = Object.values(scene.blocks);
+  const candidates = rows.filter((row) => row.parentId && scene.blocks[row.parentId]?.kind === "jump");
+  if (!candidates.length) {
+    return scene;
+  }
+  const listed = new Set(scene.rootBlockIds);
+  for (const row of rows) {
+    for (const id of row.childrenIds) {
+      listed.add(id);
+    }
+  }
+  const missing = /* @__PURE__ */ new Map();
+  for (const { id, parentId } of candidates) {
+    if (parentId && !listed.has(id)) {
+      const children = missing.get(parentId) ?? [];
+      children.push(id);
+      missing.set(parentId, children);
+    }
+  }
+  if (!missing.size) {
+    return scene;
+  }
+  const blocks = { ...scene.blocks };
+  const reachable = new Set(scene.rootBlockIds);
+  for (const id of reachable) {
+    const block = blocks[id];
+    if (!block) {
+      continue;
+    }
+    const children = missing.get(id);
+    if (children) {
+      blocks[id] = { ...block, childrenIds: [...block.childrenIds, ...children] };
+    }
+    for (const childId of blocks[id].childrenIds) {
+      reachable.add(childId);
+    }
+  }
+  return { ...scene, blocks };
 }
 function normalizeSceneBgm(value) {
   const assetId = normalizeOptionalString(value?.assetId);
@@ -1109,7 +1161,7 @@ function normalizeOptionalNonNegativeNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
 }
 
-// ../nls-kernel-beta/src/shared/story/storyModel.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/storyModel.ts
 function createEmptyStoryLibraryIndex(now) {
   return {
     schemaVersion: STORY_LIBRARY_INDEX_SCHEMA_VERSION,
@@ -1124,39 +1176,62 @@ function storyDocumentRelativePath(storyId) {
   assertValidStoryId(storyId);
   return `editor/story/stories/${storyId}/storydoc.json`;
 }
-function insertBlockInScene(scene, block, target) {
+function assertBlockPlacement(scene, block, parentId, pending) {
+  const parent = parentId === null ? null : pending?.get(parentId) ?? ownEntry(scene.blocks, parentId);
+  if (parentId !== null && !parent) {
+    throw new Error("Target parent block not found");
+  }
+  if (!canPlaceBlockUnder(parent, block)) {
+    throw new Error("Target parent cannot accept child blocks of this kind");
+  }
+}
+function assertBlockInsertAllowed(scene, block, target, pending) {
   if (block.kind === "jump" && block.childrenIds.length > 0) {
     throw new Error("Jump blocks cannot have children");
   }
-  if (target.parentId && !canAcceptChildren(scene.blocks[target.parentId])) {
-    throw new Error("Target parent cannot accept child blocks");
+  assertBlockPlacement(scene, block, target.parentId, pending);
+  if (isForbiddenRecordKey(block.id)) {
+    throw new Error(`A block cannot be filed under this id: ${String(block.id)}`);
   }
-  if (target.parentId && !scene.blocks[target.parentId]) {
-    throw new Error("Target parent block not found");
-  }
-  if (scene.blocks[block.id]) {
+  if (ownEntry(scene.blocks, block.id) || pending?.has(block.id)) {
     throw new Error(`Block already exists: ${block.id}`);
   }
+}
+function insertBlockInScene(scene, block, target) {
+  assertBlockInsertAllowed(scene, block, target);
+  insertValidatedBlock(scene, block, target);
+}
+function insertBlocksInScene(scene, inserts) {
+  const pending = /* @__PURE__ */ new Map();
+  for (const { block, target } of inserts) {
+    assertBlockInsertAllowed(scene, block, target, pending);
+    pending.set(block.id, block);
+  }
+  for (const { block, target } of inserts) {
+    insertValidatedBlock(scene, block, target);
+  }
+}
+function insertValidatedBlock(scene, block, target) {
   block.parentId = target.parentId;
   block.childrenIds = [];
   scene.blocks[block.id] = block;
-  const siblings = target.parentId ? scene.blocks[target.parentId].childrenIds : scene.rootBlockIds;
+  const siblings = target.parentId ? ownEntry(scene.blocks, target.parentId).childrenIds : scene.rootBlockIds;
   insertId(siblings, block.id, target.beforeBlockId ?? null);
 }
 function updateBlockPayload(scene, blockId, nextPayload) {
-  const block = scene.blocks[blockId];
+  const block = ownEntry(scene.blocks, blockId);
   if (!block) {
     throw new Error(`Block not found: ${blockId}`);
   }
   block.payload = preserveTextIds(block.payload, nextPayload);
 }
 function deleteBlockFromScene(scene, blockId) {
-  const block = scene.blocks[blockId];
+  const block = ownEntry(scene.blocks, blockId);
   if (!block) {
     return;
   }
   const ids = collectBlockSubtree(scene, blockId);
-  const siblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds : scene.rootBlockIds;
+  const siblings = block.parentId ? ownEntry(scene.blocks, block.parentId)?.childrenIds : scene.rootBlockIds;
   if (siblings) {
     removeId(siblings, blockId);
   }
@@ -1165,38 +1240,63 @@ function deleteBlockFromScene(scene, blockId) {
   }
 }
 function assertBlockMoveAllowed(scene, blockId, target) {
-  if (!scene.blocks[blockId]) {
+  const block = ownEntry(scene.blocks, blockId);
+  if (!block) {
     throw new Error(`Block not found: ${blockId}`);
   }
-  if (target.parentId && !canAcceptChildren(scene.blocks[target.parentId])) {
-    throw new Error("Target parent cannot accept child blocks");
-  }
-  if (target.parentId && collectBlockSubtree(scene, blockId).includes(target.parentId)) {
+  assertBlockPlacement(scene, block, target.parentId);
+  if (target.parentId && collectBlockSubtree(scene, blockId).has(target.parentId)) {
     throw new Error("Cannot move a block into its own subtree");
   }
 }
 function moveBlockInScene(scene, blockId, target) {
   assertBlockMoveAllowed(scene, blockId, target);
-  const block = scene.blocks[blockId];
-  const oldSiblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds : scene.rootBlockIds;
+  moveValidatedBlock(scene, blockId, target);
+}
+function moveValidatedBlock(scene, blockId, target) {
+  const block = ownEntry(scene.blocks, blockId);
+  const oldSiblings = block.parentId ? ownEntry(scene.blocks, block.parentId)?.childrenIds : scene.rootBlockIds;
   if (oldSiblings) {
     removeId(oldSiblings, blockId);
   }
   block.parentId = target.parentId;
-  const nextSiblings = target.parentId ? scene.blocks[target.parentId].childrenIds : scene.rootBlockIds;
+  const nextSiblings = target.parentId ? ownEntry(scene.blocks, target.parentId).childrenIds : scene.rootBlockIds;
   insertId(nextSiblings, blockId, target.beforeBlockId ?? null);
 }
 function moveBlocksInScene(scene, moves) {
-  for (const move of moves) {
+  const groups = moves.map((move) => ({ blockIds: lastNamedOnce(move.blockIds), target: move.target }));
+  const preview = groups.length > 1 ? { ...scene, rootBlockIds: [...scene.rootBlockIds], blocks: { ...scene.blocks } } : null;
+  for (const move of groups) {
     for (const blockId of move.blockIds) {
-      assertBlockMoveAllowed(scene, blockId, move.target);
+      assertBlockMoveAllowed(preview ?? scene, blockId, move.target);
+      if (preview) {
+        for (const id of [blockId, ownEntry(preview.blocks, blockId).parentId, move.target.parentId]) {
+          const block = id ? ownEntry(scene.blocks, id) : void 0;
+          if (id && block && ownEntry(preview.blocks, id) === block) {
+            preview.blocks[id] = { ...block, childrenIds: [...block.childrenIds] };
+          }
+        }
+        moveValidatedBlock(preview, blockId, move.target);
+      }
     }
   }
-  for (const move of moves) {
+  for (const move of groups) {
     for (const blockId of move.blockIds) {
       moveBlockInScene(scene, blockId, move.target);
     }
   }
+}
+function lastNamedOnce(ids) {
+  const seen = /* @__PURE__ */ new Set();
+  const kept = [];
+  for (let index = ids.length - 1; index >= 0; index -= 1) {
+    const id = ids[index];
+    if (!seen.has(id)) {
+      seen.add(id);
+      kept.push(id);
+    }
+  }
+  return kept.reverse();
 }
 function canAcceptChildren(block) {
   if (!block) {
@@ -1213,6 +1313,23 @@ function canAcceptChildren(block) {
     return block.payload.action === "choice" || block.payload.action === "choiceOption";
   }
   return false;
+}
+function canPlaceBlockUnder(parent, child) {
+  const isBranch = child.kind === "control" && child.payload.control === "conditionBranch";
+  const isOption = child.kind === "nodeAction" && child.payload.action === "choiceOption";
+  if (!parent) {
+    return !isBranch && !isOption;
+  }
+  if (!canAcceptChildren(parent)) {
+    return false;
+  }
+  if (parent.kind === "control" && parent.payload.control === "condition") {
+    return isBranch;
+  }
+  if (parent.kind === "nodeAction" && parent.payload.action === "choice") {
+    return isOption;
+  }
+  return !isBranch && !isOption;
 }
 function insertId(ids, id, beforeId) {
   removeId(ids, id);
@@ -1234,13 +1351,13 @@ function removeId(ids, id) {
   }
 }
 function collectBlockSubtree(scene, blockId) {
-  const ids = [];
+  const ids = /* @__PURE__ */ new Set();
   const visit = (id) => {
-    if (ids.includes(id)) {
+    if (ids.has(id)) {
       return;
     }
-    ids.push(id);
-    scene.blocks[id]?.childrenIds.forEach(visit);
+    ids.add(id);
+    ownEntry(scene.blocks, id)?.childrenIds.forEach(visit);
   };
   visit(blockId);
   return ids;
@@ -1289,7 +1406,7 @@ function bindRowsToCharacter(document, rows, characterId) {
     return edits;
   }
   for (const row of rows) {
-    const block = document.scenes[row.sceneId]?.blocks[row.blockId];
+    const block = ownEntry(ownEntry(document.scenes, row.sceneId)?.blocks, row.blockId);
     if (!block || block.kind !== "nodeAction" || block.payload.action !== "dialogue") {
       continue;
     }
@@ -1324,7 +1441,7 @@ function setRowsSpeakerName(document, rows, speakerName) {
     return edits;
   }
   for (const row of rows) {
-    const block = document.scenes[row.sceneId]?.blocks[row.blockId];
+    const block = ownEntry(ownEntry(document.scenes, row.sceneId)?.blocks, row.blockId);
     if (!block || block.kind !== "nodeAction" || block.payload.action !== "dialogue") {
       continue;
     }
@@ -1334,20 +1451,16 @@ function setRowsSpeakerName(document, rows, speakerName) {
   return edits;
 }
 
-// ../nls-kernel-beta/src/shared/story/applyStoryOp.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/applyStoryOp.ts
 function applyStoryOpToDocument(document, op, context) {
   const { now } = context;
   switch (op.op) {
     case "insert-block":
       insertBlockInScene(sceneOrThrow(document, op.sceneId), op.block, op.target);
       return CHANGED;
-    case "insert-blocks": {
-      const scene = sceneOrThrow(document, op.sceneId);
-      for (const insert of op.inserts) {
-        insertBlockInScene(scene, insert.block, insert.target);
-      }
+    case "insert-blocks":
+      insertBlocksInScene(sceneOrThrow(document, op.sceneId), op.inserts);
       return CHANGED;
-    }
     case "update-block":
       updateBlockPayload(sceneOrThrow(document, op.sceneId), op.blockId, op.payload);
       return CHANGED;
@@ -1376,7 +1489,7 @@ function applyStoryOpToDocument(document, op, context) {
       );
       return CHANGED;
     case "set-block-disabled": {
-      const block = sceneOrThrow(document, op.sceneId).blocks[op.blockId];
+      const block = ownEntry(sceneOrThrow(document, op.sceneId).blocks, op.blockId);
       if (!block) {
         return UNCHANGED;
       }
@@ -1388,7 +1501,7 @@ function applyStoryOpToDocument(document, op, context) {
       return CHANGED;
     }
     case "rename-scene": {
-      const scene = document.scenes[op.sceneId];
+      const scene = ownEntry(document.scenes, op.sceneId);
       if (!scene) {
         return UNCHANGED;
       }
@@ -1398,7 +1511,7 @@ function applyStoryOpToDocument(document, op, context) {
       return CHANGED;
     }
     case "set-entry-scene":
-      if (op.sceneId && !document.scenes[op.sceneId]) {
+      if (op.sceneId && !ownEntry(document.scenes, op.sceneId)) {
         throw new RendererError(`Scene not found: ${op.sceneId}`);
       }
       document.entrySceneId = op.sceneId ?? void 0;
@@ -1421,6 +1534,9 @@ function applyStoryOpToDocument(document, op, context) {
     }
     case "create-scene": {
       const scene = op.scene;
+      if (isForbiddenRecordKey(scene.id)) {
+        return UNCHANGED;
+      }
       let target = op.chapterId === null ? void 0 : document.chapters.find((item) => item.id === op.chapterId);
       if (!target && op.chapter) {
         target = op.chapter;
@@ -1443,7 +1559,7 @@ function applyStoryOpToDocument(document, op, context) {
       return CHANGED;
     }
     case "delete-scene": {
-      if (!document.scenes[op.sceneId]) {
+      if (!ownEntry(document.scenes, op.sceneId)) {
         return UNCHANGED;
       }
       delete document.scenes[op.sceneId];
@@ -1459,7 +1575,7 @@ function applyStoryOpToDocument(document, op, context) {
       return CHANGED;
     }
     case "update-scene": {
-      const scene = document.scenes[op.sceneId];
+      const scene = ownEntry(document.scenes, op.sceneId);
       if (!scene) {
         return UNCHANGED;
       }
@@ -1486,7 +1602,7 @@ function applyStoryOpToDocument(document, op, context) {
     }
     case "move-scene": {
       const targetChapter = op.chapterId === null ? void 0 : document.chapters.find((chapter) => chapter.id === op.chapterId);
-      if (op.chapterId !== null && !targetChapter || !document.scenes[op.sceneId]) {
+      if (op.chapterId !== null && !targetChapter || !ownEntry(document.scenes, op.sceneId)) {
         return UNCHANGED;
       }
       for (const chapter of document.chapters) {
@@ -1508,7 +1624,7 @@ function applyStoryOpToDocument(document, op, context) {
       return CHANGED;
     }
     case "set-scene-snapshots": {
-      const scene = document.scenes[op.sceneId];
+      const scene = ownEntry(document.scenes, op.sceneId);
       if (!scene) {
         return UNCHANGED;
       }
@@ -1516,7 +1632,7 @@ function applyStoryOpToDocument(document, op, context) {
       return CHANGED;
     }
     case "set-scene-layers": {
-      const scene = document.scenes[op.sceneId];
+      const scene = ownEntry(document.scenes, op.sceneId);
       if (!scene) {
         return UNCHANGED;
       }
@@ -1529,6 +1645,9 @@ function applyStoryOpToDocument(document, op, context) {
       return CHANGED;
     }
     case "create-chapter": {
+      if ((op.scenes ?? []).some((scene) => isForbiddenRecordKey(scene.id))) {
+        return UNCHANGED;
+      }
       if (!document.chapters.some((item) => item.id === op.chapter.id)) {
         const at = op.beforeChapterId === null ? -1 : document.chapters.findIndex((item) => item.id === op.beforeChapterId);
         if (at === -1) {
@@ -1540,7 +1659,7 @@ function applyStoryOpToDocument(document, op, context) {
       for (const scene of op.scenes ?? []) {
         document.scenes[scene.id] = scene;
       }
-      if (op.entry !== void 0 && document.scenes[op.entry]) {
+      if (op.entry !== void 0 && ownEntry(document.scenes, op.entry)) {
         document.entrySceneId = op.entry;
       }
       return CHANGED;
@@ -1563,7 +1682,7 @@ function applyStoryOpToDocument(document, op, context) {
       for (const sceneId of chapter.sceneIds) {
         delete document.scenes[sceneId];
       }
-      if (document.entrySceneId && !document.scenes[document.entrySceneId]) {
+      if (document.entrySceneId && !ownEntry(document.scenes, document.entrySceneId)) {
         document.entrySceneId = firstSceneId2(document);
       }
       return CHANGED;
@@ -1602,14 +1721,14 @@ function firstSceneId2(document) {
   return void 0;
 }
 function sceneOrThrow(document, sceneId) {
-  const scene = document.scenes[sceneId];
+  const scene = ownEntry(document.scenes, sceneId);
   if (!scene) {
     throw new RendererError(`Scene not found: ${sceneId}`);
   }
   return scene;
 }
 
-// ../nls-kernel-beta/src/shared/documents/canonicalJson.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/canonicalJson.ts
 var CanonicalJsonError = class extends Error {
   /** Where the offending value sits, e.g. `stories[2].updatedAt`. */
   jsonPath;
@@ -1747,7 +1866,7 @@ function constructorNameOf(value) {
   }
 }
 
-// ../nls-kernel-beta/src/shared/live/uiGraphParts.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/uiGraphParts.ts
 function applyUIGraphParts(document, parts) {
   const blueprintDocument = document.blueprintDocument;
   if (parts.blueprints) {
@@ -1756,13 +1875,16 @@ function applyUIGraphParts(document, parts) {
         delete blueprintDocument.blueprints[blueprintId];
         continue;
       }
-      const previous = blueprintDocument.blueprints[blueprintId];
+      if (isForbiddenRecordKey(blueprintId)) {
+        continue;
+      }
+      const previous = ownEntry(blueprintDocument.blueprints, blueprintId);
       blueprintDocument.blueprints[blueprintId] = mergeShell(previous, shell);
     }
   }
   if (parts.graphs) {
     for (const [blueprintId, delta] of Object.entries(parts.graphs)) {
-      const blueprint = blueprintDocument.blueprints[blueprintId];
+      const blueprint = ownEntry(blueprintDocument.blueprints, blueprintId);
       if (!blueprint) {
         continue;
       }
@@ -1774,7 +1896,7 @@ function applyUIGraphParts(document, parts) {
     for (const [ownerKey, record] of Object.entries(parts.owners)) {
       if (record === null) {
         delete blueprintDocument.ownerRecords[ownerKey];
-      } else {
+      } else if (!isForbiddenRecordKey(ownerKey)) {
         blueprintDocument.ownerRecords[ownerKey] = record;
       }
     }
@@ -1790,7 +1912,10 @@ function applySlots(target, delta) {
       delete slots[graphId];
       continue;
     }
-    const existing = slots[graphId];
+    if (isForbiddenRecordKey(graphId)) {
+      continue;
+    }
+    const existing = ownEntry(slots, graphId);
     const slot = existing ? { ...existing, ...slotDelta.slot ?? {} } : { ...slotDelta.slot ?? { id: graphId } };
     const ir = { ...existing?.graph ?? {} };
     if (slotDelta.nodes) {
@@ -1798,7 +1923,7 @@ function applySlots(target, delta) {
       for (const [nodeId, node] of Object.entries(slotDelta.nodes)) {
         if (node === null) {
           delete nodes[nodeId];
-        } else {
+        } else if (!isForbiddenRecordKey(nodeId)) {
           nodes[nodeId] = node;
         }
       }
@@ -1841,23 +1966,23 @@ function uiGraphPartsNodes(parts) {
   return refs;
 }
 
-// ../nls-kernel-beta/src/shared/live/uiParts.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/uiParts.ts
 function applyUIParts(document, parts) {
   if (parts.elements) {
     writeRecordMap(document.elements, parts.elements);
   }
   if (parts.components) {
-    const existing = indexById(document.components);
+    const existing = recordsById(document.components);
     const shells = parts.components;
     const order = parts.componentOrder ?? Object.keys(shells);
     const next = [];
     for (const componentId of order) {
-      const shell = Object.prototype.hasOwnProperty.call(shells, componentId) ? shells[componentId] : void 0;
+      const shell = ownEntry(shells, componentId);
       if (shell === null) {
         continue;
       }
-      const previous = existing[componentId];
-      if (shell === void 0) {
+      const previous = existing.get(componentId);
+      if (shell === void 0 || isForbiddenRecordKey(componentId)) {
         if (previous) {
           next.push(previous);
         }
@@ -1878,16 +2003,16 @@ function applyUIParts(document, parts) {
     }
   }
   if (parts.surfaces) {
-    const existing = indexById(document.surfaces);
+    const existing = recordsById(document.surfaces);
     const records = parts.surfaces;
     const order = parts.surfaceOrder ?? Object.keys(records);
     const next = [];
     for (const surfaceId of order) {
-      const record = Object.prototype.hasOwnProperty.call(records, surfaceId) ? records[surfaceId] : void 0;
+      const record = ownEntry(records, surfaceId);
       if (record === null) {
         continue;
       }
-      const resolved = record ?? existing[surfaceId];
+      const resolved = (isForbiddenRecordKey(surfaceId) ? void 0 : record) ?? existing.get(surfaceId);
       if (resolved) {
         next.push(resolved);
       }
@@ -1929,20 +2054,20 @@ function writeRecordMap(target, delta) {
   for (const [id, record] of Object.entries(delta)) {
     if (record === null) {
       delete target[id];
-    } else {
+    } else if (!isForbiddenRecordKey(id)) {
       target[id] = record;
     }
   }
 }
-function indexById(list) {
-  const index = {};
+function recordsById(list) {
+  const index = /* @__PURE__ */ new Map();
   for (const entry of list ?? []) {
-    index[entry.id] = entry;
+    index.set(entry.id, entry);
   }
   return index;
 }
 
-// ../nls-kernel-beta/src/shared/live/ops.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/ops.ts
 function opBlockIds(op) {
   switch (op.op) {
     case "insert-block":
@@ -2110,7 +2235,7 @@ function opClaimKeys(op) {
   }
 }
 
-// ../nls-kernel-beta/src/shared/documents/documentPath.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/documentPath.ts
 var DocumentPathError = class extends Error {
   constructor(message) {
     super(message);
@@ -2231,7 +2356,7 @@ function literalMatchesParameter(text2, parameter) {
   return text2.startsWith(parameter.prefix) && text2.endsWith(parameter.suffix) && text2.length > parameter.prefix.length + parameter.suffix.length;
 }
 
-// ../nls-kernel-beta/src/shared/documents/registry.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/registry.ts
 var DocumentRegistrationError = class extends Error {
   constructor(message) {
     super(message);
@@ -2357,7 +2482,7 @@ function selectPattern(kind, patterns, parameters) {
 }
 var defaultRegistry = new DocumentRegistry();
 
-// ../nls-kernel-beta/src/shared/documents/specs/parseHelpers.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/parseHelpers.ts
 function isJsonObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2402,7 +2527,7 @@ function describe(value) {
   return `a ${typeof value}`;
 }
 
-// ../nls-kernel-beta/src/shared/documents/diff.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/diff.ts
 function countDocumentChanges(changes) {
   let count = 0;
   for (const change2 of changes) {
@@ -2451,7 +2576,7 @@ function buildDocumentDiff(changes, options) {
   };
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/diffHelpers.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/diffHelpers.ts
 function sameJsonValue(a, b) {
   if (Object.is(a, b)) {
     return true;
@@ -2544,7 +2669,7 @@ function change(path, kind, key, options = {}) {
   };
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/storyDiff.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyDiff.ts
 var LABEL = {
   renamed: "documentDiff.story.renamed",
   documentField: "documentDiff.story.documentField",
@@ -2797,12 +2922,12 @@ function presence(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../nls-kernel-beta/src/shared/utils/isRecord.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/isRecord.ts
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/mergeHelpers.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/mergeHelpers.ts
 function side(present, value) {
   return present ? { present: true, value } : { present: false };
 }
@@ -2938,7 +3063,7 @@ function stampOf(record, key) {
   return isRecord(record) ? record[key] : void 0;
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/storyMerge3.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyMerge3.ts
 var LABEL2 = {
   renamed: "documentDiff.story.renamed",
   documentField: "documentDiff.story.documentField",
@@ -3261,7 +3386,7 @@ function orderedSceneIds2(document) {
   }
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/story.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/story.ts
 var STORY_DOCUMENT_PATH = "editor/story/stories/<storyId>/storydoc.json";
 var STORY_DOCUMENT_PATTERN = compileDocumentPathPattern(STORY_DOCUMENT_PATH);
 var storyDocumentSpec = defineDocumentSpec({
@@ -3366,7 +3491,7 @@ function describe2(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/storyIndex.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyIndex.ts
 var STORY_INDEX_DOCUMENT_PATH = "editor/story/index.json";
 var storyIndexSpec = defineDocumentSpec({
   kind: "story-index",
@@ -3510,7 +3635,7 @@ function describe3(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../nls-kernel-beta/src/shared/documents/types.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/types.ts
 var DocumentCorruptError = class extends Error {
   kind;
   path;
@@ -3528,7 +3653,7 @@ var DocumentCorruptError = class extends Error {
   }
 };
 
-// ../nls-kernel-beta/src/shared/authority/storyFiles.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/authority/storyFiles.ts
 var STORY_LIBRARY_PATH = STORY_INDEX_DOCUMENT_PATH;
 function storyDocumentPath(storyId) {
   return storyDocumentRelativePath(storyId);
@@ -3578,7 +3703,7 @@ function jsonOf(text2, kind, path) {
   }
 }
 
-// ../nls-kernel-beta/src/shared/live/config.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/config.ts
 function insertLiveRecordBefore(list, entry, beforeId) {
   const index = beforeId === void 0 ? -1 : list.findIndex((item) => item.id === beforeId);
   if (index < 0) {
@@ -3589,7 +3714,39 @@ function insertLiveRecordBefore(list, entry, beforeId) {
   return next;
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/appTags.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/blobs.ts
+function bundlePathIsInside(path) {
+  if (path === "" || path.length > 512) {
+    return false;
+  }
+  if (path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:/.test(path)) {
+    return false;
+  }
+  const segments = path.split(/[\\/]/);
+  return segments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+function isLiveAssetBytes(bytes) {
+  if (bytes === null || typeof bytes !== "object") {
+    return false;
+  }
+  const said = bytes;
+  if (said.from === "trash") {
+    return true;
+  }
+  if (said.from === "asset") {
+    return typeof said.assetId === "string";
+  }
+  return said.from === "transfer" && Array.isArray(said.parts) && said.parts.every(isLiveAssetBytePart);
+}
+function isLiveAssetBytePart(part) {
+  if (part === null || typeof part !== "object") {
+    return false;
+  }
+  const { path, transferId, size, digest } = part;
+  return (path === null || typeof path === "string") && typeof transferId === "string" && typeof size === "number" && Number.isFinite(size) && size >= 0 && typeof digest === "string";
+}
+
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/appTags.ts
 var APP_TAGS_DOCUMENT_PATH = "editor/app-tags.json";
 var appTagsSpec = defineDocumentSpec({
   kind: "app-tags",
@@ -3693,7 +3850,7 @@ function presence2(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/assetGroups.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/assetGroups.ts
 var ASSET_GROUPS_DOCUMENT_PATH = "assets/assets.groups.<category>.json";
 var ASSET_GROUPS_PATTERN = compileDocumentPathPattern(ASSET_GROUPS_DOCUMENT_PATH);
 var assetGroupsSpec = defineDocumentSpec({
@@ -3728,7 +3885,7 @@ var assetGroupsSpec = defineDocumentSpec({
   })
 });
 
-// ../nls-kernel-beta/src/shared/documents/specs/assetSets.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/assetSets.ts
 var ASSET_SETS_DOCUMENT_PATH = "editor/asset-sets.json";
 var assetSetsSpec = defineDocumentSpec({
   kind: "asset-sets",
@@ -3749,7 +3906,7 @@ var assetSetsSpec = defineDocumentSpec({
   })
 });
 
-// ../nls-kernel-beta/src/shared/documents/specs/assetsMetadata.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/assetsMetadata.ts
 var ASSETS_METADATA_DOCUMENT_PATH = "assets/assets.metadata.<type>.json";
 var ASSETS_METADATA_PATTERN = compileDocumentPathPattern(ASSETS_METADATA_DOCUMENT_PATH);
 var LABEL5 = {
@@ -3867,7 +4024,7 @@ function byNameThenPath(a, b) {
   return leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0;
 }
 
-// ../nls-kernel-beta/src/shared/types/audioTrack.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/audioTrack.ts
 var AUDIO_TRACK_SCHEMA_VERSION = 2;
 var AUDIO_TRACK_ID_BGM = "bgm";
 var AUDIO_TRACK_ID_SOUND = "sound";
@@ -4051,7 +4208,7 @@ var CHANNEL_PREFERENCE_KEY = Object.freeze({
   voice: "voiceVolume"
 });
 
-// ../nls-kernel-beta/src/shared/documents/specs/audioTracks.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/audioTracks.ts
 var AUDIO_TRACKS_DOCUMENT_PATH = "editor/audio-tracks.json";
 var audioTracksSpec = defineDocumentSpec({
   kind: "audio-tracks",
@@ -4160,7 +4317,7 @@ function sharedOrder2(source, other) {
   return source.tracks.map((track) => track.id).filter((id) => known.has(id));
 }
 
-// ../nls-kernel-beta/src/shared/types/localization.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/localization.ts
 var LOCALIZATION_DOCUMENT_SCHEMA_VERSION = 1;
 var LOCALE_CODE_PATTERN = /^[A-Za-z0-9-]{1,35}$/;
 function isValidLocaleCode(code) {
@@ -4237,7 +4394,7 @@ function normalizeLocalizationKeysDocument(value) {
   return document;
 }
 
-// ../nls-kernel-beta/src/shared/types/typography.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/typography.ts
 var PROJECT_FONT_STACK_MAX = 16;
 function normalizeProjectFontStack(raw) {
   const source = Array.isArray(raw) ? raw : [];
@@ -4288,7 +4445,7 @@ function readLocales(raw) {
   return locales;
 }
 
-// ../nls-kernel-beta/src/shared/types/brand.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/brand.ts
 var BRAND_SCHEMA_VERSION = 3;
 function seedColor(id, value) {
   return Object.freeze({ id, value, builtin: true });
@@ -4399,7 +4556,7 @@ function migrateProjectBrandDocument(raw) {
   };
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/brand.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/brand.ts
 var BRAND_DOCUMENT_PATH = "editor/brand.json";
 var brandSpec = defineDocumentSpec({
   kind: "brand",
@@ -4469,7 +4626,7 @@ function diffBrand(base, head, options) {
   return buildDocumentDiff(rows, { tier: "semantic", limit: options.limit });
 }
 
-// ../nls-kernel-beta/src/shared/utils/characterAppearanceKinds.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/characterAppearanceKinds.ts
 var PUPPET_APPEARANCE_KINDS = ["puppet", "live2d", "spine"];
 var CHARACTER_APPEARANCE_KINDS = [
   "preset",
@@ -4483,12 +4640,12 @@ function isPuppetAppearanceKind(value) {
   return PUPPET_APPEARANCE_KINDS.includes(value);
 }
 
-// ../nls-kernel-beta/src/shared/types/character/model.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/character/model.ts
 function isPuppetAppearance(appearance) {
   return isPuppetAppearanceKind(appearance?.kind);
 }
 
-// ../nls-kernel-beta/src/shared/characters/characterStoreModel.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/characters/characterStoreModel.ts
 var CHARACTER_STORE_VERSION = 2;
 function isNewerCharacterStore(version) {
   return typeof version === "number" && Number.isFinite(version) && version > CHARACTER_STORE_VERSION;
@@ -4507,7 +4664,7 @@ function findUnreadableCharacterAppearance(characters) {
   return null;
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/charactersDiff.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/charactersDiff.ts
 var LABEL8 = {
   castOrder: "documentDiff.characters.castOrder",
   added: "documentDiff.characters.added",
@@ -4824,7 +4981,7 @@ function byNameThenPath2(a, b) {
   return leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0;
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/characters.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/characters.ts
 var CHARACTER_STORE_DOCUMENT_PATH = "editor/services/character.json";
 var charactersSpec = defineDocumentSpec({
   kind: "characters",
@@ -4874,7 +5031,7 @@ function describe4(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../nls-kernel-beta/src/shared/types/dictionary.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/dictionary.ts
 var PROJECT_DICTIONARY_SCHEMA_VERSION = 2;
 var DEFAULT_DICTIONARY_OPTIONS = {
   suggestReadings: true,
@@ -4987,7 +5144,7 @@ function migrateProjectDictionaryDocument(raw) {
   };
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/dictionary.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/dictionary.ts
 var DICTIONARY_DOCUMENT_PATH = "editor/dictionary.json";
 var dictionarySpec = defineDocumentSpec({
   kind: "dictionary",
@@ -5073,7 +5230,7 @@ function presence5(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../nls-kernel-beta/src/shared/types/dlc.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/dlc.ts
 var DLC_SCHEMA_VERSION = 1;
 var DLC_ID_MAX_LENGTH = 48;
 var DLC_ID_PATTERN = /^[a-z][a-z0-9_-]*$/;
@@ -5128,7 +5285,7 @@ function migrateProjectDlcDocument(raw) {
   };
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/dlc.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/dlc.ts
 var DLC_DOCUMENT_PATH = "editor/dlc.json";
 var dlcSpec = defineDocumentSpec({
   kind: "dlc",
@@ -5149,7 +5306,7 @@ var dlcSpec = defineDocumentSpec({
   })
 });
 
-// ../nls-kernel-beta/src/shared/documents/specs/localization.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/localization.ts
 var LOCALIZATION_DOCUMENT_PATH = "editor/localization/<locale>.json";
 var LOCALIZATION_DOCUMENT_PATTERN = compileDocumentPathPattern(LOCALIZATION_DOCUMENT_PATH);
 var LABEL10 = {
@@ -5248,7 +5405,7 @@ function presence6(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/localizationKeys.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/localizationKeys.ts
 var LOCALIZATION_KEYS_DOCUMENT_PATH = "editor/localization/keys.json";
 var localizationKeysSpec = defineDocumentSpec({
   kind: "localization-keys",
@@ -5286,7 +5443,7 @@ function merge3LocalizationKeys(base, mine, theirs) {
   };
 }
 
-// ../nls-kernel-beta/src/shared/types/ui-editor/widgetInheritance.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/widgetInheritance.ts
 var WIDGET_TYPE_PARENTS = {
   "nl.dialog.sentence": "nl.text",
   "nl.nvl.texts": "nl.text",
@@ -5324,19 +5481,19 @@ function listWidgetTypesOf(base) {
   return types;
 }
 
-// ../nls-kernel-beta/src/shared/types/ui-editor/list.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/list.ts
 var UI_LIST_LIKE_WIDGET_TYPES = listWidgetTypesOf("nl.list");
 var UI_LIST_SCROLL_METRICS_AT_REST = Object.freeze({ offset: 0, maxOffset: 0, progress: 1 });
 
-// ../nls-kernel-beta/src/shared/types/ui-editor/document.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/document.ts
 var UI_DOCUMENT_SCHEMA_VERSION = 14;
 var UI_PARENT_CAPABLE_ELEMENT_TYPES = /* @__PURE__ */ new Set(["nl.root", "nl.container", "nl.button", "nl.slider", "nl.switch", ...UI_LIST_LIKE_WIDGET_TYPES]);
 var UI_USER_CHILD_PARENT_ELEMENT_TYPES = /* @__PURE__ */ new Set(["nl.root", "nl.container", "nl.button", ...UI_LIST_LIKE_WIDGET_TYPES]);
 
-// ../nls-kernel-beta/src/shared/constants/ui-editor.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/constants/ui-editor.ts
 var MAIN_APP_SURFACE_ID = "narraleaf-studio:main-surface";
 
-// ../nls-kernel-beta/src/shared/types/ui-editor/entrySurface.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/entrySurface.ts
 function resolveEntrySurface(document) {
   const pages = (document?.surfaces ?? []).filter(isAppSurface);
   const named = typeof document?.entrySurfaceId === "string" && document.entrySurfaceId ? pages.find((surface) => surface.id === document.entrySurfaceId) : void 0;
@@ -5346,7 +5503,7 @@ function isAppSurface(surface) {
   return surface.kind === "appSurface";
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/uiDocumentDiff.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiDocumentDiff.ts
 var LABEL12 = {
   renamed: "documentDiff.uiDocument.renamed",
   entryPage: "documentDiff.uiDocument.entryPage",
@@ -5695,7 +5852,7 @@ var RankedRows = class {
   }
 };
 
-// ../nls-kernel-beta/src/shared/documents/specs/uiDocument.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiDocument.ts
 var UI_DOCUMENT_PATH = "editor/ui/uidoc.json";
 var uiDocumentSpec = defineDocumentSpec({
   kind: "ui-document",
@@ -5749,13 +5906,13 @@ function describe5(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../nls-kernel-beta/src/shared/types/blueprint/schema.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/blueprint/schema.ts
 var BLUEPRINT_DOCUMENT_SCHEMA_VERSION = 14;
 
-// ../nls-kernel-beta/src/shared/types/ui-editor/graph.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/graph.ts
 var UI_GRAPH_DOCUMENT_SCHEMA_VERSION = 2;
 
-// ../nls-kernel-beta/src/shared/documents/specs/uiGraphsDiff.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiGraphsDiff.ts
 var LABEL13 = {
   ownerRecord: "documentDiff.uiGraphs.ownerRecord",
   blueprintAdded: "documentDiff.uiGraphs.blueprintAdded",
@@ -6088,7 +6245,7 @@ function declaredOrder(graphs, orderKey, shared) {
   return Array.isArray(declared) ? declared.filter((id) => typeof id === "string" && shared.has(id)) : [];
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/uiGraphs.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiGraphs.ts
 var UI_GRAPHS_DOCUMENT_PATH = "editor/ui/uigraphs.json";
 var uiGraphsSpec = defineDocumentSpec({
   kind: "ui-graphs",
@@ -6135,10 +6292,10 @@ function describe6(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../nls-kernel-beta/src/shared/types/variables/registry.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/variables/registry.ts
 var VARIABLE_REGISTRY_SCHEMA_VERSION = 2;
 
-// ../nls-kernel-beta/src/shared/variables/variableRegistryModel.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/variables/variableRegistryModel.ts
 function normalizePersistentValueType(valueType) {
   return valueType === "boolean" || valueType === "number" || valueType === "string" ? valueType : "json";
 }
@@ -6180,7 +6337,7 @@ function migrateVariableRegistryToLatest(raw) {
   };
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/variables.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/variables.ts
 var VARIABLE_REGISTRY_DOCUMENT_PATH = "editor/variables.json";
 var variableRegistrySpec = defineDocumentSpec({
   kind: "variables",
@@ -6278,7 +6435,7 @@ function diffVariableRegistry(base, head, options) {
   return buildDocumentDiff(rows, { tier: "semantic", limit: options.limit });
 }
 
-// ../nls-kernel-beta/src/shared/types/voice.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/voice.ts
 var VOICE_DOCUMENT_SCHEMA_VERSION = 1;
 function createEmptyVoiceDocument(locale) {
   return {
@@ -6304,18 +6461,18 @@ function normalizeVoiceDocument(value, locale) {
     if (typeof unit.assetId !== "string" || !unit.assetId) {
       continue;
     }
-    document.units[unitId] = {
+    defineEntry(document.units, unitId, {
       assetId: unit.assetId,
       sourceHash: typeof unit.sourceHash === "string" ? unit.sourceHash : "",
       status: unit.status === "approved" ? "approved" : "linked",
       ...typeof unit.duration === "number" && Number.isFinite(unit.duration) ? { duration: unit.duration } : {},
       ...typeof unit.note === "string" && unit.note ? { note: unit.note } : {}
-    };
+    });
   }
   return document;
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/voice.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/voice.ts
 var VOICE_DOCUMENT_PATH = "editor/voice/<locale>.json";
 var VOICE_DOCUMENT_PATTERN = compileDocumentPathPattern(VOICE_DOCUMENT_PATH);
 var voiceDocumentSpec = defineDocumentSpec({
@@ -6335,7 +6492,7 @@ var voiceDocumentSpec = defineDocumentSpec({
   })
 });
 
-// ../nls-kernel-beta/src/shared/live/sharedDocuments.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/sharedDocuments.ts
 function liveDocumentPath(document) {
   switch (document.doc) {
     case "story":
@@ -6373,7 +6530,7 @@ function liveDocumentPath(document) {
   }
 }
 
-// ../nls-kernel-beta/src/shared/live/characterSweep.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/characterSweep.ts
 function sweepSpeakerName(stories, characterId, speakerName) {
   const touched = [];
   for (const { storyId, rows } of located(stories, characterId)) {
@@ -6449,10 +6606,10 @@ function read(stories, storyId) {
   }
 }
 
-// ../nls-kernel-beta/src/shared/utils/atomicWriteTemp.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/atomicWriteTemp.ts
 var ATOMIC_WRITE_TEMP_PATTERN = /\.nltmp$/;
 
-// ../nls-kernel-beta/src/shared/vcs/workingSet.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/vcs/workingSet.ts
 var ROOT_EXCLUDED_DIRECTORIES = [
   /** Build output. */
   "dist",
@@ -6488,21 +6645,47 @@ var EXCLUDED_NAMES = /* @__PURE__ */ new Set([
    */
   "node_modules"
 ]);
-function isVersioned(repositoryRelativePath) {
-  const segments = splitRelative(repositoryRelativePath);
+function versioned(segments, names, roots) {
   if (segments.length === 0) return false;
-  if (segments.some((segment) => segment === ".." || EXCLUDED_NAMES.has(segment))) return false;
+  if (segments.some((segment) => segment === ".." || names.has(segment))) return false;
   const relative = segments.join("/");
   if (ATOMIC_WRITE_TEMP_PATTERN.test(relative)) return false;
-  return !ROOT_EXCLUDED_DIRECTORIES.some(
-    (directory) => relative === directory || relative.startsWith(`${directory}/`)
-  );
+  return !roots.some((directory) => relative === directory || relative.startsWith(`${directory}/`));
+}
+var IGNORED_BY_HFS = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+function foldSegment(segment) {
+  return segment.replace(IGNORED_BY_HFS, "").normalize("NFC").toLowerCase().toUpperCase().toLowerCase().replace(/[. ]+$/, "");
+}
+function foldPath(repositoryRelativePath) {
+  return splitRelative(repositoryRelativePath).map(foldSegment).join("/");
+}
+function isShortNameShape(segment) {
+  const dot = segment.indexOf(".");
+  const base = dot < 0 ? segment : segment.slice(0, dot);
+  const extension = dot < 0 ? "" : segment.slice(dot + 1);
+  return base.length <= 8 && /^[^~]+~\d+$/.test(base) && extension.length <= 3 && !extension.includes(".");
+}
+var WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00b9\u00b2\u00b3])$/i;
+function isRespelledSegment(segment) {
+  if (/[\u0000-\u001f\u007f-\u009f:]/.test(segment) || /[. ]$/.test(segment)) return true;
+  return isShortNameShape(segment) || WINDOWS_DEVICE_NAME.test(segment.split(".")[0].replace(/ +$/, ""));
+}
+var FOLDED_EXCLUDED_NAMES = new Set([...EXCLUDED_NAMES].map(foldSegment));
+var FOLDED_ROOT_EXCLUDED_DIRECTORIES = ROOT_EXCLUDED_DIRECTORIES.map(foldPath);
+function isPortableVersionedPath(repositoryRelativePath) {
+  if (typeof repositoryRelativePath !== "string") return false;
+  const segments = splitRelative(repositoryRelativePath);
+  if (segments.join("/") !== repositoryRelativePath || segments.some(isRespelledSegment)) return false;
+  if (!versioned(segments, EXCLUDED_NAMES, ROOT_EXCLUDED_DIRECTORIES)) return false;
+  const folded = segments.map(foldSegment);
+  if (folded.some((segment) => segment === "" || segment === ".")) return false;
+  return versioned(folded, FOLDED_EXCLUDED_NAMES, FOLDED_ROOT_EXCLUDED_DIRECTORIES);
 }
 function splitRelative(repositoryRelativePath) {
   return repositoryRelativePath.split(/[\\/]+/).filter((segment) => segment.length > 0 && segment !== ".");
 }
 
-// ../nls-kernel-beta/src/shared/types/storyComments.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/storyComments.ts
 var STORY_COMMENTS_SCHEMA_VERSION = 1;
 var STORY_COMMENT_EXCERPT_MAX = 120;
 function isRecord2(value) {
@@ -6595,7 +6778,7 @@ function normalizeStoryCommentsDocument(raw) {
   return { schemaVersion: STORY_COMMENTS_SCHEMA_VERSION, threads };
 }
 
-// ../nls-kernel-beta/src/shared/documents/specs/storyComments.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyComments.ts
 var STORY_COMMENTS_DOCUMENT_PATH = "editor/story-comments.json";
 var storyCommentsSpec = defineDocumentSpec({
   kind: "story-comments",
@@ -6615,7 +6798,7 @@ var storyCommentsSpec = defineDocumentSpec({
   })
 });
 
-// ../nls-kernel-beta/src/shared/authority/project.ts
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/authority/project.ts
 function isHeldFile(value) {
   return typeof value === "object" && value !== null && value.$file === 1;
 }
@@ -6642,11 +6825,25 @@ var PROJECT_SPECS = [
 var PATTERNS = PROJECT_SPECS.flatMap(
   (spec) => spec.paths.map((path) => ({ pattern: compileDocumentPathPattern(path), spec }))
 );
+var FOLDED_PATTERNS = PROJECT_SPECS.flatMap(
+  (spec) => spec.paths.map((path) => ({ pattern: compileDocumentPathPattern(foldPath(path)), spec }))
+);
+function specsMatching(patterns, path) {
+  try {
+    return patterns.filter((entry) => matchDocumentPath(entry.pattern, path) !== null).map((entry) => entry.spec);
+  } catch {
+    return [];
+  }
+}
 function specFor(path) {
-  return PATTERNS.find((entry) => matchDocumentPath(entry.pattern, path) !== null)?.spec;
+  return path.includes("\\") ? void 0 : specsMatching(PATTERNS, path)[0];
+}
+function reservedKinds(path) {
+  const exact = new Set(specsMatching(PATTERNS, path));
+  return specsMatching(FOLDED_PATTERNS, foldPath(path)).filter((spec) => !exact.has(spec)).map((spec) => spec.kind);
 }
 function isProjectDocumentPath(path) {
-  return specFor(path) !== void 0;
+  return specFor(path) !== void 0 && reservedKinds(path).length === 0;
 }
 var PROJECT_AREAS = ["story", "characters", "assets", "ui", "localization", "config"];
 var AREA_BY_KIND = {
@@ -6666,35 +6863,54 @@ var AREA_BY_KIND = {
   "dictionary": "localization"
 };
 function projectAreaOf(path) {
-  const kind = specFor(path)?.kind;
-  const byKind = kind === void 0 ? void 0 : AREA_BY_KIND[kind];
-  if (byKind !== void 0) {
-    return byKind;
+  for (const kind of [specFor(path)?.kind, ...reservedKinds(path)]) {
+    const byKind = kind === void 0 ? void 0 : ownEntry(AREA_BY_KIND, kind);
+    if (byKind !== void 0) {
+      return byKind;
+    }
   }
-  if (path.startsWith("editor/story/") || path === "editor/transform-presets.json") {
+  const folded = foldPath(path);
+  if (folded.startsWith("editor/story/") || folded === "editor/transform-presets.json") {
     return "story";
   }
-  if (path.startsWith("assets/") || path.startsWith("editor/assets/")) {
+  if (folded.startsWith("assets/") || folded.startsWith("editor/assets/")) {
     return "assets";
   }
-  if (path.startsWith("editor/ui/")) {
+  if (folded.startsWith("editor/ui/")) {
     return "ui";
   }
-  if (path.startsWith("editor/localization/") || path.startsWith("editor/voice/")) {
+  if (folded.startsWith("editor/localization/") || folded.startsWith("editor/voice/")) {
     return "localization";
   }
   return "config";
 }
 var ASSET_CONTENT_ROOT = "assets/content";
 function isTeamFilePath(path) {
-  if (!isVersioned(path) || path.includes("\\") || path.startsWith("/") || path === ".loreignore") {
+  if (!isPortableVersionedPath(path) || !travelsAsFile(path)) {
     return false;
   }
-  if (path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
+  const folded = foldPath(path);
+  if (NEVER_PUT_WHOLE.has(folded) || reservedKinds(path).length > 0) {
+    return false;
+  }
+  return folded === path || travelsAsFile(folded) && handlingOf(folded) === handlingOf(path);
+}
+function handlingOf(path) {
+  const kind = specFor(path)?.kind;
+  if (kind !== void 0) {
+    return `document:${kind}`;
+  }
+  return path === ASSET_CONTENT_ROOT || path.startsWith(`${ASSET_CONTENT_ROOT}/`) ? "asset-content" : "file";
+}
+function travelsAsFile(path) {
+  if (path === ".loreignore" || path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
     return false;
   }
   return specFor(path)?.kind !== "story";
 }
+var NEVER_PUT_WHOLE = new Set(
+  [".loreignore", STORY_COMMENTS_DOCUMENT_PATH, STORY_LIBRARY_FILE].map(foldPath)
+);
 function isWholeFilePath(path) {
   return isTeamFilePath(path) && !isProjectDocumentPath(path) && path !== ASSET_CONTENT_ROOT && !path.startsWith(`${ASSET_CONTENT_ROOT}/`);
 }
@@ -6903,6 +7119,10 @@ function applyCharacters(view, path, op) {
   switch (op.op) {
     case "create-character": {
       const record = op.character;
+      if (isForbiddenRecordKey(record.profile.id)) {
+        changed = false;
+        break;
+      }
       const at = find(record.profile.id);
       if (at >= 0) {
         characters[at] = record;
@@ -6935,6 +7155,10 @@ function applyCharacters(view, path, op) {
       break;
     }
     case "set-character-group": {
+      if (isForbiddenRecordKey(op.groupId) || isForbiddenRecordKey(op.group.id)) {
+        changed = false;
+        break;
+      }
       const groups = { ...store.groups ?? {} };
       groups[op.groupId] = { ...op.group };
       store.groups = groups;
@@ -6978,7 +7202,7 @@ function applyUnitsOpToDocument(document, op) {
     if (entry.unit === null) {
       delete units[entry.unitId];
     } else {
-      units[entry.unitId] = entry.unit;
+      defineEntry(units, entry.unitId, entry.unit);
     }
   }
   document.units = units;
@@ -7009,10 +7233,11 @@ function applyLocalizationKeyOpToDocument(document, op) {
   const keys = { ...document.keys ?? {} };
   switch (op.op) {
     case "set-key":
+      if (!isValidLocalizationKeyName(op.name)) return false;
       keys[op.name] = op.definition;
       break;
     case "remove-key":
-      if (!(op.name in keys)) return false;
+      if (ownEntry(keys, op.name) === void 0) return false;
       delete keys[op.name];
       break;
     default:
@@ -7030,14 +7255,15 @@ function applyVariableOpToDocument(registry, op) {
   const entries = registry.entries ?? (registry.entries = {});
   switch (op.op) {
     case "create-variable":
+      if (isForbiddenRecordKey(op.entry.id)) return false;
       entries[op.entry.id] = { ...op.entry };
       return true;
     case "update-variable":
-      if (!entries[op.variableId]) return false;
+      if (isForbiddenRecordKey(op.variableId) || !ownEntry(entries, op.variableId)) return false;
       entries[op.variableId] = { ...op.entry };
       return true;
     case "delete-variable":
-      if (!entries[op.variableId]) return false;
+      if (!ownEntry(entries, op.variableId)) return false;
       delete entries[op.variableId];
       return true;
     default:
@@ -7254,13 +7480,14 @@ function applyAssets(view, path, op) {
   switch (op.op) {
     case "update-asset":
     case "replace-asset-content":
-      if (!records[op.assetId]) return { changed: false, touched: [] };
+      if (op.op === "replace-asset-content" && !isLiveAssetBytes(op.bytes)) return { changed: false, touched: [] };
+      if (isForbiddenRecordKey(op.assetId) || !ownEntry(records, op.assetId)) return { changed: false, touched: [] };
       records[op.assetId] = { ...op.record };
       break;
     case "move-assets": {
       let moved = false;
       for (const move of op.moves) {
-        const record = records[move.assetId];
+        const record = ownEntry(records, move.assetId);
         if (!record) continue;
         if (move.groupId === null) delete record.groupId;
         else record.groupId = move.groupId;
@@ -7273,7 +7500,7 @@ function applyAssets(view, path, op) {
       let created = false;
       for (const create of op.creates) {
         const record = create.record;
-        if (typeof record.id !== "string" || records[record.id]) continue;
+        if (typeof record.id !== "string" || isForbiddenRecordKey(record.id) || ownEntry(records, record.id) || !isLiveAssetBytes(create.bytes)) continue;
         records[record.id] = { ...record };
         created = true;
       }
@@ -7283,7 +7510,7 @@ function applyAssets(view, path, op) {
     case "delete-assets": {
       let deleted = false;
       for (const assetId of op.assetIds) {
-        if (records[assetId]) {
+        if (ownEntry(records, assetId)) {
           delete records[assetId];
           deleted = true;
         }
@@ -7309,26 +7536,28 @@ function applyAssetFolders(view, category, path, op) {
   if (view.get(path) === void 0) view.set(path, folders);
   switch (op.op) {
     case "set-asset-folder":
+      if (isForbiddenRecordKey(op.folderId)) return { changed: false, touched: [] };
       folders[op.folderId] = { ...op.folder };
       return { changed: true, touched: [path] };
     case "delete-asset-folder": {
       const doomed = /* @__PURE__ */ new Set([op.folderId]);
       if (op.recursive) {
-        let grew = true;
-        while (grew) {
-          grew = false;
-          for (const folder of Object.values(folders)) {
-            const id = folder.id;
-            const parent = folder.parentGroupId;
-            if (typeof id === "string" && typeof parent === "string" && doomed.has(parent) && !doomed.has(id)) {
-              doomed.add(id);
-              grew = true;
-            }
+        const inside = /* @__PURE__ */ new Map();
+        for (const folder of Object.values(folders)) {
+          const id = folder.id;
+          const parent = folder.parentGroupId;
+          if (typeof id === "string" && typeof parent === "string") {
+            const children = inside.get(parent);
+            if (children === void 0) inside.set(parent, [id]);
+            else children.push(id);
           }
+        }
+        for (const id of doomed) {
+          for (const child of inside.get(id) ?? []) doomed.add(child);
         }
       }
       const touched = [path];
-      for (const type of ASSET_CATEGORY_TYPE_NAMES[category] ?? []) {
+      for (const type of ownEntry(ASSET_CATEGORY_TYPE_NAMES, category) ?? []) {
         const shardPath = liveDocumentPath({ doc: "assets", assetType: type });
         const records = view.get(shardPath);
         if (records === void 0) continue;
@@ -7347,14 +7576,14 @@ function applyAssetFolders(view, category, path, op) {
     case "restore-asset-folder": {
       const touched = [path];
       for (const folder of op.folders) {
-        if (typeof folder.id === "string") folders[folder.id] = { ...folder };
+        if (typeof folder.id === "string" && !isForbiddenRecordKey(folder.id)) folders[folder.id] = { ...folder };
       }
       for (const { assetType, record } of op.assets) {
         const shardPath = liveDocumentPath({ doc: "assets", assetType });
         const records = view.get(shardPath) ?? {};
         if (view.get(shardPath) === void 0) view.set(shardPath, records);
         const id = record.id;
-        if (typeof id === "string") {
+        if (typeof id === "string" && !isForbiddenRecordKey(id)) {
           records[id] = { ...record };
           touched.push(shardPath);
         }
@@ -7367,23 +7596,45 @@ function applyAssetFolders(view, category, path, op) {
 }
 function assetBytesOf(op) {
   const found = [];
+  const name = (assetType, assetId, bytes) => {
+    if (typeof assetId !== "string" || !isLiveAssetBytes(bytes) || bytes.from !== "transfer") return;
+    if (!bytes.parts.every((part) => part.path === null || bundlePathIsInside(part.path))) return;
+    for (const part of bytes.parts) found.push(assetPartOf(assetType, assetId, part));
+  };
   if (op.op === "create-assets") {
-    for (const create of op.creates) {
-      const id = create.record.id;
-      if (create.bytes.from === "transfer" && typeof id === "string") {
-        for (const part of create.bytes.parts) found.push({ assetType: op.assetType, assetId: id, ...part });
-      }
+    const creates = Array.isArray(op.creates) ? op.creates : [];
+    for (const create of creates) {
+      if (create === null || typeof create !== "object") continue;
+      const { record, bytes } = create;
+      name(op.assetType, record === null || typeof record !== "object" ? void 0 : record.id, bytes);
     }
-  } else if (op.op === "replace-asset-content" && op.bytes.from === "transfer") {
-    for (const part of op.bytes.parts) found.push({ assetType: op.assetType, assetId: op.assetId, ...part });
+  } else if (op.op === "replace-asset-content") {
+    name(op.assetType, op.assetId, op.bytes);
   }
   return found;
 }
+function assetPartOf(assetType, assetId, part) {
+  return { assetType, assetId, transferId: part.transferId, path: part.path, size: part.size, digest: part.digest };
+}
 function fileBytesOf(document, op) {
-  if (document.doc !== "file" || op.op !== "put-file" || op.content === null || !("blob" in op.content)) {
+  if (document.doc !== "file" || op.op !== "put-file" || op.content === null || typeof op.content !== "object" || !("blob" in op.content)) {
     return void 0;
   }
-  return { path: document.path, ...op.content.blob };
+  const transfer = fileTransferOf(op.content.blob);
+  return transfer === null ? void 0 : { path: document.path, ...transfer };
+}
+function fileTransferOf(blob) {
+  if (blob === null || typeof blob !== "object" || Array.isArray(blob)) {
+    return null;
+  }
+  const { transferId, digest, size } = blob;
+  if (typeof transferId !== "string" || typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest) || typeof size !== "number" || !Number.isInteger(size) || size < 0) {
+    return null;
+  }
+  if (Object.keys(blob).some((key) => key !== "transferId" && key !== "digest" && key !== "size")) {
+    return null;
+  }
+  return { transferId, digest, size };
 }
 function applyPutFile(view, path, op) {
   if (!isTeamFilePath(path)) {
@@ -7403,11 +7654,11 @@ function applyPutFile(view, path, op) {
     }
     next = parseProjectFile(path, content.data);
   } else if ("blob" in content) {
-    const blob = content.blob;
-    if (blob === null || typeof blob !== "object" || typeof blob.transferId !== "string" || typeof blob.digest !== "string" || !/^[0-9a-f]{64}$/.test(blob.digest) || typeof blob.size !== "number" || !Number.isInteger(blob.size) || blob.size < 0) {
+    const blob = fileTransferOf(content.blob);
+    if (blob === null) {
       throw new Error(`a file's transfer is malformed: ${path}`);
     }
-    next = { $file: 1, blob: { transferId: blob.transferId, digest: blob.digest, size: blob.size } };
+    next = { $file: 1, blob };
   } else {
     if (content.encoding !== "utf8" && content.encoding !== "base64" || typeof content.data !== "string") {
       throw new Error(`a file's content is malformed: ${path}`);
@@ -7432,8 +7683,8 @@ function unknownVerb(op) {
   return new Error(`this kernel does not know the operation ${JSON.stringify(op.op)}`);
 }
 
-// ../nls-kernel-beta/src/shared/authority/kernel.ts
-var KERNEL_VERSION = 4;
+// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/authority/kernel.ts
+var KERNEL_VERSION = 5;
 export {
   ASSET_CONTENT_ROOT,
   KERNEL_VERSION,

@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased]
+
+**Upgrade Studio and the server together.** This server applies edits with
+Studio's kernel 5. A Studio on kernel 4 does not sync a team project's documents
+with it, and a Studio on kernel 5 does not sync with an earlier server: the two
+would apply the same edit differently. Files and versions are still read.
+
+### _Changes_
+
+- **A path is shared as a file only if every machine reads it as the same
+  file.** The kernel now asks this itself, of the path as Windows and macOS
+  would resolve it: no short name Windows gives a long one (`NOTES~1.TXT`), no
+  name kept for a device (`aux.ts`), no colon, no trailing dot or space, nothing
+  a disk that ignores case would read as a folder a project leaves out
+  (`Dist`, `.Git`), as a document or as where an asset's bytes are kept. A
+  file already in a project at such a path stays in its repository and is no
+  longer carried between Studios; rename it to share it again.
+- **A file's area is read without regard to case.** `Editor/story/notes.txt` is
+  in the story area, and a member kept to some areas is held to that.
+- **An asset is made only with a word about where its bytes come from**: a
+  transfer, another asset, or the trash. An edit that says anything else, or a
+  transfer part that does not say which file of the asset it is, is refused
+  with the reason.
+- **A whole file's transfer is its id, its digest and its size.** An edit whose
+  transfer carries anything more is refused. One already in a project's log is
+  not applied when the project is next opened, and owes no bytes.
+
 ## [1.1.6]
 
 A server on which accounts are not members of each other's projects should

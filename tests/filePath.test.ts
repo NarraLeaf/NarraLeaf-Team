@@ -9,7 +9,7 @@ import {
   fileNameFault,
   reachesRepositoryState,
 } from "../src/authority/filePath.js";
-import { isTeamFilePath } from "../studio-kernel/vendor/kernel.js";
+import { isTeamFilePath, projectAreaOf } from "../studio-kernel/vendor/kernel.js";
 
 /** Paths an honest Studio sends: every one of them has to stay a path a file may be put at. */
 const HONEST = [
@@ -128,12 +128,15 @@ describe("a path that is another path on a file system that ignores case", () =>
       "scripts/.NarraLeaf/host.d.ts",
       ".LoreIgnore",
       "notes.NLTMP",
-      // And a file is in the area its path says, not in another one under a capital letter.
+      // Nor is where an asset's bytes are kept, which is not a plain file's place.
       "Assets/content/ab/12/cd34",
-      "Editor/story/notes.txt",
     ]) {
       expect({ path, fault: fileAliasFault(path) !== undefined }).toEqual({ path, fault: true });
     }
+    // A plain file under a capital is one the kernel shares, and from kernel 5 it is in the area a
+    // disk that ignores case puts it in - so whoever is kept to some areas is held to that one.
+    expect(fileAliasFault("Editor/story/notes.txt")).toBeUndefined();
+    expect(projectAreaOf("Editor/story/notes.txt")).toBe("story");
   });
 });
 
