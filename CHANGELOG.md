@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.7]
+
+Every server should upgrade. A file whose path differed from an existing file's
+only in its capitals could be put into a project, and the existing file was
+then removed for everybody: a Studio on Linux does this by saving a file.
 
 ### _Fixes_
 

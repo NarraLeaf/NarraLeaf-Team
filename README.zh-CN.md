@@ -44,7 +44,7 @@ Team 保存团队共同处理的项目，签发 Studio 登录所用的身份，�
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.1.6
+    image: ghcr.io/narraleaf/team:1.1.7
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
