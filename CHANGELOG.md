@@ -3,9 +3,10 @@
 ## [Unreleased]
 
 **Upgrade Studio and the server together.** This server applies edits with
-Studio's kernel 5. A Studio on kernel 4 does not sync a team project's documents
-with it, and a Studio on kernel 5 does not sync with an earlier server: the two
-would apply the same edit differently. Files and versions are still read.
+Studio's kernel 5, which Studio has from 2.0.0-Beta.2. A Studio on kernel 4
+(2.0.0-Beta) does not sync a team project's documents with it, and a Studio on
+kernel 5 does not sync with an earlier server: the two would apply the same edit
+differently. Files and versions are still read.
 
 ### _Changes_
 
