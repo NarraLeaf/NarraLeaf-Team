@@ -703,11 +703,5 @@ names a directory they may install into:
 NLTEAM_TEST_LORESERVER_ROOT=/tmp/nlteam-it npm test
 ```
 
-Reading covers more when `NLTEAM_TEST_LORE_CLI` also names Epic's `lore`
-executable: with it the test puts a project into a repository and reads it back,
-which is the half of it a repository nobody has pushed to cannot reach. Team
-binds no verb that writes a revision and is not going to grow one for a test.
-
-```sh
-NLTEAM_TEST_LORESERVER_ROOT=/tmp/nlteam-it NLTEAM_TEST_LORE_CLI=/opt/lore/lore npm test
-```
+The project the reading test reads back is one Team commits itself, so nothing
+but the server is needed.
