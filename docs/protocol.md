@@ -420,6 +420,9 @@ operator, see
 | `reviews.list` | `reviews` | One `project`'s review requests, or (without one) those the caller asked for or is asked; open and changes-requested ones unless `includeClosed`. |
 | `reviews.create` | `reviews` | Ask `reviewer` (a member, not oneself) to review `toRevision` (and optionally from `fromRevision`), with a `title` and `note`. Viewers may not ask. Notifies the reviewer (`review-requested`). |
 | `reviews.update` | `reviews` | The reviewer gives a verdict, `approved` or `changes` with an optional `verdictNote`, and may change it; the requester `withdrawn`s or re-`open`s. A new verdict notifies the requester (`review-answered`). The line-by-line part is ordinary threads. |
+| `approvals.list` | `approvals` | Where each scene and asset of a `project` stands: `target` (`scene:{id}` or `asset:{id}`), `status` (`draft`, `pending`, `approved` or `changes`), who moved it, when, and their `note`. |
+| `approvals.set` | `approvals` | Move one `target` to a `status`, with a `note`. Owners and editors move to `draft` and `pending`, owners and reviewers to `approved` and `changes`, and `changes` needs its `note`. `title` is what the caller calls the scene or asset, for the people told of it. Moving to `pending` notifies the project's owners and reviewers (`review-requested`), a verdict notifies whoever asked (`review-answered`), and both have the target as `ref`. |
+| `approvals.history` | `approvals` | Every move of one `target`, oldest first. |
 | `milestones.list` | `milestones` | One project's milestones, newest first. |
 | `milestones.create` | `milestones` | Put a `name` (unique in the project) on a `revision`. Owners and editors. |
 | `milestones.delete` | `milestones` | Whoever named it, or an owner. |

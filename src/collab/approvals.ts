@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { integerColumn, optionalTextColumn, textColumn, type Row } from "../identity/database.js";
 import { findUserById, type UserRecord } from "../identity/users.js";
-import { maySeeProject, projectRole } from "../projects/members.js";
+import { listProjectMembers, maySeeProject, projectRole } from "../projects/members.js";
 import { TEAM_APPROVAL_STATUSES, type TeamApproval, type TeamApprovalStatus } from "../team/protocol.js";
 import { each, fitting } from "./budget.js";
 
@@ -99,6 +99,31 @@ export function approvalHistory(database: DatabaseSync, viewer: UserRecord, proj
     .prepare("SELECT * FROM approval_history WHERE project_id = ? AND target = ? ORDER BY id DESC LIMIT ?")
     .iterate(projectId, target, HISTORY_READ) as Iterable<Row>;
   return fitting(each(rows, toRecord)).reverse();
+}
+
+/**
+ * Who a move is news to. A piece put up for review waits on everybody who may
+ * decide, and a verdict is for whoever last put it up; going back to draft is
+ * nobody's.
+ */
+export function approvalAudience(database: DatabaseSync, approval: ApprovalRecord): string[] {
+  if (approval.status === "pending") {
+    return listProjectMembers(database, approval.projectId)
+      .filter((member) => member.role === "owner" || member.role === "reviewer")
+      .map((member) => member.userId);
+  }
+  if (approval.status === "draft") return [];
+  const asked = database
+    .prepare("SELECT by_id FROM approval_history WHERE project_id = ? AND target = ? AND status = 'pending' ORDER BY id DESC LIMIT 1")
+    .get(approval.projectId, approval.target) as Row | undefined;
+  const by = asked === undefined ? undefined : optionalTextColumn(asked, "by_id");
+  return by === undefined ? [] : [by];
+}
+
+/** Where a target stands now, or undefined for one never moved. */
+export function approvalStatus(database: DatabaseSync, projectId: string, target: string): TeamApprovalStatus | undefined {
+  const row = database.prepare("SELECT * FROM approvals WHERE project_id = ? AND target = ?").get(projectId, target);
+  return row === undefined ? undefined : toRecord(row as Row).status;
 }
 
 /**
