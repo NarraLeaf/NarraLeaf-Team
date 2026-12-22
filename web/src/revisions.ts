@@ -29,6 +29,11 @@ export function messageTitle(message: string): string {
   return /^Restored [0-9a-f]{7,64}$/i.test(line) ? t("versionRestored") : line;
 }
 
+/** What an entry of the feed or a notification is about, in one line: a picture in a comment is said, not its place in the text. */
+export function summaryLine(summary: string): string {
+  return messageTitle(summary.replace(/\[\[attachment:[0-9a-f-]*(?:\]\])?/g, t("pictureInText")));
+}
+
 /** What to call a revision: a version's name, or the first line of a commit's message. Empty for one that has neither. */
 export function revisionTitle(revision: Revision): string {
   return messageTitle(revision.version?.label ?? revision.message ?? "");

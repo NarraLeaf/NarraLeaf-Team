@@ -1311,6 +1311,7 @@ const zh = {
   serviceAccount: "脚本账号",
   packageNameAsk: "请填写一个由字母或数字组成的项目名，例如 rain-letter；成员平时看到的是上面的显示名称",
   errPackageDamaged: "文件已损坏或不完整，请重新导出后再试",
+  pictureInText: "[图片]",
 };
 
 const en: typeof zh = {
@@ -2622,6 +2623,7 @@ const en: typeof zh = {
   serviceAccount: "Script account",
   packageNameAsk: "Fill in a project name of letters or digits, such as rain-letter. What members see is the display name above",
   errPackageDamaged: "The file is damaged or incomplete. Export it again and retry",
+  pictureInText: "[picture]",
 };
 
 const ja: typeof zh = {
@@ -3933,6 +3935,7 @@ const ja: typeof zh = {
   serviceAccount: "スクリプト用アカウント",
   packageNameAsk: "英数字のプロジェクト名を入力してください（例：rain-letter）。メンバーに表示されるのは上の表示名です",
   errPackageDamaged: "ファイルが壊れているか不完全です。もう一度書き出してからお試しください",
+  pictureInText: "[画像]",
 };
 
 export type Phrase = keyof typeof zh;

@@ -36,7 +36,7 @@ import { byPriorityThenDue, DuePicker, dueLabel, dueTone, KIND_PHRASE, KINDS, la
 import { studioConnectLink } from "./studioLink";
 import { chooseLanguage, chosenLanguage, type Language, locale, t, type Phrase } from "./i18n";
 import { nameOf } from "./names";
-import { messageTitle } from "./revisions";
+import { summaryLine } from "./revisions";
 import { PERSONAL_MENU, type PersonalSection } from "./routes";
 import { chooseTheme, chosenTheme, type ThemeChoice } from "./theme";
 import { ago } from "./ui/time";
@@ -229,7 +229,7 @@ export function Timeline({
                   <span className="muted"> · {projectNames.get(row.project)}</span>
                 ) : null}
               </div>
-              {row.summary ? <div className="muted timeline-summary">{messageTitle(row.summary)}</div> : null}
+              {row.summary ? <div className="muted timeline-summary">{summaryLine(row.summary)}</div> : null}
             </div>
             <span className="muted small">{ago(row.at)}</span>
           </li>
@@ -931,7 +931,7 @@ export function NotificationList({
             <Face name={nameOf(n.actor ?? "?")} user={n.actor} size={26} />
             <span className="bell-item-text">
               <span>{t(NOTIFICATION_PHRASE[n.kind], { who: nameOf(n.actor ?? "?") })}</span>
-              {n.summary ? <span className="muted small bell-summary">{n.summary}</span> : null}
+              {n.summary ? <span className="muted small bell-summary">{summaryLine(n.summary)}</span> : null}
               <span className="muted small">{ago(n.at)}</span>
             </span>
           </button>

@@ -10,7 +10,7 @@ import type { ConsoleAccount } from "./api";
 import { ACTIVITY_PHRASE, ago, Face, useNotifications } from "./Collab";
 import { Icon } from "./Icon";
 import { around, locale, t, type Phrase } from "./i18n";
-import { messageTitle } from "./revisions";
+import { summaryLine } from "./revisions";
 import { Flash } from "./ui";
 import { ReleaseNotice } from "./updates";
 import type { ConnectionState, TeamConnection } from "./socket";
@@ -196,7 +196,7 @@ interface FeedEntry {
 
 /** A row's note. */
 function FeedNote({ summary }: { summary: string }) {
-  return <span className="feed-quote">{messageTitle(summary)}</span>;
+  return <span className="feed-quote">{summaryLine(summary)}</span>;
 }
 
 /** A note worth a line: not empty, and not a lone digit or mark someone typed to get past the save box. */
@@ -295,7 +295,7 @@ export function TeamHome(props: {
           .then((answer) => answer.milestones)
           .catch(() => [] as TeamMilestone[]),
       ),
-    ).then((lists) => setMilestones(lists.flat().sort((a, b) => b.createdAt - a.createdAt).slice(0, 5)));
+    ).then((lists) => setMilestones(lists.flat().filter((milestone) => milestone.revision !== "").sort((a, b) => b.createdAt - a.createdAt).slice(0, 5)));
   }, [open, connection, projectIds]);
 
   const names = useMemo(() => new Map((projects ?? []).map((row) => [row.id, row.name])), [projects]);

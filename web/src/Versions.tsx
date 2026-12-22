@@ -371,7 +371,7 @@ export function DocumentsPanel({ connection }: { connection: TeamConnection }) {
                 {[
                   row.seq > row.savedSeq ? t("docsUnsaved", { count: String(row.seq - row.savedSeq) }) : t("docsAllSaved"),
                   row.savedAt === undefined ? undefined : t("docsSavedAt", { when: new Date(row.savedAt).toLocaleString(locale) }),
-                  t("docsVersions", { count: String(row.versions) }),
+                  row.versions > 0 ? t("docsVersions", { count: String(row.versions) }) : undefined,
                   row.owedFiles ? t("docsOwed", { count: String(row.owedFiles) }) : undefined,
                   row.unreadable ? t("docsUnreadable", { count: String(row.unreadable) }) : undefined,
                 ]
