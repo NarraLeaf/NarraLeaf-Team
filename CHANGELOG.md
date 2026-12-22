@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.1.7]
+
+Every server should upgrade. A file whose path differed from an existing file's
+only in its capitals could be put into a project, and the existing file was
+then removed for everybody: a Studio on Linux does this by saving a file.
+
+### _Fixes_
+
+- **A project holds one spelling of a file.** A whole file could be put at a
+  path that differed from an existing file's only in its capitals (or in how an
+  accented letter was composed). That is two files to the server and one on
+  every Windows or macOS machine following the project: the second landed on
+  the first, and a Studio that then found one file where it was told of two
+  sent the difference back as deletions, removing the file for everybody. Such
+  an edit is now refused, and says the file goes at the path as the project
+  spells it. The file as spelt is written and removed as before, and so is
+  either file of a project that already held both.
+- **No file or folder of a project is named `__proto__`.** The check that
+  keeps the prototype's name out of an edit now reads the parts of a whole
+  file's path as well.
+
 ## [1.1.6]
 
 A server on which accounts are not members of each other's projects should

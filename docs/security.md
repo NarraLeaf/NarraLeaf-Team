@@ -377,7 +377,9 @@ An edit is refused before the kernel sees it when it names the prototype
 (`__proto__` anywhere, `constructor` or `prototype` as a key), repeats an
 id in a list or names more than 2,520 ids, or puts a file at a path some
 machine would read as another file: a reserved Windows name, a trailing dot or
-space, a name that differs from an existing one only in case. A whole file's
+space, a name that differs only in case from a path the project keeps for
+something else, or another spelling of a file it already holds. A file or
+folder named `__proto__` is refused with the rest. A whole file's
 bytes are written at the path the edit addressed, whatever its transfer says,
 never into the repository's own folder and never through a symbolic link. A
 resent edit is matched by the account that sent it as well as by its id.
