@@ -321,6 +321,9 @@ button.big {
   border: 0;
 }
 
+.side-heading-row { display: flex; align-items: center; justify-content: space-between; padding-right: 6px; }
+.side-heading-row .btn { margin-bottom: 4px; }
+
 .side-heading:hover {
   color: rgb(var(--nl-fg));
 }

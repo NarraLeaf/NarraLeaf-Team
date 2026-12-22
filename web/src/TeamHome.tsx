@@ -218,10 +218,12 @@ export function TeamHome(props: {
   state: ConnectionState;
   account: ConsoleAccount;
   openProject: (id: string, tab?: string) => void;
+  /** Opens the import; absent for an account that may not make projects. */
+  importProject: (() => void) | undefined;
   openNotifications: () => void;
   openProfile: () => void;
 }) {
-  const { connection, state, account, openProject, openNotifications, openProfile } = props;
+  const { connection, state, account, openProject, importProject, openNotifications, openProfile } = props;
   const open = state.kind === "open";
   const [projects, setProjects] = useState<readonly ProjectRow[] | undefined>(undefined);
   const [rows, setRows] = useState<readonly TeamActivity[] | undefined>(undefined);
@@ -494,7 +496,14 @@ export function TeamHome(props: {
             {projects === undefined ? (
               <p className="muted">{t("loading")}</p>
             ) : projects.length === 0 ? (
-              <div className="placeholder-card">{t("noProjects")}</div>
+              <div className="placeholder-card">
+                <p>{t("noProjects")}</p>
+                {importProject === undefined ? null : (
+                  <button className="btn btn-primary btn-sm" onClick={importProject}>
+                    <Icon name="upload" size={14} /> {t("packageImportOpen")}
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="project-cards">
                 {projects.map((row) => (

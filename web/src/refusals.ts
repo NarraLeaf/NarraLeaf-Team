@@ -34,6 +34,7 @@ export const REFUSALS: readonly (readonly [RegExp, Phrase])[] = [
   [/closed to collaboration/i, "errCollaborationClosed"],
   [/all the storage this server gives it/i, "errProjectFull"],
   [/no room left on its disk/i, "errDiskFull"],
+  [/damaged or incomplete|has nothing in it/i, "errPackageDamaged"],
   [/larger than/i, "errTooLarge"],
   [/holds that asset/i, "errAssetHeld"],
   [/not a member of the project/i, "errNotMember"],
@@ -48,7 +49,7 @@ export const REFUSALS: readonly (readonly [RegExp, Phrase])[] = [
   [/does not post to addresses|no address found|posts to http or https|that is not an address/i, "errAddress"],
   // In general.
   [/not one this server can read/i, "errNotFound"],
-  [/forbidden|not allowed|permission|may not|does not edit it|^only |is for its operators|may (edit|change)/i, "errForbidden"],
+  [/forbidden|not allowed|permission|may not|cannot create|does not edit it|^only |is for its operators|may (edit|change)/i, "errForbidden"],
   [/not found|no such|there is no|unknown|has nothing at|is gone|no longer/i, "errNotFound"],
 ];
 

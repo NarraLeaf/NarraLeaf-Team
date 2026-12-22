@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import type {
   TeamAdminKey,
   TeamAdminStatus,
+  TeamAdminSetting,
   TeamAdminUser,
 } from "@narraleaf/team-protocol";
 
@@ -230,68 +231,22 @@ function ProfileDialog({
   );
 }
 
-const LOCK_CHOICES: readonly { minutes: number | undefined; label: Phrase }[] = [
-  { minutes: 60, label: "lockHour" },
-  { minutes: 24 * 60, label: "lockDay" },
-  { minutes: 7 * 24 * 60, label: "lockWeek" },
-  { minutes: undefined, label: "lockUntilUnlocked" },
-];
-
-/** How long to keep an account from signing in. */
-function LockDialog({ name, onClose, onLock }: { name: string; onClose: () => void; onLock: (minutes: number | undefined) => Promise<void> }) {
-  const [choice, setChoice] = useState(0);
-  const [busy, setBusy] = useState(false);
-  return (
-    <Dialog
-      title={t("lockTitle", { name })}
-      onClose={onClose}
-      danger
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>
-            {t("cancel")}
-          </button>
-          <button
-            className="btn btn-danger"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void onLock(LOCK_CHOICES[choice]?.minutes).finally(() => setBusy(false));
-            }}
-          >
-            {t("lockAccount")}
-          </button>
-        </>
-      }
-    >
-      <div className="stack">
-        <p className="muted">{t("lockBody")}</p>
-        <fieldset className="policy-modes">
-          {LOCK_CHOICES.map((one, index) => (
-            <label key={one.label} className={choice === index ? "policy-mode active" : "policy-mode"}>
-              <input type="radio" name="lock-length" checked={choice === index} onChange={() => setChoice(index)} />
-              <span>
-                <strong>{t(one.label)}</strong>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-      </div>
-    </Dialog>
-  );
-}
-
 function Accounts({ connection, me }: { connection: TeamConnection; me: string }) {
   const [users, setUsers] = useState<readonly TeamAdminUser[]>([]);
   const [query, setQuery] = useState("");
   const [form, setForm] = useState({ username: "", displayName: "", password: "" });
   const [templated, setTemplated] = useState(false);
+  /** Whether projects are made only by the accounts let in to. */
+  const [listed, setListed] = useState(false);
   const [policyFor, setPolicyFor] = useState<TeamAdminUser | undefined>(undefined);
   const [editFor, setEditFor] = useState<TeamAdminUser | undefined>(undefined);
-  const [lockFor, setLockFor] = useState<TeamAdminUser | undefined>(undefined);
   const { run, view } = useAction();
   const load = useCallback(() => {
     void connection.call<{ users: TeamAdminUser[] }>("admin.users.list", { limit: 200 }).then((answer) => setUsers(answer.users));
+    void connection
+      .call<{ settings: TeamAdminSetting[] }>("admin.settings.list")
+      .then((answer) => setListed(answer.settings.some((setting) => setting.label === "who makes projects" && setting.value === "creators")))
+      .catch(() => undefined);
     void connection
       .call<{ templates: readonly unknown[] }>("admin.policies.list")
       .then((answer) => setTemplated(answer.templates.length > 0))
@@ -309,7 +264,8 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
     const list: MenuAction[] = [];
     const locked = isLockedNow(user);
     list.push({ label: t("editProfile"), icon: "people", run: () => setEditFor(user) });
-    if (!user.operator) {
+    // Being let in to make projects means something only where not everybody is.
+    if (!user.operator && listed) {
       list.push({
         label: creator ? t("disallowCreate") : t("allowCreate"),
         icon: "plus",
@@ -366,15 +322,9 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
         run: () =>
           askThen({ title: t("revokeTokensTitle", { name }), body: t("revokeTokensBody"), confirmLabel: t("revokeTokens") }, "admin.users.revokeTokens", user.username),
       },
-      locked
-        ? { label: t("unlockAccount"), icon: "lock", description: t("unlockAccountHint"), run: () => act("admin.users.unlock", user.username) }
-        : {
-            label: t("lockAccount"),
-            icon: "lock",
-            description: t("lockAccountHint"),
-            disabledReason: self ? t("notOnYourself") : undefined,
-            run: () => setLockFor(user),
-          },
+      ...(locked
+        ? ([{ label: t("unlockAccount"), icon: "lock", description: t("unlockAccountHint"), run: () => act("admin.users.unlock", user.username) }] satisfies MenuAction[])
+        : []),
       user.disabled
         ? { label: t("enable"), icon: "tick", run: () => act("admin.users.enable", user.username) }
         : {
@@ -433,6 +383,7 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           <label className="form-field">
             <span className="form-label">{t("username")}</span>
             <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required autoComplete="off" autoFocus />
+            <span className="muted small">{t("usernameHint")}</span>
           </label>
           <label className="form-field">
             <span className="form-label">{t("displayName")}</span>
@@ -441,6 +392,7 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           <label className="form-field">
             <span className="form-label">{t("password")}</span>
             <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required autoComplete="new-password" />
+            <span className="muted small">{t("passwordHint")}</span>
           </label>
         </FormDialog>
       ) : null}
@@ -474,8 +426,8 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
                     <span className="muted small">@{user.username}</span>
                   </span>
                   {user.operator ? <span className="tag">{t("operator")}</span> : null}
-                  {user.serviceAccount ? <span className="tag">service</span> : null}
-                  {!user.operator && user.groups.includes("project-creator") ? <span className="tag">{t("mayCreateProjects")}</span> : null}
+                  {user.serviceAccount ? <span className="tag">{t("serviceAccount")}</span> : null}
+                  {listed && !user.operator && user.groups.includes("project-creator") ? <span className="tag">{t("mayCreateProjects")}</span> : null}
                   {user.policy === undefined ? null : (
                     <span className="tag" title={t("policyMenu")}>
                       <Icon name="shield" size={12} /> {user.policy.templateName ?? t("policyCustom")}
@@ -508,22 +460,6 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           onSave={async (change) => {
             const ok = await run(() => connection.call("admin.users.update", { username: editFor.username, ...change }).then(load), t("done"));
             if (ok) setEditFor(undefined);
-          }}
-        />
-      )}
-      {lockFor === undefined ? null : (
-        <LockDialog
-          name={lockFor.displayName || lockFor.username}
-          onClose={() => setLockFor(undefined)}
-          onLock={async (minutes) => {
-            const ok = await run(
-              () =>
-                connection
-                  .call("admin.users.lock", { username: lockFor.username, ...(minutes === undefined ? {} : { minutes }) })
-                  .then(load),
-              t("done"),
-            );
-            if (ok) setLockFor(undefined);
           }}
         />
       )}

@@ -203,6 +203,9 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
     };
   }, [connection, onSignedOut]);
 
+  const [importing, setImporting] = useState(false);
+  const [mayCreate, setMayCreate] = useState(false);
+  const importProject = open && mayCreate ? () => setImporting(true) : undefined;
   const [, named] = useState(0);
   useEffect(() => {
     if (open) void learnNames(connection).then(() => named((n) => n + 1)).catch(() => undefined);
@@ -218,8 +221,11 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
     }
     const load = () =>
       connection
-        .call<{ projects: SideProject[] }>("projects.list")
-        .then((answer) => setProjects(answer.projects))
+        .call<{ projects: SideProject[]; mayCreate?: boolean }>("projects.list")
+        .then((answer) => {
+          setProjects(answer.projects);
+          setMayCreate(answer.mayCreate !== false);
+        })
         .catch(() => undefined);
     void load();
     return connection.subscribe(TOPIC_PROJECTS, () => void load());
@@ -321,6 +327,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
           state={state}
           account={account}
           openProject={openProject}
+          importProject={importProject}
           openNotifications={() => go({ screen: "notifications" })}
           openProfile={() => go({ screen: "me" })}
         />
@@ -330,7 +337,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
       {route.screen === "notFound" ? <NotFound home={() => go({ screen: "home" })} /> : null}
       {route.screen === "notifications" ? <Notifications connection={connection} state={state} open={(target) => void followNotification(target)} /> : null}
       {route.screen === "settings" ? <Settings connection={connection} state={state} section={route.section ?? "profile"} go={(section) => go({ screen: "settings", section })} /> : null}
-      {route.screen === "projects" ? <Projects connection={connection} state={state} operator={account.operator} open={(id) => openProject(id)} /> : null}
+      {route.screen === "projects" ? <Projects connection={connection} state={state} importProject={importProject} open={(id) => openProject(id)} /> : null}
       {route.screen === "project" ? (
         <ProjectPage
           account={account}
@@ -394,9 +401,16 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
           <SideLink icon="check" label="myTodos" active={route.screen === "todos"} onClick={() => go({ screen: "todos" })} />
         </div>
         <div className="side-group">
-          <button className="side-heading" onClick={() => go({ screen: "projects" })}>
-            {t("projects")}
-          </button>
+          <div className="side-heading-row">
+            <button className="side-heading" onClick={() => go({ screen: "projects" })}>
+              {t("projects")}
+            </button>
+            {importProject === undefined ? null : (
+              <button className="btn btn-invisible btn-icon btn-sm" onClick={importProject} aria-label={t("packageImportOpen")} title={t("packageImportOpen")}>
+                <Icon name="plus" size={14} />
+              </button>
+            )}
+          </div>
           {projects.map((project) => (
             <button
               key={project.id}
@@ -428,6 +442,17 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
         <UpgradedNotice state={state} />
         {content}
       </main>
+      {importing ? (
+        <PackageImportDialog
+          connection={connection}
+          operator={account.operator}
+          onClose={() => setImporting(false)}
+          onImported={(projectId) => {
+            setImporting(false);
+            openProject(projectId);
+          }}
+        />
+      ) : null}
       {paletteView}
       <TabBar route={route} go={go} unread={unread} name={name} user={account.username} />
     </div>
@@ -587,27 +612,25 @@ const ROLE_PHRASE: Record<TeamProjectRole, Phrase> = {
 function Projects({
   connection,
   state,
-  operator,
+  importProject,
   open: openProject,
 }: {
   connection: TeamConnection;
   state: ConnectionState;
-  operator: boolean;
+  /** Opens the import; absent for an account that may not make projects. */
+  importProject: (() => void) | undefined;
   open: (id: string) => void;
 }) {
   const [rows, setRows] = useState<readonly ProjectRow[] | undefined>(undefined);
-  const [mayCreate, setMayCreate] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const [showArchived, setShowArchived] = useState(false);
-  const [importing, setImporting] = useState(false);
   const open = state.kind === "open";
 
   const load = useCallback(() => {
     connection
-      .call<{ projects: ProjectRow[]; mayCreate?: boolean }>("projects.list", showArchived ? { includeArchived: true } : undefined)
+      .call<{ projects: ProjectRow[] }>("projects.list", showArchived ? { includeArchived: true } : undefined)
       .then((answer) => {
         setRows(answer.projects);
-        setMayCreate(answer.mayCreate !== false);
         setError(undefined);
       })
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)));
@@ -628,25 +651,14 @@ function Projects({
         </div>
         <div className="page-head-actions">
           <Checkbox checked={showArchived} onChange={setShowArchived} label={t("showArchived")} />
-          {open && mayCreate ? (
-            <button className="btn btn-sm" onClick={() => setImporting(true)}>
+          {importProject === undefined ? null : (
+            <button className="btn btn-primary btn-sm" onClick={importProject}>
               <Icon name="upload" size={14} />
               {t("packageImportOpen")}
             </button>
-          ) : null}
+          )}
         </div>
       </header>
-      {importing ? (
-        <PackageImportDialog
-          connection={connection}
-          operator={operator}
-          onClose={() => setImporting(false)}
-          onImported={(projectId) => {
-            setImporting(false);
-            openProject(projectId);
-          }}
-        />
-      ) : null}
       {error !== undefined ? <Flash error={error} /> : null}
       {rows === undefined ? (
         <p className="muted">{t("loading")}</p>
