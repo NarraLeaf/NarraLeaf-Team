@@ -532,7 +532,13 @@ export function StorageMeter({ row }: { row: Pick<StorageRow, "usedBytes" | "quo
 export function StoragePanel({ connection }: { connection: TeamConnection }) {
   const [rows, setRows] = useState<readonly StorageRow[] | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
+  /** What every project's versions and files take together: they share one store, which cannot say whose is whose. */
+  const [repositories, setRepositories] = useState<number | undefined>(undefined);
   useEffect(() => {
+    void connection
+      .call<{ loreserver: { storageBytes?: number } }>("admin.server.status")
+      .then((answer) => setRepositories(answer.loreserver.storageBytes))
+      .catch(() => undefined);
     void connection
       .call<{ projects: StorageRow[] }>("admin.storage.list")
       .then((answer) => setRows([...answer.projects].sort((a, b) => b.usedBytes - a.usedBytes)))
@@ -543,7 +549,16 @@ export function StoragePanel({ connection }: { connection: TeamConnection }) {
   const total = rows.reduce((sum, row) => sum + row.usedBytes, 0);
   return (
     <div className="admin-section">
-      <p className="muted">{t("storageTotal", { size: formatBytes(total) })}</p>
+      <div className="stat-tiles">
+        <div className="stat-tile">
+          <span className="stat-value">{repositories === undefined ? "—" : formatBytes(repositories)}</span>
+          <span className="muted small">{t("storageRepositories")}</span>
+        </div>
+        <div className="stat-tile">
+          <span className="stat-value">{formatBytes(total)}</span>
+          <span className="muted small">{t("storageUploads")}</span>
+        </div>
+      </div>
       <table className="admin-table">
         <thead>
           <tr>

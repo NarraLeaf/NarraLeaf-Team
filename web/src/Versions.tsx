@@ -10,6 +10,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { projectClientsTopic, type TeamClientInstance, type TeamProjectRole, type TeamVersionRole } from "@narraleaf/team-protocol";
 
 import { locale, t, type Phrase } from "./i18n";
+import { nameOf } from "./names";
 import { Icon, type IconName } from "./Icon";
 import { confirmAction, Flash, RelativeTime, SelectPanel, SettingsLayout, Subhead, toast } from "./ui";
 import { Webhooks } from "./Production";
@@ -56,9 +57,9 @@ export function OnlineNow({ connection, open, projectId }: { connection: TeamCon
             <li key={client.account}>
               <span className="member-name">
                 <span className="online-dot" aria-hidden="true" />
-                {client.account}
+                {nameOf(client.account)}
               </span>
-              {client.editing !== undefined ? <span className="muted small">{t("onlineEditing", { doc: client.editing })}</span> : null}
+              {client.editing === undefined ? null : <span className="muted small">{t(client.editing.startsWith("story:") ? "onlineEditingStory" : client.editing.startsWith("ui:") ? "onlineEditingUi" : "onlineEditing")}</span>}
             </li>
           ))}
         </ul>
@@ -196,23 +197,6 @@ function GeneralSettings({
       ]}
     />
   );
-  const remove = () =>
-    void confirmAction({
-      title: t("removeProjectTitle"),
-      body: t("removeProjectConfirm", { name: project.name }),
-      confirmLabel: t("removeProject"),
-      danger: true,
-      typeToConfirm: project.name,
-    }).then((yes) => {
-      if (!yes) return;
-      void connection
-        .call("projects.forget", { project: project.id })
-        .then(() => {
-          toast(t("removedProject", { name: project.name }));
-          removed();
-        })
-        .catch((caught: unknown) => setFailure(caught));
-    });
   const deleteForever = () =>
     void confirmAction({
       title: t("deleteForeverTitle"),
@@ -321,17 +305,6 @@ function GeneralSettings({
           {project.mayRemove === true ? (
             <div className="box-row">
               <div className="box-row-text">
-                <strong>{t("removeProjectTitle")}</strong>
-                <span>{t("removeProjectLead")}</span>
-              </div>
-              <button className="btn btn-danger" onClick={remove}>
-                {t("removeProject")}
-              </button>
-            </div>
-          ) : null}
-          {project.mayRemove === true ? (
-            <div className="box-row">
-              <div className="box-row-text">
                 <strong>{t("deleteForeverTitle")}</strong>
                 <span>{t("deleteForeverLead")}</span>
               </div>
@@ -392,16 +365,13 @@ export function DocumentsPanel({ connection }: { connection: TeamConnection }) {
           {status.projects.map((row) => (
             <li key={row.project} className="card">
               <div>
-                <strong>{row.name}</strong> <span className="badge">{row.loaded ? t("docsLoaded") : t("docsIdle")}</span>
+                <strong>{row.name}</strong>
               </div>
               <div className="muted small">
                 {[
-                  t("docsSeq", { seq: String(row.seq) }),
-                  t("docsSaved", { seq: String(row.savedSeq) }),
+                  row.seq > row.savedSeq ? t("docsUnsaved", { count: String(row.seq - row.savedSeq) }) : t("docsAllSaved"),
                   row.savedAt === undefined ? undefined : t("docsSavedAt", { when: new Date(row.savedAt).toLocaleString(locale) }),
                   t("docsVersions", { count: String(row.versions) }),
-                  t("docsLog", { count: String(row.logRows) }),
-                  row.prunedThrough > 0 ? t("docsPruned", { seq: String(row.prunedThrough) }) : undefined,
                   row.owedFiles ? t("docsOwed", { count: String(row.owedFiles) }) : undefined,
                   row.unreadable ? t("docsUnreadable", { count: String(row.unreadable) }) : undefined,
                 ]
