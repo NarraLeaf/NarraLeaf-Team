@@ -35,6 +35,8 @@ import { useMilestoneList } from "./Progress";
 import { byPriorityThenDue, DuePicker, dueLabel, dueTone, KIND_PHRASE, KINDS, labelHue, PRIORITIES, PRIORITY_PHRASE, PriorityFlag, TodoComposer } from "./TodoComposer";
 import { studioConnectLink } from "./studioLink";
 import { chooseLanguage, chosenLanguage, type Language, locale, t, type Phrase } from "./i18n";
+import { nameOf } from "./names";
+import { messageTitle } from "./revisions";
 import { PERSONAL_MENU, type PersonalSection } from "./routes";
 import { chooseTheme, chosenTheme, type ThemeChoice } from "./theme";
 import { ago } from "./ui/time";
@@ -227,7 +229,7 @@ export function Timeline({
                   <span className="muted"> · {projectNames.get(row.project)}</span>
                 ) : null}
               </div>
-              {row.summary ? <div className="muted timeline-summary">{row.summary}</div> : null}
+              {row.summary ? <div className="muted timeline-summary">{messageTitle(row.summary)}</div> : null}
             </div>
             <span className="muted small">{ago(row.at)}</span>
           </li>
@@ -406,7 +408,7 @@ export function Todos({
             </span>
           )}
           <span>{todo.visibility === "private" ? t("visibilityPrivate") : t("visibilityProject")}</span>
-          {todo.assignee !== undefined ? <span>→ {todo.assignee}</span> : null}
+          {todo.assignee !== undefined ? <span>→ {nameOf(todo.assignee)}</span> : null}
           {todo.milestone === undefined ? null : (
             <span>
               <Icon name="diamond" size={12} /> {milestones?.find((milestone) => milestone.id === todo.milestone)?.name ?? "…"}
@@ -414,7 +416,7 @@ export function Todos({
           )}
           {todo.doneRevision !== undefined && todo.project !== undefined ? (
             <a href={`/console/p/${encodeURIComponent(todo.project)}/history?rev=${encodeURIComponent(todo.doneRevision)}`}>
-              {t("doneIn", { rev: todo.doneRevision.slice(0, 8) })}
+              {t("doneIn")}
             </a>
           ) : null}
         </div>
@@ -926,9 +928,9 @@ export function NotificationList({
               open?.(notificationTarget(n));
             }}
           >
-            <Face name={n.actor ?? "?"} user={n.actor} size={26} />
+            <Face name={nameOf(n.actor ?? "?")} user={n.actor} size={26} />
             <span className="bell-item-text">
-              <span>{t(NOTIFICATION_PHRASE[n.kind], { who: n.actor ?? "?" })}</span>
+              <span>{t(NOTIFICATION_PHRASE[n.kind], { who: nameOf(n.actor ?? "?") })}</span>
               {n.summary ? <span className="muted small bell-summary">{n.summary}</span> : null}
               <span className="muted small">{ago(n.at)}</span>
             </span>

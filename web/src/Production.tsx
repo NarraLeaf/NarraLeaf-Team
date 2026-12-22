@@ -12,7 +12,6 @@ import {
   projectMilestonesTopic,
   TEAM_WEBHOOK_EVENTS,
   TEAM_WEBHOOK_FORMATS,
-  type TeamDocVersion,
   type TeamMilestone,
   type TeamProjectRole,
   type TeamWebhook,
@@ -28,30 +27,6 @@ import type { TeamConnection } from "./socket";
 
 function errorText(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
-}
-
-export interface Revision {
-  readonly id: string;
-  readonly message?: string;
-  readonly by?: string;
-  readonly at?: number;
-  /** What the server knows about a revision it wrote as a history version. */
-  readonly version?: TeamDocVersion;
-}
-
-/** The line every server-written version ends with; a version saved by hand has its name above it. */
-const SNAPSHOT_TRAILER = /(?:^|\n\n)Team snapshot at seq \d+\s*$/;
-
-/** What to call a revision: a version's name, or the first line of a commit's message. */
-export function revisionTitle(revision: Revision): string {
-  if (revision.version?.label !== undefined) return revision.version.label;
-  return (revision.message ?? "").replace(SNAPSHOT_TRAILER, "").trim().split("\n")[0] ?? "";
-}
-
-/** Whether the server saved this version on its own: in a list of versions, folded away by default. */
-export function isAutoVersion(revision: Revision): boolean {
-  if (revision.version !== undefined) return revision.version.auto;
-  return SNAPSHOT_TRAILER.test(revision.message ?? "") && revisionTitle(revision) === "";
 }
 
 /* ------------------------------------------------------------ milestones */

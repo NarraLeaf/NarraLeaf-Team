@@ -10,7 +10,8 @@ import type { ConsoleAccount } from "./api";
 import { ACTIVITY_PHRASE, ago, Face, useNotifications } from "./Collab";
 import { Icon } from "./Icon";
 import { around, locale, t, type Phrase } from "./i18n";
-import { Flash, Hash } from "./ui";
+import { messageTitle } from "./revisions";
+import { Flash } from "./ui";
 import { ReleaseNotice } from "./updates";
 import type { ConnectionState, TeamConnection } from "./socket";
 
@@ -193,17 +194,9 @@ interface FeedEntry {
   readonly who: Who;
 }
 
-/** A row's note, with a restore's long revision cut to a short, copyable hash. */
+/** A row's note. */
 function FeedNote({ summary }: { summary: string }) {
-  const restored = /^Restored ([0-9a-f]{7,40})$/i.exec(summary.trim());
-  if (restored !== null) {
-    return (
-      <span className="feed-note">
-        <Icon name="history" size={13} /> {t("restoredTo")} <Hash value={restored[1] ?? ""} />
-      </span>
-    );
-  }
-  return <span className="feed-quote">{summary}</span>;
+  return <span className="feed-quote">{messageTitle(summary)}</span>;
 }
 
 /** A note worth a line: not empty, and not a lone digit or mark someone typed to get past the save box. */

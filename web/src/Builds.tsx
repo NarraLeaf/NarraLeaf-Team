@@ -34,7 +34,9 @@ import {
 
 import { fetchJson, fetchTree } from "./files";
 import { Icon } from "./Icon";
+import { nameOf } from "./names";
 import { t, type Phrase } from "./i18n";
+import { useRevisionLabels } from "./revisions";
 import { LeafLogo } from "./LeafLogo";
 import { loadProjectData, type ProjectData } from "./projectData";
 import { StorageMeter, type StorageRow } from "./Security";
@@ -319,6 +321,7 @@ export function BuildsPage(props: { connection: TeamConnection; open: boolean; p
   const { connection, open, projectId, role, me, operator } = props;
   const builds = useBuilds(connection, open, projectId);
   const storage = useProjectStorage(connection, projectId, builds);
+  const versionName = useRevisionLabels(connection, open, projectId, builds?.some((build) => build.revision !== undefined) === true);
   const [editing, setEditing] = useState<TeamBuild | undefined>(undefined);
   const [uploading, setUploading] = useState(false);
   const mayUpload = role === "owner" || role === "editor";
@@ -395,11 +398,11 @@ export function BuildsPage(props: { connection: TeamConnection; open: boolean; p
                   {build.platform === undefined ? null : <span className="badge">{platformText(build.platform)}</span>}
                 </div>
                 <div className="muted small">
-                  {build.file} · {formatBytes(build.size)} · {build.uploadedBy ?? t("someoneGone")} · <RelativeTime at={build.createdAt} />
+                  {build.file} · {formatBytes(build.size)} · {build.uploadedBy === undefined ? t("someoneGone") : nameOf(build.uploadedBy)} · <RelativeTime at={build.createdAt} />
                   {build.revision === undefined ? null : (
                     <>
                       {" · "}
-                      <span className="mono">{build.revision.slice(0, 7)}</span>
+                      {versionName(build.revision)}
                     </>
                   )}
                 </div>
@@ -520,6 +523,7 @@ export function ShareLinks({ connection, projectId }: { connection: TeamConnecti
   const [error, setError] = useState<unknown>(undefined);
   const [token, setToken] = useState<string | undefined>(undefined);
   const [creating, setCreating] = useState(false);
+  const versionName = useRevisionLabels(connection, true, projectId, shares?.some((share) => share.revision !== "head") === true);
   const load = useCallback(() => {
     connection
       .call<{ shares: TeamShareLink[] }>("shares.list", { project: projectId })
@@ -585,7 +589,7 @@ export function ShareLinks({ connection, projectId }: { connection: TeamConnecti
                   {share.allowComments ? <span className="badge">{t("shareTakesNotes")}</span> : null}
                 </div>
                 <div className="muted small">
-                  {share.revision === "head" ? t("shareFollowsLatest") : t("shareFrozenAt", { rev: share.revision.slice(0, 7) })}
+                  {share.revision === "head" ? t("shareFollowsLatest") : t("shareFrozenAt", { version: versionName(share.revision) })}
                   {" · "}
                   {share.expiresAt === undefined ? t("shareNoExpiry") : <>{t("shareExpiresAt")} <RelativeTime at={share.expiresAt} /></>}
                   {" · "}
@@ -596,7 +600,7 @@ export function ShareLinks({ connection, projectId }: { connection: TeamConnecti
                       {t("shareLastUsed")} <RelativeTime at={share.lastUsedAt} />
                     </>
                   )}
-                  {share.createdBy === undefined ? null : ` · ${share.createdBy}`}
+                  {share.createdBy === undefined ? null : ` · ${nameOf(share.createdBy)}`}
                 </div>
                 {live ? (
                   <div className="review-actions">
@@ -760,7 +764,7 @@ export function ShareView({ token }: { token: string }) {
         <div>
           <h1>{view.label}</h1>
           <p className="muted small">
-            {view.projectName} · {view.revision === "head" ? t("shareFollowsLatest") : t("shareFrozenAt", { rev: view.revision.slice(0, 7) })}
+            {view.projectName} · {t(view.revision === "head" ? "shareFollowsLatest" : "shareFrozen")}
             {view.expiresAt === undefined ? null : (
               <>
                 {" · "}

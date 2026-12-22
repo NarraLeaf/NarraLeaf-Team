@@ -130,28 +130,6 @@ export function RelativeTime({ at, className }: { at: number; className?: string
   );
 }
 
-/* ------------------------------------------------------------------ hash */
-
-/** Seven characters of a revision, in the monospace face; a click copies all of it. */
-export function Hash({ value, length = 7 }: { value: string; length?: number }) {
-  return (
-    <button
-      type="button"
-      className="hash"
-      title={t("copyFull", { value })}
-      onClick={(event) => {
-        event.stopPropagation();
-        void navigator.clipboard?.writeText(value).then(
-          () => toast(t("copied")),
-          () => undefined,
-        );
-      }}
-    >
-      {value.slice(0, length)}
-    </button>
-  );
-}
-
 /** Copy a piece of text, with a button beside it. */
 export function CopyText({ value, mono = true }: { value: string; mono?: boolean }) {
   return (

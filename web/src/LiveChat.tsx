@@ -28,6 +28,7 @@ import type { ConsoleAccount } from "./api";
 import { Face } from "./Collab";
 import { Icon } from "./Icon";
 import { locale, t } from "./i18n";
+import { nameOf } from "./names";
 import { MentionField, PersonHover, ReactionBar, useReactions } from "./Notify";
 import { SelectPanel } from "./ui";
 import type { ConnectionState, TeamConnection } from "./socket";
@@ -197,11 +198,11 @@ function ProjectChannel({ connection, state, projectId, account }: { connection:
               <div className={mine ? "chat-line mine" : "chat-line"}>
                 {mine ? null : (
                   <PersonHover connection={connection} username={message.author}>
-                    <Face name={message.author ?? "?"} user={message.author} size={24} />
+                    <Face name={nameOf(message.author ?? "?")} user={message.author} size={24} />
                   </PersonHover>
                 )}
                 <div className="chat-bubble">
-                  {mine ? null : <span className="chat-who">{message.author ?? t("chatGone")}</span>}
+                  {mine ? null : <span className="chat-who">{message.author === undefined ? t("chatGone") : nameOf(message.author)}</span>}
                   {message.deletedAt !== undefined ? (
                     <span className="chat-text muted">{t("chatDeleted")}</span>
                   ) : (

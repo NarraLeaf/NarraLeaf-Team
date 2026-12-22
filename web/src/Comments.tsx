@@ -15,6 +15,7 @@ import { Icon } from "./Icon";
 import { MentionField, PersonHover, ReactionBar, useReactions } from "./Notify";
 import type { Tree } from "./files";
 import { t } from "./i18n";
+import { nameOf } from "./names";
 import { lineReader, useProjectData } from "./projectData";
 import { placeOfAnchor, type StoryPlace } from "./routes";
 import { Blankslate, FormDialog, modKey, RelativeTime, toast, toastError } from "./ui";
@@ -80,7 +81,7 @@ export function isGuest(author: string | undefined): boolean {
 /** Who wrote something, as a reader sees it: a guest's own name with a mark saying they are one. */
 export function authorName(author: string | undefined): string {
   if (author === undefined) return t("someoneGone");
-  return isGuest(author) ? t("guestAuthor", { name: author.slice("guest:".length) }) : author;
+  return isGuest(author) ? t("guestAuthor", { name: author.slice("guest:".length) }) : nameOf(author);
 }
 
 const ATTACHMENT_TOKEN = /\[\[attachment:([0-9a-f-]{36})\]\]/g;
@@ -186,7 +187,7 @@ function ThreadView({
     <section className={resolved ? "note-thread is-resolved" : "note-thread"}>
       {about}
       <header className="note-thread-head">
-        <span className="note-count">{resolved ? t("threadResolvedBy", { name: thread.resolvedBy ?? "?" }) : t("commentCount", { count: String(count) })}</span>
+        <span className="note-count">{resolved ? t("threadResolvedBy", { name: nameOf(thread.resolvedBy ?? "?") }) : t("commentCount", { count: String(count) })}</span>
         {canWrite ? (
           <button
             className="btn btn-invisible btn-icon btn-sm"

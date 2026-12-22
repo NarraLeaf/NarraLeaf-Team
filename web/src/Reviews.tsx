@@ -12,7 +12,8 @@ import type { Tree } from "./files";
 import { Icon } from "./Icon";
 import { t, type Phrase } from "./i18n";
 import { Face } from "./Collab";
-import type { Revision } from "./Production";
+import { nameOf } from "./names";
+import type { Revision } from "./revisions";
 import { eachScene, useProjectData } from "./projectData";
 import { moveApproval, SendBack } from "./Review";
 import type { StoryPlace } from "./routes";
@@ -118,7 +119,7 @@ export function ReviewsPage(props: {
       <div className="review-row-text">
         <strong>{piece.name}</strong>
         <span className="muted small">
-          {t(piece.approval.status === "pending" ? "reviewAskedBy" : "reviewSentBackBy", { who: piece.approval.by ?? "?" })} · <RelativeTime at={piece.approval.at} />
+          {t(piece.approval.status === "pending" ? "reviewAskedBy" : "reviewSentBackBy", { who: nameOf(piece.approval.by ?? "?") })} · <RelativeTime at={piece.approval.at} />
         </span>
         {piece.approval.note === undefined ? null : <p className="review-row-note">{piece.approval.note}</p>}
       </div>
@@ -153,16 +154,16 @@ export function ReviewsPage(props: {
   );
   const version = (review: TeamReview) => (
     <li key={review.id} className="review-row">
-      <Face name={review.requester} user={review.requester} size={20} />
+      <Face name={nameOf(review.requester)} user={review.requester} size={20} />
       <div className="review-row-text">
         <strong>
           {review.title} <span className={`badge review-${review.status}`}>{t(REVIEW_PHRASE[review.status])}</span>
         </strong>
         <span className="muted small">
-          {t("reviewWho", { requester: review.requester, reviewer: review.reviewer })} · <RelativeTime at={review.updatedAt} />
+          {t("reviewWho", { requester: nameOf(review.requester), reviewer: nameOf(review.reviewer) })} · <RelativeTime at={review.updatedAt} />
         </span>
         {review.note ? <p className="review-row-note">{review.note}</p> : null}
-        {review.verdictNote ? <p className="review-row-note">{t("reviewVerdict", { who: review.reviewer, note: review.verdictNote })}</p> : null}
+        {review.verdictNote ? <p className="review-row-note">{t("reviewVerdict", { who: nameOf(review.reviewer), note: review.verdictNote })}</p> : null}
       </div>
       <div className="review-row-actions">
         <button className="btn btn-sm" onClick={() => (review.fromRevision === undefined ? viewAt(review.toRevision) : compare(`${review.fromRevision}...${review.toRevision}`))}>

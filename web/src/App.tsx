@@ -16,6 +16,7 @@ import { Authorize, Device } from "./OAuth";
 import { ProjectPage } from "./Project";
 import { Face, MyTodos, Notifications, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget } from "./Collab";
 import { Admin, ADMIN_PHRASE } from "./Admin";
+import { learnNames } from "./names";
 import { showPlace } from "./places";
 import { ADMIN_MENU, pathOf, placeOfAnchor, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route, type StoryPlace } from "./routes";
 import { PackageImportDialog } from "./PackageImport";
@@ -201,6 +202,11 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
       connection.stop();
     };
   }, [connection, onSignedOut]);
+
+  const [, named] = useState(0);
+  useEffect(() => {
+    if (open) void learnNames(connection).then(() => named((n) => n + 1)).catch(() => undefined);
+  }, [open, connection]);
 
   useEffect(() => {
     if (!open) return undefined;

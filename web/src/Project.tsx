@@ -46,7 +46,9 @@ import { LineComments, ProjectComments, storyLineAnchor, useStoryThreads } from 
 import { WatchToggle } from "./Notify";
 import type { ConsoleAccount } from "./api";
 import { language, locale, t, type Phrase } from "./i18n";
-import { isAutoVersion, MilestoneTags, revisionTitle, useMilestones, type Revision } from "./Production";
+import { nameOf } from "./names";
+import { MilestoneTags, useMilestones } from "./Production";
+import { isAutoVersion, messageTitle, revisionTitle, useRevisionLabels, type Revision } from "./revisions";
 import { OnlineNow, ProjectSettings } from "./Versions";
 import { CallError, type TeamConnection, type ConnectionState } from "./socket";
 import { ActionMenu, Blankslate, Checkbox, Dialog, Flash, modKey, SelectPanel, toast, useOpenInView } from "./ui";
@@ -158,6 +160,7 @@ export function ProjectPage(props: {
   const open = state.kind === "open";
   const approvals = useApprovals(connection, open, projectId);
   const locks = useLocks(connection, open, projectId);
+  const versionName = useRevisionLabels(connection, open, projectId, revision !== "head");
 
   useEffect(() => {
     if (!open) return;
@@ -319,6 +322,7 @@ export function ProjectPage(props: {
         projectName={project === undefined ? "…" : (project.title ?? project.name)}
         tab={tab}
         revision={revision}
+        versionName={versionName(revision)}
         live={tree?.revision === "current"}
         go={go}
       >
@@ -376,7 +380,7 @@ export function ProjectPage(props: {
       {project?.description ? <p className="muted project-description">{project.description}</p> : null}
       {revision !== "head" ? (
         <div className="revision-bar">
-          <span>{t("atRevision", { rev: revision.slice(0, 12) })}</span>
+          <span>{t("atRevision", { version: versionName(revision) })}</span>
           <button className="ghost" onClick={() => go(tab, "head")}>
             {t("backToHead")}
           </button>
@@ -475,11 +479,13 @@ function Workbench(props: {
   projectName: string;
   tab: ProjectTab;
   revision: string;
+  /** What the version on screen is called, when it is not the current one. */
+  versionName: string;
   live: boolean;
   go: (tab: ProjectTab, revision: string) => void;
   children: React.ReactNode;
 }) {
-  const { account, connection, state, projectId, projectName, tab, revision, live, go, children } = props;
+  const { account, connection, state, projectId, projectName, tab, revision, versionName, live, go, children } = props;
   const [chat, setChat] = useState(() => {
     // On a phone the panel covers the page, so it opens only when asked for.
     if (window.innerWidth < 768) return false;
@@ -507,7 +513,7 @@ function Workbench(props: {
         </button>
         {revision !== "head" ? (
           <span className="wb-revision">
-            {t("atRevision", { rev: revision.slice(0, 12) })}
+            {t("atRevision", { version: versionName })}
             <button className="ghost small" onClick={() => go(tab, "head")}>
               {t("backToHead")}
             </button>
@@ -659,9 +665,9 @@ function Overview(props: {
       <section className="hero-card" aria-label={t("lastChange")}>
         <div className="hero-main">
           <span className="muted small">{t("lastChange")}</span>
-          <p className="hero-message">{history?.lastMessage ?? t("noChangesYet")}</p>
+          <p className="hero-message">{history?.lastMessage === undefined ? t("noChangesYet") : messageTitle(history.lastMessage) || t("versionAuto")}</p>
           {history?.lastAt !== undefined ? (
-            <span className="muted small">{t("lastChangeBy", { who: history.lastBy ?? "?", when: when(history.lastAt) })}</span>
+            <span className="muted small">{history.lastBy === undefined ? when(history.lastAt) : t("lastChangeBy", { who: history.lastBy.split(", ").map(nameOf).join(t("listComma")), when: when(history.lastAt) })}</span>
           ) : null}
         </div>
         <dl className="hero-facts">
@@ -1264,7 +1270,7 @@ function ScriptRow({
     case "dialogue": {
       const character = row.speaker !== undefined && "characterId" in row.speaker ? characters.get(row.speaker.characterId) : undefined;
       const speaker =
-        row.speaker === undefined ? "？" : "characterId" in row.speaker ? (character?.name ?? row.speaker.characterId.slice(0, 8)) : row.speaker.name;
+        row.speaker === undefined ? "？" : "characterId" in row.speaker ? (character?.name ?? t("someoneGone")) : row.speaker.name;
       // The same voice again, straight after: Studio draws the name once and a line down from the face.
       const continued =
         previous !== undefined && previous.depth === row.depth && speakerKey(previous) !== undefined && speakerKey(previous) === speakerKey(row);
@@ -2124,10 +2130,10 @@ function History(props: {
           // A version's commit is under the account the server reads as: who saved it and whose
           // edits it holds say who did the work.
           const who = version === undefined
-            ? (revision.by ?? "?")
+            ? nameOf(revision.by ?? "—")
             : [
-                version.savedBy !== undefined ? t("versionSavedBy", { who: version.savedBy }) : undefined,
-                version.participants.length > 0 ? t("versionWith", { names: version.participants.join("、") }) : undefined,
+                version.savedBy !== undefined ? t("versionSavedBy", { who: nameOf(version.savedBy) }) : undefined,
+                version.participants.length > 0 ? t("versionWith", { names: version.participants.map(nameOf).join(t("listComma")) }) : undefined,
               ]
                 .filter((part) => part !== undefined)
                 .join(" · ") || "—";
@@ -2139,7 +2145,7 @@ function History(props: {
                   {title || (isAutoVersion(revision) ? null : <span className="muted">—</span>)}
                 </div>
                 <div className="muted small">
-                  {who} · {when(revision.at)} · <code>{revision.id.slice(0, 12)}</code>{" "}
+                  {who} · {when(revision.at)}{" "}
                   <MilestoneTags
                     connection={connection}
                     projectId={projectId}

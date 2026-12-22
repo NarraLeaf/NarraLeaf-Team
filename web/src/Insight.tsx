@@ -17,7 +17,8 @@ import {
   type Place,
   type ProjectData,
 } from "./projectData";
-import { revisionTitle, isAutoVersion, type Revision } from "./Production";
+import { nameOf } from "./names";
+import { isAutoVersion, revisionLabel, type Revision } from "./revisions";
 import { describeCommand, type CommandLookups } from "./storyCommands";
 import type { TeamConnection } from "./socket";
 import { Blankslate, Flash, SelectPanel, Skeleton, UnderlineNav, type SelectOption } from "./ui";
@@ -386,13 +387,14 @@ export function ComparePage(props: {
     };
   }, [projectId, from, to]);
 
+  const who = (name: string | undefined) => (name === undefined ? undefined : nameOf(name));
   const options = useMemo<SelectOption<string>[]>(
     () => [
       { value: "current", label: t("compareNow"), description: t("compareNowHint"), icon: "dot" },
       ...(revisions ?? []).map((revision) => ({
         value: revision.id,
-        label: revisionTitle(revision) || revision.id.slice(0, 7),
-        description: [revision.version?.savedBy ?? revision.by, revision.at === undefined ? undefined : new Date(revision.at).toLocaleString(locale), revision.id.slice(0, 7)]
+        label: revisionLabel(revision),
+        description: [who(revision.version?.savedBy ?? revision.by), revision.at === undefined ? undefined : new Date(revision.at).toLocaleString(locale)]
           .filter((part) => part !== undefined)
           .join(" · "),
         icon: isAutoVersion(revision) ? ("history" as const) : ("tag" as const),
@@ -403,7 +405,7 @@ export function ComparePage(props: {
   const picker = (value: string | undefined, onChange: (next: string) => void, label: string) => (
     <SelectPanel
       label={label}
-      options={value !== undefined && !options.some((option) => option.value === value) ? [...options, { value, label: value.slice(0, 7) }] : options}
+      options={value !== undefined && !options.some((option) => option.value === value) ? [...options, { value, label: revisions === undefined ? "…" : t("versionEarlier") }] : options}
       value={value}
       onChange={onChange}
       filterFrom={6}

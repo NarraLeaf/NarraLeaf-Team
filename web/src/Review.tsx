@@ -22,6 +22,7 @@ import {
   type TeamProjectRole,
 } from "@narraleaf/team-protocol";
 
+import { nameOf } from "./names";
 import { Icon, type IconName } from "./Icon";
 import { locale, t, type Phrase } from "./i18n";
 import { ActionMenu, Dialog, RelativeTime, toast, toastError, type MenuAction } from "./ui";
@@ -87,7 +88,7 @@ export function moveApproval(connection: TeamConnection, projectId: string, targ
 export function ApprovalBadge({ approval }: { approval: TeamApproval | undefined }) {
   const status = approval?.status ?? "draft";
   if (approval === undefined) return null;
-  const title = [t(STATUS_PHRASE[status]), approval.by === undefined ? "" : `· ${approval.by}`, approval.note === undefined ? "" : `\n${approval.note}`].join(" ").trim();
+  const title = [t(STATUS_PHRASE[status]), approval.by === undefined ? "" : `· ${nameOf(approval.by)}`, approval.note === undefined ? "" : `\n${approval.note}`].join(" ").trim();
   return (
     <span className={`approval approval-${status}`} title={title}>
       <Icon name={STATUS_ICON[status]} size={12} />
@@ -147,7 +148,7 @@ export function ApprovalControl(props: {
       />
       {status === "changes" && approval?.note !== undefined ? (
         <span className="approval-note muted small" title={approval.note}>
-          {approval.by === undefined ? "" : `${approval.by}: `}
+          {approval.by === undefined ? "" : `${nameOf(approval.by)}: `}
           {approval.note}
         </span>
       ) : null}
@@ -169,7 +170,7 @@ export function ApprovalControl(props: {
               {history.map((change, index) => (
                 <li key={`${change.at}-${index}`}>
                   <ApprovalBadge approval={change} />
-                  <span className="small">{change.by ?? "?"}</span>
+                  <span className="small">{nameOf(change.by ?? "?")}</span>
                   <RelativeTime at={change.at} className="muted small" />
                   {change.note === undefined ? null : <p className="approval-history-note">{change.note}</p>}
                 </li>
@@ -292,9 +293,9 @@ export function LockControl(props: {
             {t("lockTake")}
           </span>
         ) : (
-          <span className={mine ? "lock-badge is-mine" : "lock-badge"} title={t("lockHeldUntil", { who: lock.holder, until })}>
+          <span className={mine ? "lock-badge is-mine" : "lock-badge"} title={t("lockHeldUntil", { who: nameOf(lock.holder), until })}>
             <Icon name="lock" size={12} />
-            {mine ? t("lockMine") : lock.holder}
+            {mine ? t("lockMine") : nameOf(lock.holder)}
           </span>
         )
       }
@@ -312,7 +313,7 @@ export function LockControl(props: {
             ]
           : [
               {
-                label: t("lockHeldUntil", { who: lock.holder, until }),
+                label: t("lockHeldUntil", { who: nameOf(lock.holder), until }),
                 icon: "info" as const,
                 disabledReason: lock.note ?? t("lockHeldHint"),
                 run: () => undefined,
