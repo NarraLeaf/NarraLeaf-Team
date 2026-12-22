@@ -1,24 +1,18 @@
 /**
  * Looking across a project rather than at one page of it: two revisions side
- * by side, the checks a story should pass before it ships, and where each asset
- * is used. All of it is read in the browser from the revision's files.
+ * by side. All of it is read in the browser from the revisions' files.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { AssetView, BlueprintGraphView, StoryRow } from "@narraleaf/project-view";
 
 import { rawUrl, type Tree, type TreeFile } from "./files";
 import { t, type Phrase } from "./i18n";
 import { Icon, type IconName } from "./Icon";
 import {
-  CHECK_SEVERITY,
   mergeOrder,
   projectDataAt,
-  runChecks,
   sameFile,
-  useProjectData,
   wordDiff,
-  type CheckKind,
-  type Finding,
   type Piece,
   type Place,
   type ProjectData,
@@ -652,89 +646,3 @@ function AssetDiff({ projectId, change, before, after }: { projectId: string; ch
   );
 }
 
-/* ---------------------------------------------------------------- checks */
-
-const CHECK_PHRASE: Record<CheckKind, Phrase> = {
-  missingAsset: "checkMissingAsset",
-  unsyncedAsset: "checkUnsyncedAsset",
-  missingScene: "checkMissingScene",
-  missingLabel: "checkMissingLabel",
-  duplicateLabel: "checkDuplicateLabel",
-  undeclaredVariable: "checkUndeclaredVariable",
-  missingCharacter: "checkMissingCharacter",
-  noPortrait: "checkNoPortrait",
-  invalidRow: "checkInvalidRow",
-};
-
-const CHECK_ORDER: readonly CheckKind[] = [
-  "missingAsset",
-  "missingScene",
-  "missingLabel",
-  "duplicateLabel",
-  "undeclaredVariable",
-  "missingCharacter",
-  "unsyncedAsset",
-  "noPortrait",
-  "invalidRow",
-];
-
-export function ChecksPage({ projectId, tree, openAt }: { projectId: string; tree: Tree | undefined; openAt: (place: Place, revision: string) => void }) {
-  const data = useProjectData(projectId, tree);
-  const [filter, setFilter] = useState<"all" | "error" | "warning">("all");
-  const findings = useMemo(() => (data === undefined || data instanceof Error ? undefined : runChecks(data)), [data]);
-  if (data instanceof Error) return <Flash error={data} />;
-  if (findings === undefined || data === undefined) return <Skeleton rows={5} />;
-  const errors = findings.filter((finding) => finding.severity === "error").length;
-  const warnings = findings.length - errors;
-  if (findings.length === 0) {
-    return (
-      <Blankslate icon="tick" title={t("checksClean")}>
-        {t("checksCleanHint", { scenes: String(data.stories.reduce((sum, story) => sum + story.document.order.length, 0)) })}
-      </Blankslate>
-    );
-  }
-  const shown = findings.filter((finding) => filter === "all" || finding.severity === filter);
-  const groups = CHECK_ORDER.map((kind) => ({ kind, items: shown.filter((finding) => finding.kind === kind) })).filter((group) => group.items.length > 0);
-  const revision = tree?.revision ?? "current";
-  return (
-    <div className="checks">
-      <div className="chips">
-        <button className={filter === "all" ? "chip active" : "chip"} onClick={() => setFilter("all")}>
-          {t("checksAll")} <span className="chip-count">{findings.length}</span>
-        </button>
-        <button className={filter === "error" ? "chip active" : "chip"} onClick={() => setFilter("error")}>
-          <Icon name="alert" size={13} /> {t("checksErrors")} <span className="chip-count">{errors}</span>
-        </button>
-        <button className={filter === "warning" ? "chip active" : "chip"} onClick={() => setFilter("warning")}>
-          <Icon name="info" size={13} /> {t("checksWarnings")} <span className="chip-count">{warnings}</span>
-        </button>
-      </div>
-      {groups.map((group) => (
-        <section key={group.kind} className="check-group">
-          <h3 className={`check-head check-${CHECK_SEVERITY[group.kind]}`}>
-            <Icon name={CHECK_SEVERITY[group.kind] === "error" ? "alert" : "info"} size={14} />
-            <span>{t(`${CHECK_PHRASE[group.kind]}Title` as Phrase)}</span>
-            <span className="chip-count">{group.items.length}</span>
-          </h3>
-          <ul className="check-list">
-            {group.items.slice(0, 200).map((finding, index) => (
-              <CheckItem key={index} finding={finding} stories={data.stories.length} open={() => openAt(finding.place, revision === "current" ? "current" : revision)} />
-            ))}
-            {group.items.length > 200 ? <li className="muted small">{t("checksMore", { count: String(group.items.length - 200) })}</li> : null}
-          </ul>
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function CheckItem({ finding, stories, open }: { finding: Finding; stories: number; open: () => void }): ReactNode {
-  return (
-    <li className="check-item">
-      <button className="check-open" onClick={open}>
-        <span className="check-text">{t(CHECK_PHRASE[finding.kind], { subject: finding.subject.length > 60 ? `${finding.subject.slice(0, 60)}…` : finding.subject })}</span>
-        <span className="muted small">{placeText(finding.place, stories)}</span>
-      </button>
-    </li>
-  );
-}

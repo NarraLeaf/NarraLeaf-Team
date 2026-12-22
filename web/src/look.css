@@ -4152,12 +4152,6 @@ ul.diff-rows .diff-row {
 
 /* -------------------------------------------------------------- checks */
 
-.checks {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 .check-group {
   border: 1px solid var(--nl-edge-subtle);
   border-radius: var(--nl-radius);
@@ -4174,10 +4168,6 @@ ul.diff-rows .diff-row {
   font-weight: 600;
   background: var(--nl-fill-subtle);
   border-bottom: 1px solid var(--nl-edge-subtle);
-}
-
-.check-head.check-error svg {
-  color: rgb(var(--nl-danger));
 }
 
 .check-head.check-warning svg {

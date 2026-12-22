@@ -13,11 +13,10 @@ import { EnrollGate, ResetPage } from "./Security";
 import { t, type Phrase } from "./i18n";
 import { TeamConnection, type ConnectionState } from "./socket";
 import { Authorize, Device } from "./OAuth";
-import { ProjectPage, WORKBENCH_TABS, type ProjectSection, type ProjectTab } from "./Project";
-import { Face, MyTodos, Notifications, PERSONAL_SECTIONS, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget, type PersonalSection } from "./Collab";
-import { Admin, ADMIN_PHRASE, ADMIN_SECTIONS, type AdminSection } from "./Admin";
-import { PROJECT_SETTINGS_SECTIONS } from "./Versions";
-import { PROGRESS_SECTIONS } from "./Progress";
+import { ProjectPage } from "./Project";
+import { Face, MyTodos, Notifications, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget } from "./Collab";
+import { Admin, ADMIN_PHRASE } from "./Admin";
+import { ADMIN_SECTIONS, pathOf, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route } from "./routes";
 import { JoinProjects } from "./Access";
 import { PackageImportDialog } from "./PackageImport";
 import { Icon } from "./Icon";
@@ -29,81 +28,6 @@ import { projectHue, TeamHome } from "./TeamHome";
 import { Palette, type PaletteItem } from "./Palette";
 import { Blankslate, Checkbox, Flash, RelativeTime, UiHost } from "./ui";
 import { UpgradedNotice } from "./updates";
-
-type Route =
-  | { readonly screen: "home" }
-  | { readonly screen: "projects" }
-  | { readonly screen: "me" }
-  | { readonly screen: "todos" }
-  | { readonly screen: "notifications" }
-  | { readonly screen: "admin"; readonly section: AdminSection }
-  | { readonly screen: "settings"; readonly section?: PersonalSection }
-  | { readonly screen: "notFound" }
-  | {
-      readonly screen: "project";
-      readonly id: string;
-      readonly tab: ProjectTab;
-      readonly revision: string;
-      readonly section?: ProjectSection;
-      /** The compare page's `<from>...<to>`. */
-      readonly range?: string;
-    };
-
-const PROJECT_TABS: readonly ProjectTab[] = ["overview", "discussion", "story", "blueprints", "assets", "todos", "reviews", "history", "compare", "checks", "progress", "builds", "settings"];
-const PLAIN_SCREENS = ["projects", "me", "todos", "notifications", "settings"] as const;
-
-/** The screen an address names; one that names nothing is "not found", never quietly the home page. */
-function routeOf(location: Location): Route {
-  const rest = location.pathname.replace(/^\/console\/?/, "").replace(/\/+$/, "");
-  const parts = rest === "" ? [] : rest.split("/");
-  const [first, second, third, ...more] = parts;
-  if (first === undefined) return { screen: "home" };
-  if (first === "p" && second !== undefined) {
-    const tab = third === undefined ? "overview" : PROJECT_TABS.find((key) => key === third);
-    const section = more[0];
-    if (tab === undefined) return { screen: "notFound" };
-    const revision = new URLSearchParams(location.search).get("rev") ?? "head";
-    const base = { screen: "project", id: decodeURIComponent(second), tab, revision } as const;
-    if (section === undefined) return more.length === 0 ? base : { screen: "notFound" };
-    if (tab === "compare") return more.length > 1 ? { screen: "notFound" } : { ...base, range: decodeURIComponent(section) };
-    const known: ProjectSection | undefined =
-      tab === "settings"
-        ? PROJECT_SETTINGS_SECTIONS.find((key) => key === section)
-        : tab === "progress"
-          ? PROGRESS_SECTIONS.find((key) => key === section)
-          : undefined;
-    return known === undefined || more.length > 1 ? { screen: "notFound" } : { ...base, section: known };
-  }
-  if (first === "admin" && third === undefined) {
-    const section = second === undefined ? "accounts" : ADMIN_SECTIONS.find((key) => key === second);
-    return section === undefined ? { screen: "notFound" } : { screen: "admin", section };
-  }
-  const plain = PLAIN_SCREENS.find((key) => key === first);
-  if (plain !== undefined && second === undefined) return { screen: plain };
-  if (first === "settings" && third === undefined) {
-    const section = PERSONAL_SECTIONS.find((key) => key === second);
-    return section === undefined ? { screen: "notFound" } : { screen: "settings", section };
-  }
-  return { screen: "notFound" };
-}
-
-function pathOf(route: Route): string {
-  if (route.screen === "project") {
-    const query = route.revision === "head" ? "" : `?rev=${encodeURIComponent(route.revision)}`;
-    const section =
-      (route.tab === "settings" && route.section !== undefined && route.section !== "general") ||
-      (route.tab === "progress" && route.section !== undefined && route.section !== "stats")
-        ? `/${route.section ?? ""}`
-        : route.tab === "compare" && route.range !== undefined
-          ? `/${encodeURIComponent(route.range).replaceAll("%2E", ".")}`
-          : "";
-    return `/console/p/${encodeURIComponent(route.id)}/${route.tab}${section}${query}`;
-  }
-  if (route.screen === "admin") return route.section === "accounts" ? "/console/admin" : `/console/admin/${route.section}`;
-  if (route.screen === "settings" && route.section !== undefined && route.section !== "profile") return `/console/settings/${route.section}`;
-  if (route.screen === "notFound") return window.location.pathname;
-  return route.screen === "home" ? "/console/" : `/console/${route.screen}`;
-}
 
 /** The team's mark, as the older screens ask for it. */
 export function BrandMark({ logo }: { logo?: string | undefined }) {

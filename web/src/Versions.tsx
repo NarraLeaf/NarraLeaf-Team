@@ -16,6 +16,7 @@ import { Webhooks } from "./Production";
 import { ProjectMembers } from "./Members";
 import { AccessRequestsToDecide } from "./Access";
 import { ShareLinks } from "./Builds";
+import type { ProjectSettingsSection } from "./routes";
 import type { TeamConnection } from "./socket";
 
 function errorText(caught: unknown): string {
@@ -83,8 +84,6 @@ interface ProjectSettingsView {
 }
 
 /** A project's settings, for its owners: description, who may save and restore versions, webhooks. */
-export type ProjectSettingsSection = "general" | "members" | "requests" | "shares" | "webhooks";
-export const PROJECT_SETTINGS_SECTIONS: readonly ProjectSettingsSection[] = ["general", "members", "requests", "shares", "webhooks"];
 const SETTINGS_PHRASE: Record<ProjectSettingsSection, Phrase> = {
   general: "settingsGeneral",
   members: "membersTitle",

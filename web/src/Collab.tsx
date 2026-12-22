@@ -35,6 +35,7 @@ import { useMilestoneList } from "./Progress";
 import { byPriorityThenDue, DuePicker, dueLabel, dueTone, KIND_PHRASE, KINDS, labelHue, PRIORITIES, PRIORITY_PHRASE, PriorityFlag, TodoComposer } from "./TodoComposer";
 import { studioConnectLink } from "./studioLink";
 import { chooseLanguage, chosenLanguage, t, type Language, type Phrase } from "./i18n";
+import type { PersonalSection } from "./routes";
 import { chooseTheme, chosenTheme, type ThemeChoice } from "./theme";
 import { ago } from "./ui/time";
 import { Blankslate, confirmAction, Flash, SelectPanel, SettingsLayout, Skeleton, Subhead, toast, toastError, UnderlineNav } from "./ui";
@@ -976,8 +977,6 @@ export function MyTodos({ connection, state, account }: { connection: TeamConnec
 /* --------------------------------------------------------------- settings */
 
 /** The parts of the personal settings, each on a page of its own, the way GitHub's are. */
-export const PERSONAL_SECTIONS = ["profile", "appearance", "notifications", "security", "tokens", "studio"] as const;
-export type PersonalSection = (typeof PERSONAL_SECTIONS)[number];
 const PERSONAL_PHRASE: Record<PersonalSection, Phrase> = {
   profile: "profile",
   appearance: "appearance",

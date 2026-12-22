@@ -27,16 +27,9 @@ import { ProjectMembers } from "./Members";
 import { AccessRequestsToDecide } from "./Access";
 import { AuditPanel, BackupsPanel, makeResetLink, StoragePanel } from "./Security";
 import { AccountPolicyDialog, PolicyTemplates } from "./Policy";
+import { ADMIN_MENU, type AdminSection } from "./routes";
 import type { ConnectionState, TeamConnection } from "./socket";
 
-export type AdminSection = "accounts" | "policies" | "projects" | "requests" | "documents" | "storage" | "brand" | "security" | "webhooks" | "backups" | "server";
-/** The back office's sections, in groups: people, projects, the team itself. */
-const GROUPS: readonly (readonly AdminSection[])[] = [
-  ["accounts", "policies", "requests"],
-  ["projects", "documents", "storage", "webhooks"],
-  ["brand", "security", "backups", "server"],
-];
-export const ADMIN_SECTIONS: readonly AdminSection[] = GROUPS.flat();
 export const ADMIN_PHRASE: Record<AdminSection, Phrase> = {
   accounts: "adminAccounts",
   policies: "adminPolicies",
@@ -118,7 +111,7 @@ export function Admin({
         label={t("admin")}
         active={section}
         onSelect={go}
-        groups={GROUPS.map((group) => group.map((key) => ({ key, label: t(ADMIN_PHRASE[key]), icon: SECTION_ICON[key] })))}
+        groups={ADMIN_MENU.map((group) => group.map((key) => ({ key, label: t(ADMIN_PHRASE[key]), icon: SECTION_ICON[key] })))}
       >
         <div>
           <Subhead title={t(ADMIN_PHRASE[section])}>{lead === undefined ? undefined : t(lead)}</Subhead>

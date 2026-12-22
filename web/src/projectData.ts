@@ -1,8 +1,8 @@
 /**
  * Everything a revision says about its project, read once and shared by the
- * pages that look across it: comparing two revisions, which scenes use an
- * asset, and the checks. The server only hands over files; reading them is
- * here, with @narraleaf/project-view.
+ * pages that look across it: comparing two revisions, and which scenes use an
+ * asset. The server only hands over files; reading them is here, with
+ * @narraleaf/project-view.
  */
 import { useEffect, useState } from "react";
 import {
@@ -138,10 +138,6 @@ export interface RowRefs {
   readonly characters: string[];
   readonly variables: string[];
   readonly scenes: string[];
-  /** A `label` row's name. */
-  readonly label?: string;
-  /** A `goto` row's target. */
-  readonly goto?: string;
 }
 
 function collect(value: unknown, refs: { assets: Set<string>; characters: Set<string>; variables: Set<string>; scenes: Set<string> }, depth = 0): void {
@@ -168,21 +164,13 @@ function collect(value: unknown, refs: { assets: Set<string>; characters: Set<st
 
 export function rowRefs(row: StoryRow): RowRefs {
   const refs = { assets: new Set<string>(), characters: new Set<string>(), variables: new Set<string>(), scenes: new Set<string>() };
-  let label: string | undefined;
-  let goto: string | undefined;
   if (row.kind === "dialogue" && row.speaker !== undefined && "characterId" in row.speaker) refs.characters.add(row.speaker.characterId);
-  if (row.kind === "command") {
-    collect(row.payload, refs);
-    if (row.block === "control" && row.payload["control"] === "label" && typeof row.payload["name"] === "string") label = row.payload["name"];
-    if (row.block === "control" && row.payload["control"] === "goto" && typeof row.payload["targetLabel"] === "string") goto = row.payload["targetLabel"];
-  }
+  if (row.kind === "command") collect(row.payload, refs);
   return {
     assets: [...refs.assets],
     characters: [...refs.characters],
     variables: [...refs.variables],
     scenes: [...refs.scenes],
-    ...(label === undefined ? {} : { label }),
-    ...(goto === undefined ? {} : { goto }),
   };
 }
 
@@ -213,112 +201,6 @@ export function assetUses(data: ProjectData): ReadonlyMap<string, readonly Place
     });
   }
   return uses;
-}
-
-/* ---------------------------------------------------------------- checks */
-
-export type CheckKind =
-  | "missingAsset"
-  | "unsyncedAsset"
-  | "missingScene"
-  | "missingLabel"
-  | "duplicateLabel"
-  | "undeclaredVariable"
-  | "missingCharacter"
-  | "noPortrait"
-  | "invalidRow";
-
-export interface Finding {
-  readonly kind: CheckKind;
-  readonly severity: "error" | "warning";
-  /** What it is about, in words: an asset's name, a label, an id. */
-  readonly subject: string;
-  readonly place: Place;
-}
-
-export const CHECK_SEVERITY: Readonly<Record<CheckKind, "error" | "warning">> = {
-  missingAsset: "error",
-  unsyncedAsset: "warning",
-  missingScene: "error",
-  missingLabel: "error",
-  duplicateLabel: "error",
-  undeclaredVariable: "error",
-  missingCharacter: "error",
-  noPortrait: "warning",
-  invalidRow: "warning",
-};
-
-/**
- * What would break or look wrong when the story runs, found from the files
- * alone. Variables follow Studio's rule: a declaration row's id is the
- * variable's id; one scoped to a scene declares it in that scene only, others
- * across the whole story; the project's own variable store counts everywhere.
- */
-export function runChecks(data: ProjectData): Finding[] {
-  const findings: Finding[] = [];
-  const add = (kind: CheckKind, subject: string, place: Place) => findings.push({ kind, severity: CHECK_SEVERITY[kind], subject, place });
-  const portraitless = new Set<string>();
-  for (const story of data.stories) {
-    const documentWide = new Set<string>();
-    const sceneScoped = new Map<string, Set<string>>();
-    for (const sceneId of story.document.order) {
-      const scene = story.document.scenes[sceneId];
-      for (const row of scene?.rows ?? []) {
-        if (row.kind !== "command" || row.block !== "declaration") continue;
-        if (row.payload["scope"] === "scene") {
-          const set = sceneScoped.get(sceneId) ?? new Set<string>();
-          set.add(row.id);
-          sceneScoped.set(sceneId, set);
-        } else documentWide.add(row.id);
-      }
-    }
-    for (const sceneId of story.document.order) {
-      const scene = story.document.scenes[sceneId];
-      if (scene === undefined) continue;
-      const base: Place = { storyId: story.entry.id, storyName: story.entry.name, sceneId, sceneName: scene.name };
-      if (scene.backgroundAssetId !== undefined) {
-        const asset = data.assets.get(scene.backgroundAssetId);
-        if (asset === undefined) add("missingAsset", scene.backgroundAssetId, base);
-        else if (!data.present.has(asset.contentPath)) add("unsyncedAsset", asset.name, base);
-      }
-      const labels = new Map<string, number>();
-      for (const row of scene.rows) {
-        const label = row.kind === "command" ? rowRefs(row).label : undefined;
-        if (label !== undefined) labels.set(label, (labels.get(label) ?? 0) + 1);
-      }
-      const reported = new Set<string>();
-      scene.rows.forEach((row, index) => {
-        const place: Place = { ...base, rowId: row.id, line: index + 1 };
-        if (row.kind === "invalid") add("invalidRow", row.text, place);
-        const refs = rowRefs(row);
-        for (const id of refs.assets) {
-          const asset = data.assets.get(id);
-          if (asset === undefined) add("missingAsset", id, place);
-          else if (!data.present.has(asset.contentPath)) add("unsyncedAsset", asset.name, place);
-        }
-        for (const id of refs.scenes) {
-          if (story.document.scenes[id] === undefined) add("missingScene", id, place);
-        }
-        for (const id of refs.variables) {
-          if (!data.variables.has(id) && !documentWide.has(id) && sceneScoped.get(sceneId)?.has(id) !== true) add("undeclaredVariable", id, place);
-        }
-        for (const id of refs.characters) {
-          const character = data.characters.get(id);
-          if (character === undefined) add("missingCharacter", id, place);
-          else if (character.avatarPath === undefined && row.kind === "dialogue" && !portraitless.has(id)) {
-            portraitless.add(id);
-            add("noPortrait", character.name, place);
-          }
-        }
-        if (refs.goto !== undefined && !labels.has(refs.goto)) add("missingLabel", refs.goto, place);
-        if (refs.label !== undefined && (labels.get(refs.label) ?? 0) > 1 && !reported.has(refs.label)) {
-          reported.add(refs.label);
-          add("duplicateLabel", refs.label, place);
-        }
-      });
-    }
-  }
-  return findings;
 }
 
 /* ------------------------------------------------------------------ diff */

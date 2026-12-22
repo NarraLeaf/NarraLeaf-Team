@@ -23,11 +23,10 @@ import { fetchJson, type Tree } from "./files";
 import { t, type Phrase } from "./i18n";
 import { Icon } from "./Icon";
 import { eachScene, useProjectData, type Place, type ProjectData } from "./projectData";
+import { PROGRESS_SECTIONS, type ProgressSection } from "./routes";
 import type { TeamConnection } from "./socket";
 import { Blankslate, confirmAction, Flash, FormDialog, SelectPanel, Skeleton, toast, toastError, UnderlineNav } from "./ui";
 
-export type ProgressSection = "stats" | "localization" | "glossary" | "voice" | "roadmap" | "templates";
-export const PROGRESS_SECTIONS: readonly ProgressSection[] = ["stats", "localization", "glossary", "voice", "roadmap", "templates"];
 const SECTION_PHRASE: Record<ProgressSection, Phrase> = {
   stats: "progressStats",
   localization: "progressLocalization",
