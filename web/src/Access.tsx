@@ -83,26 +83,26 @@ export function grantWords(role: TeamProjectRole | undefined, areas: readonly Te
   return areas === undefined || areas.length === 0 ? named : `${named}（${areas.map((area) => t(AREA_PHRASE[area])).join("、")}）`;
 }
 
-/** A select of templates, with "custom" shown when the current grant matches none. */
+/** A select of templates; `otherwise` is what it says when the current grant matches none. */
 export function TemplateSelect({
   value,
   change,
   choices = ALL_TEMPLATES,
-  custom = false,
+  otherwise,
   size = "small",
 }: {
   value: TeamPermissionTemplateId | undefined;
   change: (id: TeamPermissionTemplateId) => void;
   choices?: readonly TeamPermissionTemplateId[];
-  custom?: boolean;
+  otherwise?: string;
   size?: "small" | "medium";
 }) {
   return (
     <SelectPanel
       label={t("tplLabel")}
       size={size}
-      value={custom ? undefined : value}
-      placeholder={t("tplCustom")}
+      value={value}
+      placeholder={otherwise ?? t("tplCustom")}
       onChange={change}
       options={choices.map((id) => ({ value: id, label: t(TEMPLATE_PHRASE[id]), description: t(TEMPLATE_HINT[id]) }))}
     />
@@ -182,7 +182,7 @@ function DecideRow({ connection, request, showProject, decided }: { connection: 
       <div className="request-actions">
         {request.kind === "project" ? (
           <label className="small muted">
-            {t("reqGrantAs")} <TemplateSelect value={grant} change={setGrant} custom={asked === undefined} />
+            {t("reqGrantAs")} <TemplateSelect value={grant} change={setGrant} otherwise={grantWords(request.role, request.areas)} />
           </label>
         ) : null}
         <input className="request-note" placeholder={t("reqNote")} value={note} maxLength={1000} onChange={(event) => setNote(event.target.value)} />
