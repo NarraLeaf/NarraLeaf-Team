@@ -17,7 +17,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { integerColumn, optionalTextColumn, type Row } from "../identity/database.js";
 import { eachUser, findUserById, type UserRecord } from "../identity/users.js";
 import { visibleProjectIds } from "../projects/members.js";
-import { isSnapshotMessage, isVersion } from "../authority/versions.js";
+import { isSnapshotMessage, isVersion, versionsOf } from "../authority/versions.js";
 import type { TeamActivity, TeamActivityDay, TeamActivityKind } from "../team/protocol.js";
 
 /** The longest summary kept: a line, not a document. */
@@ -61,7 +61,8 @@ export function recordActivity(database: DatabaseSync, entry: NewActivity): void
 /**
  * The account a commit author string names, if one does.
  *
- * Studio writes `Name <address>`, a bare name, or a username. Tried in that
+ * What loreserver itself puts there is the id of the account whose token was
+ * presented. Studio writes `Name <address>`, a bare name, or a username. Tried in that
  * order of confidence: an exact address, an exact username, an exact display
  * name. Two accounts with one display name match neither.
  */
@@ -70,6 +71,8 @@ export function accountForAuthor(database: DatabaseSync, author: string | undefi
   const match = /^(.*?)\s*<([^>]+)>\s*$/.exec(author.trim());
   const name = (match?.[1] ?? author).trim().toLowerCase();
   const address = match?.[2]?.trim().toLowerCase();
+  const byId = findUserById(database, name);
+  if (byId !== undefined) return byId;
   const users = [...eachUser(database)];
   if (address !== undefined) {
     const byAddress = users.find((user) => user.email?.toLowerCase() === address);
@@ -112,6 +115,44 @@ export function recordEdit(database: DatabaseSync, entry: { accountId: string; p
     .run(entry.accountId, entry.projectId, at);
 }
 
+/** What the first version of a project put up as a package says. The server writes it, under the account it reads repositories as. */
+export function importMessage(projectName: string): string {
+  return `Imported from a project package (${projectName})`;
+}
+
+/** Say who put a package up: the revision itself names the account the server reads as. */
+export function recordImport(database: DatabaseSync, projectId: string, accountId: string, revision: string | undefined, projectName: string): void {
+  if (revision === undefined) return;
+  recordActivity(database, { accountId, projectId, kind: "commit", ref: revision, summary: importMessage(projectName) });
+  // A refresh may have come by between the revision and this, and recorded it as nobody's.
+  database.prepare("UPDATE activity SET account_id = ?, actor_label = NULL WHERE project_id = ? AND kind = 'commit' AND ref = ? AND account_id IS NULL").run(accountId, projectId, revision);
+}
+
+/** Whether the server wrote a revision itself, so that its author is not who did the work. */
+function serverWrote(message: string | undefined): boolean {
+  return isSnapshotMessage(message) || message?.startsWith("Imported from a project package (") === true;
+}
+
+const ACCOUNT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * Who to say a revision is by: whoever its version or its commit row names, else
+ * the account its author string names. An author that is an id nobody has any
+ * more is nobody's name, and is left out rather than shown.
+ */
+export function revisionAuthor(database: DatabaseSync, projectId: string, revision: { readonly id?: string; readonly by?: string; readonly message?: string }): string | undefined {
+  if (revision.id !== undefined) {
+    const saved = versionsOf(database, projectId, [revision.id]).get(revision.id);
+    if (saved !== undefined) return saved.savedBy ?? (saved.participants.length > 0 ? saved.participants.join(", ") : undefined);
+    const row = database.prepare("SELECT account_id FROM activity WHERE project_id = ? AND kind = 'commit' AND ref = ?").get(projectId, revision.id) as Row | undefined;
+    const accountId = row === undefined ? undefined : optionalTextColumn(row, "account_id");
+    const account = accountId === undefined ? undefined : findUserById(database, accountId);
+    if (account !== undefined) return account.username;
+  }
+  if (revision.by === undefined || !ACCOUNT_ID.test(revision.by.trim())) return revision.by;
+  return serverWrote(revision.message) ? undefined : findUserById(database, revision.by.trim())?.username;
+}
+
 /** Record commits Team has read, once each. */
 export function recordCommits(
   database: DatabaseSync,
@@ -123,7 +164,7 @@ export function recordCommits(
     // A version the project authority wrote is under the account the server reads as, whoever did
     // the work: the work is counted as edits, and a version saved by hand as a `version` row.
     if (isSnapshotMessage(revision.message) || isVersion(database, projectId, revision.id)) continue;
-    const account = accountForAuthor(database, revision.by);
+    const account = serverWrote(revision.message) ? undefined : accountForAuthor(database, revision.by);
     const result = database
       .prepare(
         `INSERT OR IGNORE INTO activity (account_id, actor_label, project_id, kind, ref, summary, private, at)
@@ -160,6 +201,13 @@ function visibleTo(database: DatabaseSync, viewer: UserRecord): { clause: string
   };
 }
 
+/** The name kept beside a row with no account; an account's id kept there by an earlier version is read as the account. */
+function labelOf(database: DatabaseSync, label: string | undefined, summary: string | undefined): string | undefined {
+  if (label === undefined || !ACCOUNT_ID.test(label)) return label;
+  const user = serverWrote(summary) ? undefined : findUserById(database, label);
+  return user === undefined ? "NarraLeaf Team" : user.displayName || user.username;
+}
+
 function toActivity(database: DatabaseSync, row: Row): TeamActivity {
   const accountId = optionalTextColumn(row, "account_id");
   const account = accountId === undefined ? undefined : findUserById(database, accountId);
@@ -174,7 +222,7 @@ function toActivity(database: DatabaseSync, row: Row): TeamActivity {
     ...(ref === undefined ? {} : { ref }),
     ...(summary === undefined ? {} : { summary }),
     ...(account === undefined ? {} : { account: account.username }),
-    actor: account?.displayName || account?.username || optionalTextColumn(row, "actor_label") || "?",
+    actor: account?.displayName || account?.username || labelOf(database, optionalTextColumn(row, "actor_label"), summary) || "?",
     at: integerColumn(row, "at"),
     ...(count === 1 ? {} : { count }),
   };

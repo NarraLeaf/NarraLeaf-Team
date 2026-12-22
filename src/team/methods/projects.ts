@@ -38,6 +38,7 @@ import { NOT_READ_YET } from "../../teamview.js";
 import { mayRemoveProject, memberBody, projectBody, projectMemberBody } from "../../projects/answers.js";
 import { makeOrAdoptProject } from "../../projects/create.js";
 import { deleteForever, deletionTarget } from "../../projects/delete.js";
+import { revisionAuthor } from "../../collab/activity.js";
 import { findTemplate } from "../../collab/templates.js";
 import { applyAndAnnounce } from "./planning.js";
 import { setVersionRoles, versionsOf } from "../../authority/versions.js";
@@ -454,7 +455,9 @@ export function projectMethods(): TeamMethod[] {
         return {
           revisions: page.revisions.map((revision) => {
             const version = versions.get(revision.id);
-            return version === undefined ? revision : { ...revision, version };
+            const { by: _written, ...rest } = revision;
+            const by = revisionAuthor(context.options.database, project.id, revision);
+            return { ...rest, ...(by === undefined ? {} : { by }), ...(version === undefined ? {} : { version }) };
           }),
           // Where to carry on from, present only when a page follows this one.
           // The last revision's id rather than the `<updatedAt>:<id>` a thread
