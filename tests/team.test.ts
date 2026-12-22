@@ -6012,6 +6012,35 @@ describe("a team project's documents, with this server as their authority", () =
     });
   });
 
+  it("refuses a second spelling of a file the project has, and still writes and removes the file as it is spelt", async () => {
+    // Two files to this server and one to every Studio on Windows or macOS. The second put lands on
+    // the first file there, and a Studio that finds one file where it was told of two sends the
+    // difference back as deletions - for everybody following the project.
+    const { ada, project } = await withDocuments();
+    await follow(ada, project);
+    const put = (path: string, clientId: string, content: unknown = { encoding: "utf8", data: "x" }) => ({
+      project,
+      clientId,
+      document: { doc: "file", path },
+      op: { op: "put-file", content },
+    });
+    expect(await ada.value(TEAM_METHODS.docIntent, put("scripts/intro.ts", "spelt-1"))).toMatchObject({ kind: "effect", effect: { seq: 1 } });
+
+    for (const [index, path] of ["Scripts/Intro.ts", "scripts/INTRO.ts", "scripts/intro.TS"].entries()) {
+      const answer = await ada.call(TEAM_METHODS.docIntent, put(path, `respelt-${index}`));
+      expect({ path, code: answer.code }).toEqual({ path, code: "conflict" });
+      expect(answer.message).toMatch(/another spelling/);
+      expect(answer.message).not.toContain(path);
+    }
+    expect(await ada.value(TEAM_METHODS.docHead, { project, kernel: KERNEL })).toMatchObject({ seq: 1 });
+
+    // As the project spells it, the file is written again and removed like any other.
+    expect(await ada.value(TEAM_METHODS.docIntent, put("scripts/intro.ts", "spelt-2", { encoding: "utf8", data: "y" }))).toMatchObject({ kind: "effect", effect: { seq: 2 } });
+    expect(await ada.value(TEAM_METHODS.docIntent, put("scripts/intro.ts", "spelt-3", null))).toMatchObject({ kind: "effect", effect: { seq: 3 } });
+    // And with it gone, the other spelling names no file but its own.
+    expect(await ada.value(TEAM_METHODS.docIntent, put("Scripts/Intro.ts", "respelt-after"))).toMatchObject({ kind: "effect", effect: { seq: 4 } });
+  });
+
   it("refuses a whole file at a path a disk reads as something else, or cannot hold at all", async () => {
     // The kernel asks about the letters as written. A disk that ignores case
     // reads .GIT as .git and Editor/ui/uidoc.json as the interface document,

@@ -137,6 +137,46 @@ describe("a path that is another path on a file system that ignores case", () =>
   });
 });
 
+describe("a file or folder named for the prototype", () => {
+  it("is refused wherever it stands in the path, and a name that only contains it is not", () => {
+    for (const path of ["__proto__", "scripts/__proto__", "scripts/__proto__/polluted", "__proto__/scripts/intro.ts"]) {
+      expect({ path, fault: fileNameFault(path) !== undefined }).toEqual({ path, fault: true });
+    }
+    for (const path of ["scripts/__proto__.ts", "scripts/my__proto__/intro.ts", "scripts/constructor.ts"]) {
+      expect({ path, fault: fileNameFault(path) }).toEqual({ path, fault: undefined });
+    }
+  });
+});
+
+describe("another spelling of a file the project already has", () => {
+  const held = ["scripts/intro.ts", "editor/save-schema.json", "scripts/caf\u00e9.ts"];
+
+  it("is refused: a disk that ignores case keeps one file where the project would hold two", () => {
+    for (const path of ["Scripts/Intro.ts", "scripts/INTRO.ts", "scripts/intro.TS", "Editor/Save-Schema.json", "scripts/cafe\u0301.ts"]) {
+      expect({ path, fault: fileCollisionFault(path, held) !== undefined }).toEqual({ path, fault: true });
+    }
+  });
+
+  it("says so without repeating the path", () => {
+    expect(fileCollisionFault("Scripts/Intro.ts", held)).toMatch(/another spelling/);
+    expect(fileCollisionFault("Scripts/Intro.ts", held)).not.toContain("Intro");
+  });
+
+  it("is not the file as the project spells it, nor a file with another name", () => {
+    expect(fileCollisionFault("scripts/intro.ts", held)).toBeUndefined();
+    expect(fileCollisionFault("scripts/intro2.ts", held)).toBeUndefined();
+    expect(fileCollisionFault("scripts/Outro.ts", held)).toBeUndefined();
+  });
+
+  it("leaves a project that already holds both spellings able to write either", () => {
+    // Made before this was asked. Refusing the write would leave nothing but deleting one of them.
+    const both = ["scripts/intro.ts", "Scripts/Intro.ts"];
+    expect(fileCollisionFault("scripts/intro.ts", both)).toBeUndefined();
+    expect(fileCollisionFault("Scripts/Intro.ts", both)).toBeUndefined();
+    expect(fileCollisionFault("SCRIPTS/INTRO.TS", both)).toBeDefined();
+  });
+});
+
 describe("a file where a folder is, or under what is a file", () => {
   const held = ["editor/save-schema.json", "assets/assets.metadata.image.json", "assets/content/ab/12/cd34/textures/skin.png", "README"];
 
