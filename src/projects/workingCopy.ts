@@ -152,9 +152,14 @@ export async function ensureWorkingCopy(options: WorkingCopyOptions): Promise<Wo
   return { path, remoteUrl, cloned: true };
 }
 
-/** Every revision a working copy's branch holds, newest first. */
+/**
+ * Every revision a working copy's branch holds, newest first.
+ *
+ * Asked with the remote in reach: a copy that was only just cloned holds its
+ * files and not its history, and offline the question fails with "Not found".
+ */
 export async function workingCopyHistory(copy: WorkingCopy, options: WorkingCopyOptions): Promise<string[]> {
-  const entries = await revisionHistory({ ...globalsFor(copy.path, options), offline: true });
+  const entries = await revisionHistory(globalsFor(copy.path, options));
   return entries.map((entry) => entry.revision).reverse();
 }
 

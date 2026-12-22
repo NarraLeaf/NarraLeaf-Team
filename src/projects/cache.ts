@@ -29,11 +29,11 @@
  * A full clone of a project costs its whole content twice over — once on the
  * wire and once on disk. A bare one costs neither: measured against a
  * repository holding an 8 MB asset, 187 ms, nothing on the wire, and 2 448
- * bytes on disk. What it leaves behind still answers everything Team asks — the
- * branch, the history and each revision's metadata come off the disk with no
- * network at all, and the revision tree and any file in it are read through
- * the store, which fetches what it needs on demand. The cost tracks the shape
- * of the tree rather than the size of the content.
+ * bytes on disk. What it leaves behind still answers everything Team asks,
+ * because whatever is not here is fetched when it is asked for: the history and
+ * each revision's metadata by the calls that read them, the revision tree and
+ * any file in it through the store. The cost tracks the shape of the tree
+ * rather than the size of the content.
  */
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -138,11 +138,11 @@ export function onlineGlobals(path: string): LoreGlobals {
 }
 
 /**
- * Globals for a call that must not reach the remote.
+ * Globals for letting go of a checkout, which must not reach the remote.
  *
- * Offline is not a network kill switch — some verbs dial anyway — but for the
- * ones used here it is the difference between reading what is on disk and
- * waiting on a socket for a server that may not be there.
+ * Not for reading one. A bare checkout holds the address of its newest revision
+ * and not the revision, so asking it for its history offline is not a quicker
+ * read: it fails with "Address not found". Measured against lorelib 0.8.6.
  */
 export function offlineGlobals(path: string): LoreGlobals {
   return { repositoryPath: path, offline: true, cache: true };
@@ -160,7 +160,7 @@ export function offlineGlobals(path: string): LoreGlobals {
  */
 async function hasRevision(path: string): Promise<boolean> {
   try {
-    return (await revisionHistory(offlineGlobals(path))).length > 0;
+    return (await revisionHistory(onlineGlobals(path))).length > 0;
   } catch {
     return false;
   }

@@ -17,10 +17,10 @@ with nothing logged and no timeout to reach. So Team clones each project into
 `<root>/cache/projects/<repository id>/` and reads that instead.
 
 A checkout there holds no files at all. The clone is bare, which costs nothing
-on the wire and a couple of kilobytes on disk; the branch, the history and each
-revision's metadata are then answered from disk, and the revision tree, every
-directory, every file and every size, and the contents of any file in it are
-read through the store, which fetches what it needs on demand. Measured against
+on the wire and a couple of kilobytes on disk; the history and each
+revision's metadata are fetched by the calls that ask for them, and the revision
+tree, every directory, every file and every size, and the contents of any file
+in it are read through the store, which fetches what it needs on demand. Measured against
 a project whose latest revision runs to 12 MB: 240 ms to clone and read the
 first time, 90 ms to refresh, and 5.7 KB of cache.
 

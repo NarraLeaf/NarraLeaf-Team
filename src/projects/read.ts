@@ -89,12 +89,11 @@ export async function readProject(options: ReadProjectOptions): Promise<ProjectR
 
 async function read(options: ReadProjectOptions): Promise<ProjectReading> {
   const checkout = await ensureCheckout(options);
-  const local = offlineGlobals(checkout.path);
-  const online = onlineGlobals(checkout.path);
+  const globals = onlineGlobals(checkout.path);
 
   try {
     const { branch } = checkout;
-    const revisions = await revisionHistory(local);
+    const revisions = await revisionHistory(globals);
     const tip = revisions.at(-1);
 
     if (tip === undefined) {
@@ -114,7 +113,7 @@ async function read(options: ReadProjectOptions): Promise<ProjectReading> {
     // A revision with no metadata Team could read still counts as a revision:
     // the count and the branch above it are true either way, and the who and
     // the when are absent rather than the whole history being lost.
-    const details: RevisionDetails = await revisionDetails(local, tip.revision).catch(() => ({}));
+    const details: RevisionDetails = await revisionDetails(globals, tip.revision).catch(() => ({}));
     const history: RevisionView = {
       revisions: revisions.length,
       head: tip.revision,
@@ -124,7 +123,7 @@ async function read(options: ReadProjectOptions): Promise<ProjectReading> {
       ...(details.message === undefined ? {} : { lastMessage: details.message }),
     };
 
-    const walked = await walkRevision(online, {
+    const walked = await walkRevision(globals, {
       path: checkout.path,
       remoteUrl: checkout.remoteUrl,
       repository: options.projectId,
@@ -140,7 +139,7 @@ async function read(options: ReadProjectOptions): Promise<ProjectReading> {
     // Whatever happened, let go of the checkout: on Windows a file the library
     // still holds cannot be deleted, and this directory is one somebody is
     // entitled to delete at any moment.
-    await releaseRepository(local).catch(() => undefined);
+    await releaseRepository(offlineGlobals(checkout.path)).catch(() => undefined);
   }
 }
 
@@ -277,9 +276,9 @@ function unreadableRevision(error: unknown): string {
  * says about that project's history, rather than holding a request open for
  * the slowest read this server does.
  *
- * Nothing here opens a store. The branch and every revision's metadata come
- * off the disk with no network at all — see ./cache.ts on why a checkout that
- * holds nothing can still answer this.
+ * Nothing here opens a store. A revision this checkout has not read before is
+ * fetched from the remote by the call that asks for it — see ./cache.ts on why
+ * a checkout that holds nothing can still answer this.
  */
 export interface RevisionPageRequest {
   readonly root: string;
@@ -330,7 +329,8 @@ export interface RevisionPage {
 export async function readRevisionPage(
   request: RevisionPageRequest,
 ): Promise<RevisionPage | undefined> {
-  const globals = offlineGlobals(projectCheckoutPath(request.root, request.projectId));
+  const path = projectCheckoutPath(request.root, request.projectId);
+  const globals = onlineGlobals(path);
   try {
     // Newest first, which is the order somebody reads a history in and the
     // reverse of the order it arrives in.
@@ -361,7 +361,7 @@ export async function readRevisionPage(
   } finally {
     // On Windows a file the library still holds cannot be deleted, and this
     // directory is one the refresh may be about to replace.
-    await releaseRepository(globals).catch(() => undefined);
+    await releaseRepository(offlineGlobals(path)).catch(() => undefined);
   }
 }
 
@@ -476,14 +476,13 @@ export async function openRevisionTree(options: OpenRevisionOptions): Promise<Re
     return undefined;
   }
   const remoteUrl = repositoryUrl(options.remote, options.projectName);
-  const local = offlineGlobals(path);
   const online = onlineGlobals(path);
 
   let revision = options.revision;
   if (revision === "head") {
-    const tip = (await revisionHistory(local).catch(() => [])).at(-1);
+    const tip = (await revisionHistory(online).catch(() => [])).at(-1);
     if (tip === undefined) {
-      await releaseRepository(local).catch(() => undefined);
+      await releaseRepository(offlineGlobals(path)).catch(() => undefined);
       return undefined;
     }
     revision = tip.revision;
@@ -502,7 +501,7 @@ export async function openRevisionTree(options: OpenRevisionOptions): Promise<Re
   const close = async (): Promise<void> => {
     if (tree !== undefined) await closeTree(online, tree).catch(() => undefined);
     if (store !== undefined) await closeStore(online, store).catch(() => undefined);
-    await releaseRepository(local).catch(() => undefined);
+    await releaseRepository(offlineGlobals(path)).catch(() => undefined);
   };
   try {
     store = await openStore(online, { path, remoteUrl });
