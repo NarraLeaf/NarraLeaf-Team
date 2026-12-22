@@ -81,6 +81,9 @@ export interface LoreCallResult {
 function buildGlobals(globals: LoreGlobals): object {
   return {
     repositoryPath: loreString(globals.repositoryPath),
+    // Only a relative path is resolved against this, and every path Team hands
+    // Lore is absolute.
+    workingDirectory: loreString(undefined),
     correlationId: loreString(undefined),
     identity: loreString(globals.identity),
     force: 0,

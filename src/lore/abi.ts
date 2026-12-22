@@ -105,6 +105,7 @@ export const LORE_STRUCTS = {
   // -- globals --------------------------------------------------------------
   LoreGlobalArgs: {
     repositoryPath: "LoreString",
+    workingDirectory: "LoreString",
     correlationId: "LoreString",
     identity: "LoreString",
     force: "uint8_t",

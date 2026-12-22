@@ -172,9 +172,13 @@ export class ProjectReadings {
       // Both ceilings are the caller's, for the reason the count alone was: how
       // large an answer this server composes is a question about the protocol,
       // and this reader knows about repositories.
+      const project = findProjectById(this.options.database, projectId);
+      const account =
+        project === undefined ? undefined : readerAccount(this.options.database, projectId, project.createdBy);
       return await readRevisionPage({
         root: this.options.root,
         projectId,
+        ...(account === undefined ? {} : { identity: account.id }),
         limit: page.limit,
         limitBytes: page.limitBytes,
         ...(page.before === undefined ? {} : { before: page.before }),
@@ -222,13 +226,12 @@ export class ProjectReadings {
     try {
       const { root, config } = this.options;
       this.keys ??= await KeyStore.open(identityLayout(root).keysDir).catch(() => undefined);
-      const token = this.mint(projectId, project.createdBy);
       const reach = {
         root,
         projectId,
         projectName: project.name,
         remote: dataRemoteUrl(audienceHosts(config)[0] ?? "127.0.0.1", config.dataPort),
-        ...(token === undefined ? {} : { token, authUrl: authUrl(config) }),
+        ...this.signIn(projectId, project.createdBy),
       };
       if (clone && !existsSync(readyMarkerPath(root, projectId))) {
         // A clone that fails leaves nothing behind (see ensureCheckout), and
@@ -258,15 +261,12 @@ export class ProjectReadings {
     }
     const { root, config } = this.options;
     this.keys ??= await KeyStore.open(identityLayout(root).keysDir).catch(() => undefined);
-    const token = this.mint(projectId, project.createdBy);
-    const committer = readerAccount(this.options.database, projectId, project.createdBy);
     return {
       root,
       projectId,
       projectName: project.name,
       remote: dataRemoteUrl(audienceHosts(config)[0] ?? "127.0.0.1", config.dataPort),
-      ...(token === undefined ? {} : { token, authUrl: authUrl(config) }),
-      ...(committer === undefined ? {} : { identity: committer.id }),
+      ...this.signIn(projectId, project.createdBy),
     };
   }
 
@@ -389,22 +389,17 @@ export class ProjectReadings {
       }
       this.inside.add(project.id);
       try {
-        const token = this.mint(project.id, project.createdBy);
+        const signIn = this.signIn(project.id, project.createdBy);
         const reading = await readProject({
           root,
           projectId: project.id,
           projectName: project.name,
           remote,
-          // The https endpoint, and there is no alternative: Lore's client
-          // registers handlers for `https` and `ucs-auth` only, and answers a
-          // plaintext one with "no authentication implementation registered
-          // for scheme 'http'". Reaching it is what {@link trustOwnAuthority}
-          // is for.
-          ...(token === undefined ? {} : { token, authUrl: authUrl(config) }),
+          ...signIn,
         });
         this.readings.set(project.id, reading);
         this.announce(project, reading);
-        await this.recordNewCommits(project.id, reading.history.head);
+        await this.recordNewCommits(project.id, reading.history.head, signIn.identity);
       } catch (error) {
         // readProject answers rather than raising, so anything reaching here is
         // Team's own doing — minting a token, or something worse. It is put
@@ -440,7 +435,7 @@ export class ProjectReadings {
    * with the work already done rather than on the day Team was upgraded.
    * Called inside the pass, which already holds this project's checkout.
    */
-  private async recordNewCommits(projectId: string, head: string | undefined): Promise<void> {
+  private async recordNewCommits(projectId: string, head: string | undefined, identity: string | undefined): Promise<void> {
     const { database, root } = this.options;
     // A head the project authority wrote is a version, not news: its edits were counted as they
     // were made, and a version saved by hand was recorded when it was saved.
@@ -449,7 +444,13 @@ export class ProjectReadings {
     }
     const known = knowsCommitsOf(database, projectId);
     const limit = known ? NEW_REVISIONS_PER_PASS : BACKFILL_REVISIONS;
-    const page = await readRevisionPage({ root, projectId, limit, limitBytes: 4 * 1024 * 1024 }).catch(() => undefined);
+    const page = await readRevisionPage({
+      root,
+      projectId,
+      ...(identity === undefined ? {} : { identity }),
+      limit,
+      limitBytes: 4 * 1024 * 1024,
+    }).catch(() => undefined);
     if (page !== undefined) {
       const fresh = known
         ? page.revisions.filter(
@@ -480,26 +481,47 @@ export class ProjectReadings {
   }
 
   /**
+   * Who one project's repository is reached as, and what signs them in.
+   *
+   * One account for both, so that the session Lore uses is the one this token
+   * opened: it holds a session for the owner of every project on the server,
+   * and a call that names nobody is given one of them. Nothing where nobody may
+   * open the repository — a loreserver that demands nobody's identity accepts
+   * the read anyway, and one that does refuses it with a sentence that says so,
+   * which is better than Team reading as somebody who has been shut out.
+   */
+  private signIn(
+    projectId: string,
+    creatorId: string,
+  ): Pick<WorkingCopyOptions, "token" | "authUrl" | "identity"> {
+    const account = readerAccount(this.options.database, projectId, creatorId);
+    if (account === undefined) {
+      return {};
+    }
+    const token = this.mint(projectId, account);
+    return {
+      identity: account.id,
+      // The https endpoint, and there is no alternative: Lore's client
+      // registers handlers for `https` and `ucs-auth` only, and answers a
+      // plaintext one with "no authentication implementation registered
+      // for scheme 'http'". Trusting it is settled in src/lore/environment.ts.
+      ...(token === undefined ? {} : { token, authUrl: authUrl(this.options.config) }),
+    };
+  }
+
+  /**
    * A token for reading one project, or undefined if none can be made.
    *
-   * Minted for the account that owns the project and named for that project
-   * alone, which is the same shape a Studio installation presents. Undefined
-   * where the owner is gone or disabled — a loreserver that demands nobody's
-   * identity accepts the read anyway, and one that does refuses it with a
-   * sentence that says so, which is better than Team reading as somebody who
-   * has been shut out.
+   * Named for that project alone, which is the same shape a Studio
+   * installation presents.
    */
-  private mint(projectId: string, ownerId: string): string | undefined {
+  private mint(projectId: string, account: UserRecord): string | undefined {
     const keys = this.keys;
     if (keys === undefined) {
       return undefined;
     }
     try {
-      const owner = readerAccount(this.options.database, projectId, ownerId);
-      if (owner === undefined) {
-        return undefined;
-      }
-      return mintToken(owner, keys.signingKey, this.options.config, {
+      return mintToken(account, keys.signingKey, this.options.config, {
         // The reader's own kind, because signing in is what is done with it:
         // the version-control library presents it to this server's own sign-in
         // exchange (src/lore/environment.ts) and keeps the session it is given
