@@ -7,9 +7,9 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import type { TeamAccountPolicy, TeamAdminDecision } from "@narraleaf/team-protocol";
 
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
 import { LockedNote } from "./Locked";
-import { Blankslate, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, RelativeTime, SelectPanel, Skeleton, Subhead, toast, toastError } from "./ui";
+import { ago, Blankslate, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, RelativeTime, SelectPanel, Skeleton, Subhead, toast, toastError } from "./ui";
 import { Icon } from "./Icon";
 import { formatBytes } from "./Builds";
 import { encodeQr, qrPath } from "./qr";
@@ -352,7 +352,7 @@ export function ApiTokens({ connection, policy }: { connection: TeamConnection; 
                 </strong>
                 <span>
                   {token.projects === undefined ? t("tokenAllProjects") : token.projects.map(projectName).join(", ")} ·{" "}
-                  {token.expiresAt === undefined ? t("tokenNoExpiry") : t("tokenExpires", { when: new Date(token.expiresAt).toLocaleDateString() })}
+                  {token.expiresAt === undefined ? t("tokenNoExpiry") : t("tokenExpires", { when: new Date(token.expiresAt).toLocaleDateString(locale) })}
                   {token.lastUsedAt === undefined ? null : (
                     <>
                       {" "}
@@ -580,12 +580,19 @@ interface BackupInfo {
   readonly createdAt: number;
 }
 
+interface BackupState {
+  readonly backups: readonly BackupInfo[];
+  readonly everyHours: number;
+  /** How the last backup the schedule took went. */
+  readonly lastScheduled?: { readonly at: number; readonly error?: string };
+}
+
 export function BackupsPanel({ connection }: { connection: TeamConnection }) {
-  const [state, setState] = useState<{ backups: BackupInfo[]; everyHours: number; keep: number } | undefined>(undefined);
+  const [state, setState] = useState<BackupState | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<unknown>(undefined);
   const load = useCallback(() => {
-    void connection.call<{ backups: BackupInfo[]; everyHours: number; keep: number }>("admin.backups.list").then(setState).catch(setFailure);
+    void connection.call<BackupState>("admin.backups.list").then(setState).catch(setFailure);
   }, [connection]);
   useEffect(() => load(), [load]);
   const take = async () => {
@@ -601,19 +608,22 @@ export function BackupsPanel({ connection }: { connection: TeamConnection }) {
       setBusy(false);
     }
   };
+  const newest = state?.backups[0];
+  const last = state?.lastScheduled;
+  // A backup taken since the schedule failed is as good as the one it owed.
+  const failed = last?.error !== undefined && (newest === undefined || newest.createdAt < last.at) ? last : undefined;
   return (
     <div className="admin-section">
+      {failed === undefined ? null : (
+        <Flash tone="danger" detail={failed.error}>
+          {t("backupFailed", { when: ago(failed.at) })}
+        </Flash>
+      )}
       <div className="box">
         <div className="box-row">
           <div className="box-row-text">
-            <strong>{t("backupNow")}</strong>
-            <span>
-              {state === undefined
-                ? ""
-                : state.everyHours > 0
-                  ? t("backupScheduled", { hours: String(state.everyHours), keep: String(state.keep) })
-                  : t("backupNotScheduled")}
-            </span>
+            <strong>{newest === undefined ? t("backupsNone") : t("backupLatest", { when: ago(newest.createdAt) })}</strong>
+            {state !== undefined && state.everyHours === 0 ? <span>{t("backupNotScheduled")}</span> : null}
           </div>
           <button className="btn btn-primary" disabled={busy} onClick={() => void take()}>
             {busy ? t("backupTaking") : t("backupNow")}
@@ -623,9 +633,7 @@ export function BackupsPanel({ connection }: { connection: TeamConnection }) {
       {failure === undefined ? null : <Flash error={failure} />}
       {state === undefined ? (
         <Skeleton />
-      ) : state.backups.length === 0 ? (
-        <p className="muted">{t("backupsNone")}</p>
-      ) : (
+      ) : state.backups.length === 0 ? null : (
         <table className="admin-table">
           <tbody>
             {state.backups.map((backup) => (
@@ -647,7 +655,7 @@ export function BackupsPanel({ connection }: { connection: TeamConnection }) {
       )}
       <Subhead title={t("restoreTitle")} />
       <p className="muted small">{t("restoreLead")}</p>
-      <pre className="setup-hint">nlteam restore --root &lt;dir&gt; &lt;backup.tar.gz&gt;</pre>
+      <pre className="setup-hint">nlteam restore --force --root &lt;dir&gt; &lt;backup.tar.gz&gt;</pre>
     </div>
   );
 }
@@ -761,7 +769,7 @@ export function AuditPanel({ connection }: { connection: TeamConnection }) {
           <tbody>
             {rows.map((decision) => (
               <tr key={decision.id} className={decision.allowed ? "" : "refused-row"}>
-                <td className="muted small">{new Date(decision.at).toLocaleString()}</td>
+                <td className="muted small">{new Date(decision.at).toLocaleString(locale)}</td>
                 <td>{decision.username}</td>
                 <td>{decision.resource}</td>
                 <td className="small">{decision.detail}</td>
@@ -787,7 +795,7 @@ export async function makeResetLink(connection: TeamConnection, username: string
     title: t("resetLinkTitle", { name: username }),
     body: (
       <div className="stack">
-        <p>{t("resetLinkBody", { when: new Date(answer.expiresAt).toLocaleString() })}</p>
+        <p>{t("resetLinkBody", { when: new Date(answer.expiresAt).toLocaleString(locale) })}</p>
         <CopyText value={url} />
       </div>
     ),

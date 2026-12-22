@@ -672,9 +672,6 @@ const zh = {
   setLdapPlaintext: "允许不加密连接 LDAP（ldap:// 且目录不支持 StartTLS）",
   groupServer: "服务器",
   groupTokens: "令牌",
-  groupIdentity: "身份",
-  groupLoreserver: "Loreserver 服务",
-  groupAuthority: "证书",
   groupRetention: "数据保留",
   groupSecurity: "安全",
   groupStorage: "存储",
@@ -881,7 +878,7 @@ const zh = {
   discussionShowResolved: "显示已解决的讨论（{count}）",
   discussionHideResolved: "隐藏已解决的讨论（{count}）",
   emailTest: "发送测试邮件",
-  emailTestLead: "使用以下邮件配置发送测试邮件，验证能否正常送达：",
+  emailTestLead: "使用上方的邮件设置发送一封，确认能够送达",
   emailTestTo: "收件地址（留空则发送至当前账号邮箱）",
   emailTestSent: "测试邮件已发往 {to}",
   hookTested: "已发出一条测试消息",
@@ -1030,9 +1027,8 @@ const zh = {
   auditRefused: "已拒绝",
   auditSince: "开始日期",
   auditUntil: "结束日期",
-  backupNotScheduled: "未设置定时备份，可在“备份”设置中配置间隔",
+  backupNotScheduled: "自动备份已关闭",
   backupNow: "立即备份",
-  backupScheduled: "每 {hours} 小时自动备份一次，保留最近 {keep} 份",
   backupTaken: "备份完成",
   backupTaking: "正在备份…",
   backupsNone: "暂无备份",
@@ -1053,7 +1049,7 @@ const zh = {
   resetTwoFactorHint: "适用于成员遗失验证设备与恢复码的情况",
   resetTwoFactorTitle: "重置 {name} 的两步验证",
   resetWeak: "密码强度不足：至少 12 个字符，且不可使用常见密码",
-  restoreLead: "恢复会替换现有数据；先停止服务器，再运行：",
+  restoreLead: "恢复会以备份替换服务器上的现有数据。先停止服务器，再运行以下命令；现有数据会移入存储目录下的 before-restore 文件夹，确认无误后可自行删除",
   restoreTitle: "如何恢复",
   ssoDisabled: "你的账号已停用",
   ssoExpired: "单点登录超时",
@@ -1322,6 +1318,8 @@ const zh = {
   backupDaily: "每天",
   backupWeekly: "每周",
   backupEveryHours: "每 {hours} 小时",
+  backupFailed: "自动备份失败（{when}），之后没有新的备份",
+  backupLatest: "最近一次备份：{when}",
 };
 
 const en: typeof zh = {
@@ -1994,9 +1992,6 @@ const en: typeof zh = {
   setLdapPlaintext: "LDAP without encryption (ldap:// with no StartTLS)",
   groupServer: "Server",
   groupTokens: "Tokens",
-  groupIdentity: "Identity",
-  groupLoreserver: "Loreserver",
-  groupAuthority: "Authority",
   groupRetention: "Retention",
   groupSecurity: "Security",
   groupStorage: "Storage",
@@ -2203,7 +2198,7 @@ const en: typeof zh = {
   discussionShowResolved: "Show resolved discussions ({count})",
   discussionHideResolved: "Hide resolved discussions ({count})",
   emailTest: "Send a test email",
-  emailTestLead: "Send a test email with the settings below to verify delivery:",
+  emailTestLead: "Sends one with the settings above, to see that it arrives",
   emailTestTo: "To (leave blank to send to yourself)",
   emailTestSent: "Test email sent to {to}",
   hookTested: "A test message was posted",
@@ -2352,12 +2347,11 @@ const en: typeof zh = {
   auditRefused: "Refused",
   auditSince: "From",
   auditUntil: "Until",
-  backupNotScheduled: "No scheduled backups. Set an interval under Security",
+  backupNotScheduled: "Automatic backup is off",
   backupNow: "Back up now",
-  backupScheduled: "Backed up every {hours} hours; the latest {keep} are kept",
   backupTaken: "Backup done",
   backupTaking: "Backing up…",
-  backupsNone: "No backups yet",
+  backupsNone: "No backups",
   newPassword: "New password",
   resetDoneLead: "You can sign in with the new password now",
   resetDoneTitle: "Password changed",
@@ -2375,7 +2369,7 @@ const en: typeof zh = {
   resetTwoFactorHint: "For members who lost their authenticator and recovery codes",
   resetTwoFactorTitle: "Resetting two-factor authentication for {name}",
   resetWeak: "Password is too weak: use at least 12 characters and avoid common passwords",
-  restoreLead: "Restoring replaces the current data. Stop the server, then run:",
+  restoreLead: "Restoring replaces what is on the server with the backup. Stop the server, then run this. What was there is moved to a before-restore folder in the storage folder; delete it once all is well",
   restoreTitle: "How to restore",
   ssoDisabled: "Your account is disabled",
   ssoExpired: "Single sign-on timed out.",
@@ -2644,6 +2638,8 @@ const en: typeof zh = {
   backupDaily: "Every day",
   backupWeekly: "Every week",
   backupEveryHours: "Every {hours} hours",
+  backupFailed: "The automatic backup failed ({when}), and there has been none since",
+  backupLatest: "Latest backup: {when}",
 };
 
 const ja: typeof zh = {
@@ -3316,9 +3312,6 @@ const ja: typeof zh = {
   setLdapPlaintext: "暗号化なしの LDAP 接続を許可（ldap:// で StartTLS なし）",
   groupServer: "サーバー",
   groupTokens: "トークン",
-  groupIdentity: "ID",
-  groupLoreserver: "Loreserver",
-  groupAuthority: "証明書",
   groupRetention: "データの保持",
   groupSecurity: "セキュリティ",
   groupStorage: "ストレージ",
@@ -3525,7 +3518,7 @@ const ja: typeof zh = {
   discussionShowResolved: "解決済みのディスカッションを表示（{count}）",
   discussionHideResolved: "解決済みのディスカッションを隠す（{count}）",
   emailTest: "テストメールを送信",
-  emailTestLead: "以下のメール設定でテストメールを送り、届くか確かめる：",
+  emailTestLead: "上のメール設定で 1 通送り、届くか確かめます",
   emailTestTo: "宛先（空欄なら自分のメールアドレス）",
   emailTestSent: "テストメールを {to} に送信した",
   hookTested: "テストメッセージを送信した",
@@ -3674,12 +3667,11 @@ const ja: typeof zh = {
   auditRefused: "拒否",
   auditSince: "開始日",
   auditUntil: "終了日",
-  backupNotScheduled: "定期バックアップは設定されていない。セキュリティで間隔を設定できる",
+  backupNotScheduled: "自動バックアップはオフです",
   backupNow: "今すぐバックアップ",
-  backupScheduled: "{hours} 時間ごとに自動でバックアップし、最新の {keep} 個を残す",
   backupTaken: "バックアップした",
   backupTaking: "バックアップ中…",
-  backupsNone: "バックアップはまだない",
+  backupsNone: "バックアップはありません",
   newPassword: "新しいパスワード",
   resetDoneLead: "新しいパスワードでサインインできるようになった",
   resetDoneTitle: "パスワードを変更した",
@@ -3697,7 +3689,7 @@ const ja: typeof zh = {
   resetTwoFactorHint: "認証アプリとリカバリーコードを失くしたメンバー向け",
   resetTwoFactorTitle: "{name} の 2 段階認証をリセットする",
   resetWeak: "パスワードが弱すぎる。12 文字以上で、よく使われるパスワードは避ける",
-  restoreLead: "復元すると現在のデータが置き換わる。サーバーを止めてから次を実行する：",
+  restoreLead: "復元すると、サーバー上のデータがバックアップの内容に置き換わります。サーバーを止めてから次のコマンドを実行してください。元のデータは保存先フォルダー内の before-restore フォルダーに移され、問題がなければ削除できます",
   restoreTitle: "復元の方法",
   ssoDisabled: "あなたのアカウントは無効になっている",
   ssoExpired: "シングルサインオンがタイムアウトした",
@@ -3966,6 +3958,8 @@ const ja: typeof zh = {
   backupDaily: "毎日",
   backupWeekly: "毎週",
   backupEveryHours: "{hours} 時間ごと",
+  backupFailed: "自動バックアップに失敗しました（{when}）。それ以降のバックアップはありません",
+  backupLatest: "最新のバックアップ：{when}",
 };
 
 export type Phrase = keyof typeof zh;
@@ -3989,6 +3983,9 @@ function browserLanguage(): Language {
 
 export const language: Language = chosenLanguage() ?? browserLanguage();
 
+/** What dates and numbers are written in: the browser's own form of the language shown, else the language's plain one. */
+export const locale: string = navigator.language.toLowerCase().startsWith(language) ? navigator.language : { zh: "zh-CN", en: "en", ja: "ja-JP" }[language];
+
 /** Choose a language for this browser; the page reloads to speak it. */
 export function chooseLanguage(next: Language | undefined): void {
   try {
@@ -4005,4 +4002,10 @@ document.documentElement.lang = { zh: "zh-CN", en: "en", ja: "ja" }[language];
 
 export function t(phrase: Phrase, values: Record<string, string> = {}): string {
   return table[phrase].replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? "");
+}
+
+/** A sentence with something drawn inside it, like a link: what is before the `{name}` and what is after. */
+export function around(phrase: Phrase, name: string): readonly [before: string, after: string] {
+  const [before = "", after = ""] = table[phrase].split(`{${name}}`);
+  return [before, after];
 }

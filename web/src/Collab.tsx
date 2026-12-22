@@ -34,7 +34,7 @@ import { Icon, type IconName } from "./Icon";
 import { useMilestoneList } from "./Progress";
 import { byPriorityThenDue, DuePicker, dueLabel, dueTone, KIND_PHRASE, KINDS, labelHue, PRIORITIES, PRIORITY_PHRASE, PriorityFlag, TodoComposer } from "./TodoComposer";
 import { studioConnectLink } from "./studioLink";
-import { chooseLanguage, chosenLanguage, t, type Language, type Phrase } from "./i18n";
+import { chooseLanguage, chosenLanguage, type Language, locale, t, type Phrase } from "./i18n";
 import { PERSONAL_MENU, type PersonalSection } from "./routes";
 import { chooseTheme, chosenTheme, type ThemeChoice } from "./theme";
 import { ago } from "./ui/time";
@@ -391,12 +391,12 @@ export function Todos({
               onChange={(at) => void update(todo, { dueAt: at ?? null })}
               align="start"
               className={`todo-due due-${todo.status === "done" ? "later" : dueTone(todo.dueAt)}`}
-              title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString()}`}
+              title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString(locale)}`}
             >
               <Icon name="calendar" size={12} /> {dueLabel(todo.dueAt)}
             </DuePicker>
           ) : (
-            <span className={`todo-due due-${todo.status === "done" ? "later" : dueTone(todo.dueAt)}`} title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString()}`}>
+            <span className={`todo-due due-${todo.status === "done" ? "later" : dueTone(todo.dueAt)}`} title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString(locale)}`}>
               <Icon name="calendar" size={12} /> {dueLabel(todo.dueAt)}
             </span>
           )}
@@ -474,7 +474,7 @@ export function Todos({
                 value: milestone.id,
                 label: milestone.name,
                 icon: "diamond" as const,
-                description: milestone.dueAt === undefined ? undefined : new Date(milestone.dueAt).toLocaleDateString(),
+                description: milestone.dueAt === undefined ? undefined : new Date(milestone.dueAt).toLocaleDateString(locale),
               })),
             ]}
           />

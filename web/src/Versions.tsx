@@ -9,7 +9,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { projectClientsTopic, type TeamClientInstance, type TeamProjectRole, type TeamVersionRole } from "@narraleaf/team-protocol";
 
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { Icon, type IconName } from "./Icon";
 import { confirmAction, Flash, RelativeTime, SelectPanel, SettingsLayout, Subhead, toast } from "./ui";
 import { Webhooks } from "./Production";
@@ -398,7 +398,7 @@ export function DocumentsPanel({ connection }: { connection: TeamConnection }) {
                 {[
                   t("docsSeq", { seq: String(row.seq) }),
                   t("docsSaved", { seq: String(row.savedSeq) }),
-                  row.savedAt === undefined ? undefined : t("docsSavedAt", { when: new Date(row.savedAt).toLocaleString() }),
+                  row.savedAt === undefined ? undefined : t("docsSavedAt", { when: new Date(row.savedAt).toLocaleString(locale) }),
                   t("docsVersions", { count: String(row.versions) }),
                   t("docsLog", { count: String(row.logRows) }),
                   row.prunedThrough > 0 ? t("docsPruned", { seq: String(row.prunedThrough) }) : undefined,

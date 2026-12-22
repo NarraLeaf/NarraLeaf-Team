@@ -24,7 +24,7 @@ import {
   type TeamWebhookFormat,
 } from "@narraleaf/team-protocol";
 
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { Face } from "./Collab";
 import { ago, Blankslate, Checkbox, confirmAction, Flash, FormDialog, RelativeTime, SelectPanel, Subhead, toast, toastError, type SelectOption } from "./ui";
 import { Icon } from "./Icon";
@@ -35,7 +35,7 @@ function errorText(caught: unknown): string {
 }
 
 function when(at: number): string {
-  return new Date(at).toLocaleString();
+  return new Date(at).toLocaleString(locale);
 }
 
 const REVIEW_PHRASE: Record<TeamReviewStatus, Phrase> = {
@@ -560,7 +560,7 @@ export function Webhooks({ connection, projectId }: { connection: TeamConnection
 /** When something later is, as "in 30 seconds". */
 function soon(at: number): string {
   const seconds = Math.max(1, Math.round((at - Date.now()) / 1000));
-  const format = new Intl.RelativeTimeFormat(navigator.language, { numeric: "auto" });
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
   return seconds < 60 ? format.format(seconds, "second") : seconds < 3600 ? format.format(Math.round(seconds / 60), "minute") : format.format(Math.round(seconds / 3600), "hour");
 }
 

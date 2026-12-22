@@ -16,7 +16,7 @@ import type {
 } from "@narraleaf/team-protocol";
 
 import { applyAccent } from "./applyAccent";
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { fetchLook } from "./look";
 import { ActionMenu, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, LinkRows, RelativeTime, SettingsLayout, Skeleton, Subhead, toast, type MenuAction } from "./ui";
 import { Icon, type IconName } from "./Icon";
@@ -175,7 +175,7 @@ function isLockedNow(user: TeamAdminUser): boolean {
 function lockedTitle(user: TeamAdminUser): string {
   return user.lockedUntil === undefined || user.lockedUntil >= FOREVER
     ? t("lockedForever")
-    : t("lockedUntil", { time: new Date(user.lockedUntil).toLocaleString() });
+    : t("lockedUntil", { time: new Date(user.lockedUntil).toLocaleString(locale) });
 }
 
 /** An operator changing somebody's display name and address. */

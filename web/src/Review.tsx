@@ -23,7 +23,7 @@ import {
 } from "@narraleaf/team-protocol";
 
 import { Icon, type IconName } from "./Icon";
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { ActionMenu, Dialog, RelativeTime, Switch, toast, toastError, type MenuAction } from "./ui";
 import type { TeamConnection } from "./socket";
 
@@ -276,7 +276,7 @@ export function LockControl(props: {
       .then(() => toast(t("lockReleased", { what: assetName })))
       .catch(toastError);
   if (lock === undefined && !mayLock) return null;
-  const until = lock === undefined ? "" : new Date(lock.expiresAt).toLocaleString();
+  const until = lock === undefined ? "" : new Date(lock.expiresAt).toLocaleString(locale);
   return (
     <ActionMenu
       label={t("lockFor", { what: assetName })}
@@ -365,7 +365,7 @@ export function MilestonePlan(props: {
                 ) : null}
               </div>
               <div className="muted small">
-                {milestone.dueAt === undefined ? t("milestoneNoDate") : <span className={late && share !== 1 ? "tone-danger" : undefined}>{t("milestoneDue", { when: new Date(milestone.dueAt).toLocaleDateString() })}</span>}
+                {milestone.dueAt === undefined ? t("milestoneNoDate") : <span className={late && share !== 1 ? "tone-danger" : undefined}>{t("milestoneDue", { when: new Date(milestone.dueAt).toLocaleDateString(locale) })}</span>}
                 {milestone.note === undefined ? "" : ` · ${milestone.note}`}
               </div>
               {share === undefined ? null : (

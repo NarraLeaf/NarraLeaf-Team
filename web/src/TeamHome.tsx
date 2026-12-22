@@ -9,7 +9,7 @@ import { TOPIC_PROJECTS, type TeamActivity, type TeamClientInstance, type TeamMi
 import type { ConsoleAccount } from "./api";
 import { ACTIVITY_PHRASE, ago, Face, useNotifications } from "./Collab";
 import { Icon } from "./Icon";
-import { t, type Phrase } from "./i18n";
+import { around, locale, t, type Phrase } from "./i18n";
 import { Flash, Hash } from "./ui";
 import { ReleaseNotice } from "./updates";
 import type { ConnectionState, TeamConnection } from "./socket";
@@ -63,7 +63,7 @@ function BetaNotice() {
     }
     setHidden(true);
   };
-  const [before, after = ""] = t("betaNotice").split("{link}");
+  const [before, after] = around("betaNotice", "link");
   return (
     <div className="beta-notice">
       <Flash
@@ -217,7 +217,7 @@ function dayLabel(at: number): string {
   const yesterday = new Date(Date.now() - 86_400_000);
   if (day.toDateString() === today.toDateString()) return t("today");
   if (day.toDateString() === yesterday.toDateString()) return t("yesterday");
-  return day.toLocaleDateString(undefined, { month: "long", day: "numeric", weekday: "short" });
+  return day.toLocaleDateString(locale, { month: "long", day: "numeric", weekday: "short" });
 }
 
 export function TeamHome(props: {
@@ -342,7 +342,7 @@ export function TeamHome(props: {
     <section className="team-home">
       <header className="page-head">
         <div>
-          <p className="muted small">{new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</p>
+          <p className="muted small">{new Date().toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</p>
           <h1 className="page-title">{t("welcome", { name })}</h1>
         </div>
         {people.length > 0 ? (
@@ -448,7 +448,7 @@ export function TeamHome(props: {
                             </button>
                           ) : null}
                         </div>
-                        <span className="muted small nowrap" title={new Date(row.at).toLocaleString()}>
+                        <span className="muted small nowrap" title={new Date(row.at).toLocaleString(locale)}>
                           {ago(row.at)}
                         </span>
                       </li>

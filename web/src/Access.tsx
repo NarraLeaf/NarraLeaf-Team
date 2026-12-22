@@ -19,7 +19,7 @@ import {
   type TeamProjectArea,
   type TeamProjectRole,
 } from "@narraleaf/team-protocol";
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { Flash, SelectPanel } from "./ui";
 import type { TeamConnection } from "./socket";
 
@@ -156,7 +156,7 @@ function RequestSummary({ request, showProject }: { request: TeamAccessRequest; 
         {request.currentRole !== undefined ? <span className="muted"> · {t("reqNow", { role: t(ROLE_PHRASE[request.currentRole]) })}</span> : null}
       </div>
       {request.message !== undefined ? <p className="request-message small">“{request.message}”</p> : null}
-      <div className="muted small">{new Date(request.at).toLocaleString()}</div>
+      <div className="muted small">{new Date(request.at).toLocaleString(locale)}</div>
     </div>
   );
 }

@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { TeamAdminSetting } from "@narraleaf/team-protocol";
 
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { Icon } from "./Icon";
 import type { TeamConnection } from "./socket";
 import { Flash, SelectPanel, Skeleton, Switch, toast } from "./ui";
@@ -68,9 +68,6 @@ export const SETTING_PHRASE: Readonly<Record<string, Phrase>> = {
 const GROUP_PHRASE: Readonly<Record<string, Phrase>> = {
   server: "groupServer",
   tokens: "groupTokens",
-  identity: "groupIdentity",
-  loreserver: "groupLoreserver",
-  authority: "groupAuthority",
   retention: "groupRetention",
   security: "groupSecurity",
   storage: "groupStorage",
@@ -157,6 +154,12 @@ export function useServerSettings(connection: TeamConnection) {
   return { settings, set, view: failure === undefined ? null : <Flash error={failure} /> };
 }
 
+/** A length of time the server wrote as English words, from the seconds beside them. */
+function durationWords(seconds: number): string {
+  const [unit, size] = seconds % 86_400 === 0 ? (["day", 86_400] as const) : seconds % 3600 === 0 ? (["hour", 3600] as const) : (["minute", 60] as const);
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(seconds / size);
+}
+
 type Change = (label: string, value: string) => Promise<boolean>;
 
 function SettingRow({ row, set }: { row: TeamAdminSetting; set: Change }) {
@@ -165,9 +168,7 @@ function SettingRow({ row, set }: { row: TeamAdminSetting; set: Change }) {
   const hint = HINT_PHRASE[row.label];
   const choices = CHOICES[row.label];
   const words = SWITCHES[row.label];
-  const control = !row.editable ? (
-    <code className="setting-row-value">{row.value}</code>
-  ) : words !== undefined ? (
+  const control = words !== undefined ? (
     <Switch label={name} checked={row.value === words[0]} onChange={(on) => void set(row.label, on ? words[0] : words[1])} />
   ) : choices !== undefined ? (
     <SelectPanel
@@ -181,7 +182,7 @@ function SettingRow({ row, set }: { row: TeamAdminSetting; set: Change }) {
     />
   ) : draft === undefined ? (
     <span className="box-row-actions">
-      <span className="setting-row-value">{row.value === "" ? <span className="muted">{t("setEmpty")}</span> : row.value}</span>
+      <span className="setting-row-value">{row.value === "" ? <span className="muted">{t("setEmpty")}</span> : row.seconds === undefined ? row.value : durationWords(row.seconds)}</span>
       <button className="btn btn-sm" onClick={() => setDraft(row.label === "smtp password" || row.label === "oidc client secret" ? "" : row.value)}>
         {t("edit")}
       </button>
@@ -236,7 +237,8 @@ export function AdvancedSettings({ connection }: { connection: TeamConnection })
   const [mailTo, setMailTo] = useState("");
   const [mailFailure, setMailFailure] = useState<unknown>(undefined);
   if (settings === undefined) return view ?? <Skeleton />;
-  const rest = settings.filter((row) => !MAIN_SETTINGS.includes(row.label) && !ELSEWHERE.has(row.label));
+  // The rows nobody can change here say how the server was started; the server page says what matters of it.
+  const rest = settings.filter((row) => row.editable && !MAIN_SETTINGS.includes(row.label) && !ELSEWHERE.has(row.label));
   const groups = [...new Set(rest.map((row) => row.group))];
   return (
     <div className="admin-section">

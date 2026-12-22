@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { AssetView, BlueprintGraphView, StoryRow } from "@narraleaf/project-view";
 
 import { rawUrl, type Tree, type TreeFile } from "./files";
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { Icon, type IconName } from "./Icon";
 import {
   mergeOrder,
@@ -391,7 +391,7 @@ export function ComparePage(props: {
       ...(revisions ?? []).map((revision) => ({
         value: revision.id,
         label: revisionTitle(revision) || revision.id.slice(0, 7),
-        description: [revision.version?.savedBy ?? revision.by, revision.at === undefined ? undefined : new Date(revision.at).toLocaleString(), revision.id.slice(0, 7)]
+        description: [revision.version?.savedBy ?? revision.by, revision.at === undefined ? undefined : new Date(revision.at).toLocaleString(locale), revision.id.slice(0, 7)]
           .filter((part) => part !== undefined)
           .join(" · "),
         icon: isAutoVersion(revision) ? ("history" as const) : ("tag" as const),

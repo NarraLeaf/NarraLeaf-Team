@@ -44,7 +44,7 @@ import {
 
 import { Face } from "./Collab";
 import { Icon } from "./Icon";
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { LockedNote } from "./Locked";
 import type { TeamConnection } from "./socket";
 import { Checkbox, FormDialog, SelectPanel, Skeleton, Subhead, toast, toastError } from "./ui";
@@ -407,7 +407,7 @@ function profileOf(connection: TeamConnection, username: string): Promise<TeamPr
 /** The time it is now where somebody is, and how far that is from here. */
 export function localTimeIn(timezone: string, now = new Date()): string | undefined {
   try {
-    const there = now.toLocaleTimeString(undefined, { timeZone: timezone, hour: "2-digit", minute: "2-digit" });
+    const there = now.toLocaleTimeString(locale, { timeZone: timezone, hour: "2-digit", minute: "2-digit" });
     const offset = (zone?: string) => {
       const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(now);
       const value = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);

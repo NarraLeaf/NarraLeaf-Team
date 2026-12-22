@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ago } from "./time";
 import { Icon, type IconName } from "../Icon";
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
 import { friendlyError, toast } from "./Dialog";
 
 /* -------------------------------------------------------------- checkbox */
@@ -124,7 +124,7 @@ export function RelativeTime({ at, className }: { at: number; className?: string
   useMinute();
   const date = new Date(at);
   return (
-    <time className={className ?? "muted small nowrap"} dateTime={date.toISOString()} title={date.toLocaleString()}>
+    <time className={className ?? "muted small nowrap"} dateTime={date.toISOString()} title={date.toLocaleString(locale)}>
       {ago(at)}
     </time>
   );
@@ -212,9 +212,9 @@ export function UnderlineNav<K extends string>({
 /* ----------------------------------------------------------------- flash */
 
 /** A notice in the page: an error said plainly, with the raw text folded away. */
-export function Flash({ tone = "danger", children, error, action }: { tone?: "danger" | "warning" | "info" | "success"; children?: ReactNode; error?: unknown; action?: ReactNode }) {
+export function Flash({ tone = "danger", children, error, detail, action }: { tone?: "danger" | "warning" | "info" | "success"; children?: ReactNode; error?: unknown; /** Raw text folded under "details", where there is no error to read it from. */ detail?: string | undefined; action?: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const explained = error === undefined ? undefined : friendlyError(error);
+  const explained = error === undefined ? (detail === undefined ? undefined : { message: "", detail }) : friendlyError(error);
   return (
     <div className={`flash flash-${tone}`} role={tone === "danger" ? "alert" : "status"}>
       <Icon name={tone === "success" ? "tick" : tone === "info" ? "info" : "alert"} size={16} />

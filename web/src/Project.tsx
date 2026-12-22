@@ -42,7 +42,7 @@ import { openInStudio } from "./studioLink";
 import { LineComments, ProjectDiscussion, storyLineAnchor, useStoryThreads } from "./Comments";
 import { WatchToggle } from "./Notify";
 import type { ConsoleAccount } from "./api";
-import { language, t, type Phrase } from "./i18n";
+import { language, locale, t, type Phrase } from "./i18n";
 import { isAutoVersion, MilestoneTags, Reviews, revisionTitle, useMilestones, type Revision } from "./Production";
 import { OnlineNow, ProjectSettings } from "./Versions";
 import { CallError, type TeamConnection, type ConnectionState } from "./socket";
@@ -104,7 +104,7 @@ function errorText(caught: unknown): string {
 }
 
 function when(at: number | undefined): string {
-  return at === undefined ? "" : new Date(at).toLocaleString();
+  return at === undefined ? "" : new Date(at).toLocaleString(locale);
 }
 
 function Notice({ children, tone = "muted" }: { children: React.ReactNode; tone?: "muted" | "error" }) {

@@ -20,7 +20,7 @@ import {
 } from "@narraleaf/team-protocol";
 
 import { fetchJson, type Tree } from "./files";
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { Icon } from "./Icon";
 import { eachScene, useProjectData, type Place, type ProjectData } from "./projectData";
 import { PROGRESS_SECTIONS, type ProgressSection } from "./routes";
@@ -252,9 +252,9 @@ function Stats({ data, lines }: { data: ProjectData; lines: readonly Line[] }) {
   return (
     <div className="progress-stats">
       <div className="stat-tiles">
-        <Tile label={t("progressLines")} value={lines.length.toLocaleString()} />
-        <Tile label={t("progressWords")} value={words.toLocaleString()} />
-        <Tile label={t("progressScenes")} value={scenes.length.toLocaleString()} />
+        <Tile label={t("progressLines")} value={lines.length.toLocaleString(locale)} />
+        <Tile label={t("progressWords")} value={words.toLocaleString(locale)} />
+        <Tile label={t("progressScenes")} value={scenes.length.toLocaleString(locale)} />
         <Tile label={t("progressChoices")} value={t("progressChoicesValue", { choices: String(choices), options: String(options) })} />
         <Tile label={t("progressPlayTime")} value={formatMinutes(minutesOf(lines))} hint={t("progressPlayTimeHint")} />
       </div>
@@ -274,9 +274,9 @@ function Stats({ data, lines }: { data: ProjectData; lines: readonly Line[] }) {
             {speakers.map((speaker) => (
               <tr key={speaker.name}>
                 <td>{speaker.name}</td>
-                <td className="num">{speaker.lines.toLocaleString()}</td>
-                <td className="num">{speaker.words.toLocaleString()}</td>
-                <td className="num">{speaker.chars.toLocaleString()}</td>
+                <td className="num">{speaker.lines.toLocaleString(locale)}</td>
+                <td className="num">{speaker.words.toLocaleString(locale)}</td>
+                <td className="num">{speaker.chars.toLocaleString(locale)}</td>
                 <td className="bar-cell">
                   <Bar share={speaker.words / mostWords} />
                 </td>
@@ -302,8 +302,8 @@ function Stats({ data, lines }: { data: ProjectData; lines: readonly Line[] }) {
             {sceneRows.map((row) => (
               <tr key={row.key}>
                 <td>{row.name}</td>
-                <td className="num">{row.lines.toLocaleString()}</td>
-                <td className="num">{row.words.toLocaleString()}</td>
+                <td className="num">{row.lines.toLocaleString(locale)}</td>
+                <td className="num">{row.words.toLocaleString(locale)}</td>
                 <td className="num">{row.choices}</td>
                 <td className="num">{row.lines === 0 ? "—" : formatMinutes(row.minutes)}</td>
                 <td className="bar-cell">
@@ -1070,8 +1070,8 @@ function Roadmap({ connection, open, projectId, canWrite }: { connection: TeamCo
                     {milestone.dueAt === undefined
                       ? t("milestoneNoDate")
                       : milestone.dueAt < now
-                        ? t("roadmapWasDue", { when: new Date(milestone.dueAt).toLocaleDateString() })
-                        : t("roadmapDueIn", { days: String(Math.floor((milestone.dueAt - new Date(now).setHours(0, 0, 0, 0)) / DAY)), when: new Date(milestone.dueAt).toLocaleDateString() })}
+                        ? t("roadmapWasDue", { when: new Date(milestone.dueAt).toLocaleDateString(locale) })
+                        : t("roadmapDueIn", { days: String(Math.floor((milestone.dueAt - new Date(now).setHours(0, 0, 0, 0)) / DAY)), when: new Date(milestone.dueAt).toLocaleDateString(locale) })}
                   </span>
                 </div>
                 {milestone.note === undefined ? null : <p className="muted small">{milestone.note}</p>}
