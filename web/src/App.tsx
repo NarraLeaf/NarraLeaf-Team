@@ -16,7 +16,7 @@ import { Authorize, Device } from "./OAuth";
 import { ProjectPage } from "./Project";
 import { Face, MyTodos, Notifications, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget } from "./Collab";
 import { Admin, ADMIN_PHRASE } from "./Admin";
-import { ADMIN_SECTIONS, pathOf, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route } from "./routes";
+import { ADMIN_MENU, pathOf, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route } from "./routes";
 import { PackageImportDialog } from "./PackageImport";
 import { Icon } from "./Icon";
 import { teamName, teamNameUnset, useLook, type TeamLook } from "./look";
@@ -264,7 +264,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
     { id: "me", icon: "people", label: t("myProfile"), run: () => go({ screen: "me" }) },
     { id: "settings", icon: "gear", label: t("settings"), run: () => go({ screen: "settings" }) },
     ...(account.operator
-      ? ADMIN_SECTIONS.map((section) => ({
+      ? ADMIN_MENU.flat().filter((section) => section !== "requests").map((section) => ({
           id: `admin:${section}`,
           icon: "shield" as const,
           label: `${t("admin")} · ${t(ADMIN_PHRASE[section])}`,

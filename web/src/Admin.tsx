@@ -11,7 +11,6 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 
 import type {
   TeamAdminKey,
-  TeamAdminSetting,
   TeamAdminStatus,
   TeamAdminUser,
 } from "@narraleaf/team-protocol";
@@ -19,7 +18,7 @@ import type {
 import { applyAccent } from "./applyAccent";
 import { t, type Phrase } from "./i18n";
 import { fetchLook } from "./look";
-import { ActionMenu, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, RelativeTime, SettingsLayout, Skeleton, Subhead, toast, type MenuAction } from "./ui";
+import { ActionMenu, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, LinkRows, RelativeTime, SettingsLayout, Skeleton, Subhead, toast, type MenuAction } from "./ui";
 import { Icon, type IconName } from "./Icon";
 import { Face } from "./Collab";
 import { Webhooks } from "./Production";
@@ -27,7 +26,8 @@ import { ProjectMembers } from "./Members";
 import { AccessRequestsToDecide, useRequestsWaiting } from "./Access";
 import { AuditPanel, BackupsPanel, makeResetLink, StoragePanel } from "./Security";
 import { AccountPolicyDialog, PolicyTemplates } from "./Policy";
-import { ADMIN_MENU, type AdminSection } from "./routes";
+import { AdvancedSettings, BackupSchedule, MainSettings } from "./AdminSettings";
+import { ADMIN_ADVANCED, ADMIN_MENU, type AdminSection } from "./routes";
 import type { ConnectionState, TeamConnection } from "./socket";
 
 export const ADMIN_PHRASE: Record<AdminSection, Phrase> = {
@@ -36,12 +36,14 @@ export const ADMIN_PHRASE: Record<AdminSection, Phrase> = {
   projects: "adminProjects",
   requests: "reqTitle",
   brand: "adminBrand",
-  security: "adminSecurity",
+  security: "adminKeysAndAudit",
   webhooks: "adminWebhooks",
   documents: "docsTitle",
   storage: "adminStorage",
   backups: "adminBackups",
   server: "adminServer",
+  settings: "adminSettings",
+  advanced: "adminAdvanced",
 };
 const SECTION_ICON: Record<AdminSection, IconName> = {
   accounts: "people",
@@ -55,6 +57,8 @@ const SECTION_ICON: Record<AdminSection, IconName> = {
   brand: "palette",
   security: "lock",
   server: "server",
+  settings: "gear",
+  advanced: "gear",
 };
 /** What a section is for, said under its title; the ones without explain themselves in their first line. */
 const SECTION_LEAD: Partial<Record<AdminSection, Phrase>> = {
@@ -67,6 +71,9 @@ const SECTION_LEAD: Partial<Record<AdminSection, Phrase>> = {
   server: "adminServerLead",
   storage: "adminStorageLead",
   backups: "adminBackupsLead",
+  settings: "adminSettingsLead",
+  advanced: "adminAdvancedLead",
+  documents: "docsLead",
 };
 
 /** Run one action: a toast when it worked, a notice in the page saying why when it did not. */
@@ -110,11 +117,16 @@ export function Admin({
       </header>
       <SettingsLayout
         label={t("admin")}
-        active={section}
+        active={ADMIN_ADVANCED.includes(section) ? "server" : section}
         onSelect={go}
         groups={ADMIN_MENU.map((group) => group.filter((key) => key !== "requests" || waiting || section === "requests").map((key) => ({ key, label: t(ADMIN_PHRASE[key]), icon: SECTION_ICON[key] })))}
       >
         <div>
+          {ADMIN_ADVANCED.includes(section) ? (
+            <button className="btn btn-invisible btn-sm back-link" onClick={() => go("server")}>
+              <Icon name="back" size={14} /> {t("adminServer")}
+            </button>
+          ) : null}
           <Subhead title={t(ADMIN_PHRASE[section])}>{lead === undefined ? undefined : t(lead)}</Subhead>
           {!open ? <Skeleton /> : null}
           {open && section === "accounts" ? <Accounts connection={connection} me={me} /> : null}
@@ -129,12 +141,25 @@ export function Admin({
           {open && section === "security" ? <Security connection={connection} /> : null}
           {open && section === "webhooks" ? <Webhooks connection={connection} /> : null}
           {open && section === "documents" ? <DocumentsPanel connection={connection} /> : null}
-          {open && section === "server" ? <Server connection={connection} live={open} /> : null}
+          {open && section === "settings" ? <MainSettings connection={connection} /> : null}
+          {open && section === "advanced" ? <AdvancedSettings connection={connection} /> : null}
+          {open && section === "server" ? <Server connection={connection} live={open} go={go} /> : null}
           {open && section === "storage" ? <StoragePanel connection={connection} /> : null}
-          {open && section === "backups" ? <BackupsPanel connection={connection} /> : null}
+          {open && section === "backups" ? <Backups connection={connection} /> : null}
         </div>
       </SettingsLayout>
     </section>
+  );
+}
+
+/** When backups are taken, and the ones there are. */
+function Backups({ connection }: { connection: TeamConnection }) {
+  const [changes, setChanges] = useState(0);
+  return (
+    <div className="admin-section">
+      <BackupSchedule connection={connection} changed={() => setChanges((n) => n + 1)} />
+      <BackupsPanel key={changes} connection={connection} />
+    </div>
   );
 }
 
@@ -260,12 +285,17 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
   const [users, setUsers] = useState<readonly TeamAdminUser[]>([]);
   const [query, setQuery] = useState("");
   const [form, setForm] = useState({ username: "", displayName: "", password: "" });
+  const [templated, setTemplated] = useState(false);
   const [policyFor, setPolicyFor] = useState<TeamAdminUser | undefined>(undefined);
   const [editFor, setEditFor] = useState<TeamAdminUser | undefined>(undefined);
   const [lockFor, setLockFor] = useState<TeamAdminUser | undefined>(undefined);
   const { run, view } = useAction();
   const load = useCallback(() => {
     void connection.call<{ users: TeamAdminUser[] }>("admin.users.list", { limit: 200 }).then((answer) => setUsers(answer.users));
+    void connection
+      .call<{ templates: readonly unknown[] }>("admin.policies.list")
+      .then((answer) => setTemplated(answer.templates.length > 0))
+      .catch(() => undefined);
   }, [connection]);
   useEffect(() => load(), [load]);
   const act = (method: string, username: string) => void run(() => connection.call(method, { username }).then(load), t("done"));
@@ -287,12 +317,15 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           void run(() => connection.call("admin.users.setCreator", { username: user.username, creator: !creator }).then(load), t("done")),
       });
     }
-    list.push({
-      label: t("policyMenu"),
-      icon: "shield",
-      description: user.policy === undefined ? t("policyMenuHint") : (user.policy.templateName ?? t("policyCustom")),
-      run: () => setPolicyFor(user),
-    });
+    // Only on a server that uses policies: they are set up under the server page's "Advanced".
+    if (user.policy !== undefined || templated) {
+      list.push({
+        label: t("policyMenu"),
+        icon: "shield",
+        ...(user.policy === undefined ? {} : { description: user.policy.templateName ?? t("policyCustom") }),
+        run: () => setPolicyFor(user),
+      });
+    }
     list.push(
       user.operator
         ? {
@@ -564,7 +597,6 @@ function Brand({ connection }: { connection: TeamConnection }) {
   const [layout, setLayout] = useState<"center" | "left" | "right">("center");
   const [watermarkOn, setWatermarkOn] = useState(false);
   const [watermarkText, setWatermarkText] = useState("");
-  const [settings, setSettings] = useState<readonly TeamAdminSetting[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const picturePicker = useRef<HTMLInputElement>(null);
   const { run, view } = useAction();
@@ -584,15 +616,13 @@ function Brand({ connection }: { connection: TeamConnection }) {
       setWatermarkOn(answer.watermark.enabled);
       setWatermarkText(answer.watermark.text ?? "");
     });
-    void connection.call<{ settings: TeamAdminSetting[] }>("admin.settings.list").then((answer) => setSettings(answer.settings));
   }, [connection]);
   useEffect(() => load(), [load]);
-  const nameLabel = settings.find((row) => row.group === "server" && row.editable)?.label;
   const save = async (event: FormEvent) => {
     event.preventDefault();
     await run(async () => {
-      if (nameLabel !== undefined && name.trim() !== discovery?.name) {
-        await connection.call("admin.settings.set", { label: nameLabel, value: name.trim() });
+      if (name.trim() !== discovery?.name) {
+        await connection.call("admin.settings.set", { label: "name", value: name.trim() });
       }
       await connection.call("admin.brand.set", {
         accent,
@@ -697,144 +727,6 @@ function Brand({ connection }: { connection: TeamConnection }) {
           </button>
         </div>
       </form>
-      <SettingsTable connection={connection} settings={settings} reload={load} />
-    </div>
-  );
-}
-
-/** Server settings by the label the server gives them, in the reader's language. Unknown ones show as they come. */
-const SETTING_PHRASE: Record<string, Phrase> = {
-  name: "setName",
-  collaboration: "setCollaboration",
-  "repeat publishes": "setRepeatPublishes",
-  "who makes projects": "setWhoMakes",
-  "who removes projects": "setWhoRemoves",
-  "others in a new project": "setOthersInNew",
-  "edit log kept (days)": "setEditLogDays",
-  "sign-in token": "setSignInToken",
-  "repository token": "setRepositoryToken",
-  issuer: "setIssuer",
-  audience: "setAudience",
-  hostnames: "setHostnames",
-  "pinned version": "setPinnedVersion",
-  "data port": "setDataPort",
-  "storage root": "setStorageRoot",
-  fingerprint: "setFingerprint",
-  "notifications kept (days)": "setKeepNotifications",
-  "activity kept (days)": "setKeepActivity",
-  "chat kept (days)": "setKeepChat",
-  "audit kept (days)": "setKeepAudit",
-  "webhook deliveries kept (days)": "setKeepDeliveries",
-  "webhooks to private addresses": "setWebhooksPrivate",
-  "studio access token (hours)": "setStudioAccessHours",
-  "two-factor required": "setRequireTwoFactor",
-  "allowed networks": "setAllowedNetworks",
-  "lock after wrong passwords": "setLockoutAttempts",
-  "lock lasts (minutes)": "setLockoutMinutes",
-  "project storage quota (MB)": "setStorageQuota",
-  "largest play build (MB)": "setBuildLimit",
-  "backup every (hours)": "setBackupEvery",
-  "backups kept": "setBackupKeep",
-  "public address": "setPublicUrl",
-  "smtp host": "setSmtpHost",
-  "smtp port": "setSmtpPort",
-  "smtp implicit tls": "setSmtpTls",
-  "smtp user": "setSmtpUser",
-  "smtp password": "setSmtpPassword",
-  "mail from": "setMailFrom",
-  "oidc issuer": "setOidcIssuer",
-  "oidc client id": "setOidcClientId",
-  "oidc client secret": "setOidcClientSecret",
-  "oidc creates accounts": "setOidcCreate",
-  "oidc button text": "setOidcButton",
-  "ldap url": "setLdapUrl",
-  "ldap bind dn": "setLdapBind",
-  "ldap without encryption": "setLdapPlaintext",
-};
-const GROUP_PHRASE: Record<string, Phrase> = {
-  server: "groupServer",
-  tokens: "groupTokens",
-  identity: "groupIdentity",
-  loreserver: "groupLoreserver",
-  authority: "groupAuthority",
-  retention: "groupRetention",
-  security: "groupSecurity",
-  storage: "groupStorage",
-  backup: "groupBackup",
-  email: "groupEmail",
-  sso: "groupSso",
-};
-const settingName = (label: string) => (SETTING_PHRASE[label] === undefined ? label : t(SETTING_PHRASE[label]!));
-const groupName = (group: string) => (GROUP_PHRASE[group] === undefined ? group : t(GROUP_PHRASE[group]!));
-
-function SettingsTable({ connection, settings: given, reload }: { connection: TeamConnection; settings: readonly TeamAdminSetting[]; reload: () => void }) {
-  // Grouped, each group where it first appears, rows in the server's order within it.
-  const order = [...new Set(given.map((row) => row.group))];
-  const settings = [...given].sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
-  const [editing, setEditing] = useState<{ label: string; value: string } | undefined>(undefined);
-  const [mailTo, setMailTo] = useState("");
-  const { run, view } = useAction();
-  const hasMail = given.some((row) => row.group === "email");
-  return (
-    <div className="card">
-      <strong>{t("serverSettings")}</strong>
-      {view}
-      {hasMail ? (
-        <form
-          className="admin-form-row mail-test"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const to = mailTo.trim();
-            void run(
-              () => connection.call<{ to: string }>("admin.email.test", to === "" ? {} : { to }).then((answer) => toast(t("emailTestSent", { to: answer.to }))),
-              undefined,
-            );
-          }}
-        >
-          <span className="muted small">{t("emailTestLead")}</span>
-          <input type="email" value={mailTo} placeholder={t("emailTestTo")} onChange={(event) => setMailTo(event.target.value)} maxLength={254} />
-          <button className="btn" type="submit">
-            <Icon name="send" size={14} /> {t("emailTest")}
-          </button>
-        </form>
-      ) : null}
-      <table className="admin-table">
-        <tbody>
-          {settings.map((row, index) => (
-            <tr key={row.label} className={index > 0 && settings[index - 1]!.group !== row.group ? "group-start" : undefined}>
-              <td className="muted">{index === 0 || settings[index - 1]!.group !== row.group ? groupName(row.group) : ""}</td>
-              <td title={row.label}>{settingName(row.label)}</td>
-              <td className="setting-value">
-                {editing?.label === row.label ? (
-                  <form
-                    className="admin-form-row"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void run(() => connection.call("admin.settings.set", { label: row.label, value: editing.value }).then(reload), t("saved")).then(
-                        (ok) => ok && setEditing(undefined),
-                      );
-                    }}
-                  >
-                    <input value={editing.value} onChange={(event) => setEditing({ label: row.label, value: event.target.value })} autoFocus />
-                    <button className="primary small" type="submit">
-                      {t("save")}
-                    </button>
-                  </form>
-                ) : (
-                  <code>{row.value}</code>
-                )}
-              </td>
-              <td className="admin-actions">
-                {row.editable && editing?.label !== row.label ? (
-                  <button className="ghost small" onClick={() => setEditing({ label: row.label, value: row.value })}>
-                    {t("edit")}
-                  </button>
-                ) : null}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }
@@ -916,7 +808,7 @@ function Health({ ok, label }: { ok: boolean; label: Phrase }) {
   );
 }
 
-function Server({ connection, live }: { connection: TeamConnection; live: boolean }) {
+function Server({ connection, live, go }: { connection: TeamConnection; live: boolean; go: (section: AdminSection) => void }) {
   const [status, setStatus] = useState<TeamAdminStatus | undefined>(undefined);
   useEffect(() => {
     void connection.call<TeamAdminStatus>("admin.server.status").then(setStatus);
@@ -933,14 +825,6 @@ function Server({ connection, live }: { connection: TeamConnection; live: boolea
         <div className="stat">
           <span className="stat-value">{status.projects}</span>
           <span className="muted">{t("adminProjects")}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-value">{status.signingKeys}</span>
-          <span className="muted">{t("signingKeys")}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-value">{status.decisions}</span>
-          <span className="muted">{t("auditLog")}</span>
         </div>
       </div>
       <div className="status-grid">
@@ -1007,10 +891,15 @@ function Server({ connection, live }: { connection: TeamConnection; live: boolea
           </dl>
         </section>
       </div>
-      <details className="status-raw">
-        <summary>{t("statusRaw")}</summary>
-        <pre className="status-dump">{JSON.stringify(status, null, 2)}</pre>
-      </details>
+      <div>
+        <Subhead title={t("advanced")} />
+        <LinkRows
+          rows={ADMIN_ADVANCED.map((key) => {
+            const lead = SECTION_LEAD[key];
+            return { key, title: t(ADMIN_PHRASE[key]), lead: lead === undefined ? undefined : t(lead), open: () => go(key) };
+          })}
+        />
+      </div>
     </div>
   );
 }

@@ -35,10 +35,10 @@ import { useMilestoneList } from "./Progress";
 import { byPriorityThenDue, DuePicker, dueLabel, dueTone, KIND_PHRASE, KINDS, labelHue, PRIORITIES, PRIORITY_PHRASE, PriorityFlag, TodoComposer } from "./TodoComposer";
 import { studioConnectLink } from "./studioLink";
 import { chooseLanguage, chosenLanguage, t, type Language, type Phrase } from "./i18n";
-import type { PersonalSection } from "./routes";
+import { PERSONAL_MENU, type PersonalSection } from "./routes";
 import { chooseTheme, chosenTheme, type ThemeChoice } from "./theme";
 import { ago } from "./ui/time";
-import { Blankslate, confirmAction, Flash, SelectPanel, SettingsLayout, Skeleton, Subhead, toast, toastError, UnderlineNav } from "./ui";
+import { Blankslate, confirmAction, Flash, LinkRows, SelectPanel, SettingsLayout, Skeleton, Subhead, toast, toastError, UnderlineNav } from "./ui";
 import type { ConnectionState, TeamConnection } from "./socket";
 
 function errorText(caught: unknown): string {
@@ -1208,7 +1208,7 @@ function ProfileSettings({ connection, open, policy }: { connection: TeamConnect
 }
 
 /** Two-step sign-in and the Studio apps signed in to this account. */
-function SecuritySettings({ connection, open }: { connection: TeamConnection; open: boolean }) {
+function SecuritySettings({ connection, open, openTokens }: { connection: TeamConnection; open: boolean; openTokens: () => void }) {
   const [devices, setDevices] = useState<readonly TeamAccountDevice[] | undefined>(undefined);
   const load = useCallback(() => {
     connection
@@ -1260,6 +1260,10 @@ function SecuritySettings({ connection, open }: { connection: TeamConnection; op
             ))}
           </div>
         )}
+      </div>
+      <div>
+        <Subhead title={t("advanced")} />
+        <LinkRows rows={[{ key: "tokens", title: t("tokensTitle"), lead: t("tokensLead"), open: openTokens }]} />
       </div>
     </>
   );
@@ -1314,14 +1318,14 @@ export function Settings({
       </header>
       <SettingsLayout
         label={t("settings")}
-        active={section}
+        active={section === "tokens" ? "security" : section}
         onSelect={go}
-        groups={[(["profile", "appearance", "notifications"] as const).map(item), (["security", "tokens"] as const).map(item), (["studio"] as const).map(item)]}
+        groups={PERSONAL_MENU.map((group) => group.map(item))}
       >
         {section === "profile" ? <ProfileSettings connection={connection} open={open} policy={policy} /> : null}
         {section === "appearance" ? <Appearance /> : null}
         {section === "notifications" ? <NotificationSettings connection={connection} open={open} policy={policy} /> : null}
-        {section === "security" ? <SecuritySettings connection={connection} open={open} /> : null}
+        {section === "security" ? <SecuritySettings connection={connection} open={open} openTokens={() => go("tokens")} /> : null}
         {section === "tokens" ? open ? <ApiTokens connection={connection} policy={policy} /> : <Skeleton /> : null}
         {section === "studio" ? <StudioSettings connection={connection} open={open} /> : null}
       </SettingsLayout>

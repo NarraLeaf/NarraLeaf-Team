@@ -20,6 +20,7 @@ const PATHS = {
   chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   back: "m15 18-6-6 6-6",
+  chevron: "m9 18 6-6-6-6",
   close: "M18 6 6 18M6 6l12 12",
   search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-3.5-3.5",
   workbench: "M3 4h18v16H3zM9 4v16M13 9h4M13 13h4",

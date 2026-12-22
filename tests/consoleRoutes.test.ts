@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { pathOf, routeOf, WORKBENCH_MENU, WORKBENCH_TABS } from "../web/src/routes.js";
+import { ADMIN_ADVANCED, ADMIN_MENU, pathOf, PERSONAL_MENU, routeOf, WORKBENCH_MENU, WORKBENCH_TABS } from "../web/src/routes.js";
 
 const at = (path: string) => {
   const url = new URL(path, "https://team.test");
@@ -34,5 +34,18 @@ describe("pages with an address and no menu entry", () => {
     expect(at("/console/p/demo/blueprints")).toMatchObject({ screen: "project", tab: "blueprints" });
     expect(WORKBENCH_TABS).toContain("blueprints");
     expect(WORKBENCH_MENU).not.toContain("blueprints");
+  });
+
+  it("opens the server pages under Advanced, which the menu does not list", () => {
+    for (const section of ["advanced", "policies", "security", "documents"] as const) {
+      expect(at(`/console/admin/${section}`)).toEqual({ screen: "admin", section });
+      expect(ADMIN_ADVANCED).toContain(section);
+      expect(ADMIN_MENU.flat()).not.toContain(section);
+    }
+  });
+
+  it("opens one's access tokens by address, and does not list them", () => {
+    expect(at("/console/settings/tokens")).toEqual({ screen: "settings", section: "tokens" });
+    expect(PERSONAL_MENU.flat()).not.toContain("tokens");
   });
 });

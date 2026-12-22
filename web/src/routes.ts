@@ -9,7 +9,7 @@ export type ProjectSettingsSection = "general" | "members" | "requests" | "share
 export type ProgressSection = "stats" | "localization" | "glossary" | "voice" | "roadmap" | "templates";
 /** A sub-page of the settings or the progress tab, named in the address. */
 export type ProjectSection = ProjectSettingsSection | ProgressSection;
-export type AdminSection = "accounts" | "policies" | "projects" | "requests" | "documents" | "storage" | "brand" | "security" | "webhooks" | "backups" | "server";
+export type AdminSection = "accounts" | "requests" | "projects" | "storage" | "webhooks" | "brand" | "settings" | "backups" | "server" | "advanced" | "policies" | "security" | "documents";
 export type PersonalSection = "profile" | "appearance" | "notifications" | "security" | "tokens" | "studio";
 
 export const PROJECT_TABS: readonly ProjectTab[] = ["overview", "discussion", "story", "blueprints", "assets", "todos", "reviews", "history", "compare", "progress", "builds", "settings"];
@@ -21,14 +21,18 @@ export const WORKBENCH_TABS: readonly ProjectTab[] = ["story", "blueprints", "as
 export const WORKBENCH_MENU: readonly ProjectTab[] = ["story", "assets", "todos"];
 export const PROJECT_SETTINGS_SECTIONS: readonly ProjectSettingsSection[] = ["general", "members", "requests", "shares", "webhooks"];
 export const PROGRESS_SECTIONS: readonly ProgressSection[] = ["stats", "localization", "glossary", "voice", "roadmap", "templates"];
-/** The server pages' menu, in the groups its rules separate. */
+/** The server pages' menu, in the groups its rules separate. Requests are listed only while one is waiting. */
 export const ADMIN_MENU: readonly (readonly AdminSection[])[] = [
-  ["accounts", "policies", "requests"],
-  ["projects", "documents", "storage", "webhooks"],
-  ["brand", "security", "backups", "server"],
+  ["accounts", "requests"],
+  ["projects", "storage", "webhooks"],
+  ["brand", "settings", "backups", "server"],
 ];
-export const ADMIN_SECTIONS: readonly AdminSection[] = ADMIN_MENU.flat();
-export const PERSONAL_SECTIONS: readonly PersonalSection[] = ["profile", "appearance", "notifications", "security", "tokens", "studio"];
+/** What few servers ever need, opened from the bottom of the server page. */
+export const ADMIN_ADVANCED: readonly AdminSection[] = ["advanced", "policies", "security", "documents"];
+export const ADMIN_SECTIONS: readonly AdminSection[] = [...ADMIN_MENU.flat(), ...ADMIN_ADVANCED];
+/** One's own settings, in groups. Access tokens are opened from the bottom of the security page. */
+export const PERSONAL_MENU: readonly (readonly PersonalSection[])[] = [["profile", "appearance", "notifications"], ["security"], ["studio"]];
+export const PERSONAL_SECTIONS: readonly PersonalSection[] = [...PERSONAL_MENU.flat(), "tokens"];
 
 /** Project pages that are gone, and the one that opens in their place. */
 const MOVED_TABS: Readonly<Record<string, ProjectTab>> = { checks: "overview" };

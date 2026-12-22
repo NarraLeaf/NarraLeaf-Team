@@ -384,7 +384,6 @@ export function DocumentsPanel({ connection }: { connection: TeamConnection }) {
   if (!status.held) return <p className="placeholder-card">{t("docsNotHeld")}</p>;
   return (
     <div className="admin-section">
-      <p className="muted">{t("docsLead")}</p>
       <p className="muted small">{t("docsRetain", { days: String(status.retainDays) })}</p>
       {status.projects.length === 0 ? (
         <p className="placeholder-card">{t("docsNone")}</p>

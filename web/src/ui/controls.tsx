@@ -317,6 +317,23 @@ export function SettingsLayout<K extends string>({
   );
 }
 
+/** Rows that each open a page of their own: what a settings page tucks away under "Advanced". */
+export function LinkRows({ rows }: { rows: readonly { readonly key: string; readonly title: string; readonly lead?: string | undefined; readonly open: () => void }[] }) {
+  return (
+    <div className="box">
+      {rows.map((row) => (
+        <button key={row.key} type="button" className="box-row link-row" onClick={row.open}>
+          <span className="box-row-text">
+            <strong>{row.title}</strong>
+            {row.lead === undefined ? null : <span>{row.lead}</span>}
+          </span>
+          <Icon name="chevron" size={16} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** A section's heading: its title, a line on what it is for, and an action on the right. */
 export function Subhead({ title, children, action, danger = false }: { title: string; children?: ReactNode; action?: ReactNode; danger?: boolean }) {
   return (
