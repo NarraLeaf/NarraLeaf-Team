@@ -72,11 +72,13 @@ export interface CloneResult {
  * bytes in 38 files on disk. A full clone of the same repository moved 8.4 MB
  * and wrote 8.4 MB.
  *
- * What a bare clone leaves behind is enough to read everything: the branch,
- * the revision history and each revision's metadata are all answered from disk
- * with no network, and the revision tree — every directory, every file, every
- * size — is read through the store, which fetches what it needs on demand as
- * long as it was opened with the remote (see {@link openStore}). Measured, the
+ * What a bare clone leaves behind is enough to read everything, with the remote
+ * there to fill in what it did not fetch: the revision history and each
+ * revision's metadata are fetched by the calls that ask for them, which
+ * therefore must not be told they are offline, and the revision tree — every
+ * directory, every file, every size — is read through the store, which fetches
+ * what it needs on demand as long as it was opened with the remote (see
+ * {@link openStore}). Measured, the
  * whole tree came back in 12 ms and the 8 MB asset in 7 ms, over a checkout
  * that never grew past 5.4 KB.
  *

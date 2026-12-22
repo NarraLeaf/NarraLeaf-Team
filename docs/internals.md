@@ -17,10 +17,10 @@ with nothing logged and no timeout to reach. So Team clones each project into
 `<root>/cache/projects/<repository id>/` and reads that instead.
 
 A checkout there holds no files at all. The clone is bare, which costs nothing
-on the wire and a couple of kilobytes on disk; the branch, the history and each
-revision's metadata are then answered from disk, and the revision tree, every
-directory, every file and every size, and the contents of any file in it are
-read through the store, which fetches what it needs on demand. Measured against
+on the wire and a couple of kilobytes on disk; the history and each
+revision's metadata are fetched by the calls that ask for them, and the revision
+tree, every directory, every file and every size, and the contents of any file
+in it are read through the store, which fetches what it needs on demand. Measured against
 a project whose latest revision runs to 12 MB: 240 ms to clone and read the
 first time, 90 ms to refresh, and 5.7 KB of cache.
 
@@ -68,8 +68,8 @@ exchange fails with "failed to connect to auth endpoint: transport error".
 
 `LORE_AUTH_PATH` names `<root>/credentials`, and it matters more than it looks.
 Lore keeps signed-in sessions in **one store per machine and per user** and
-selects one **by the host of the remote**, not the port, not the auth endpoint,
-not the identity in the call. Measured:
+for a call that names no account, selects one **by the host of the remote**, not
+the port, not the auth endpoint. Measured:
 
 ```
 [lore_transport::auth::exchange] Selected identity 6ef48853-…, authenticated for 127.0.0.1
@@ -80,8 +80,9 @@ machine earlier. `loreserver` then has no signing key for the token, refuses
 with `Not allowed (KeyNotFound(NotFound))`, and the client reports **"Not
 authorized to access repository"**, before Team is asked whether the caller may
 have it, which is why such a server has nothing in its authorization log at all.
-A store of Team's own holds one identity, so there is nothing else to select. It
-also keeps Team out of the store an operator's own Studio is using.
+A store of Team's own holds no other server's sessions, and keeps Team out of
+the store an operator's own Studio is using. It does hold one for each account
+Team reaches a project as, so every call to a repository names its account.
 
 `LORE_AUTH_STORE` is set to `fallback` alongside it. Left unset, lorelib keeps
 the key it seals sessions with in the platform's secret store; on macOS that is
@@ -702,11 +703,5 @@ names a directory they may install into:
 NLTEAM_TEST_LORESERVER_ROOT=/tmp/nlteam-it npm test
 ```
 
-Reading covers more when `NLTEAM_TEST_LORE_CLI` also names Epic's `lore`
-executable: with it the test puts a project into a repository and reads it back,
-which is the half of it a repository nobody has pushed to cannot reach. Team
-binds no verb that writes a revision and is not going to grow one for a test.
-
-```sh
-NLTEAM_TEST_LORESERVER_ROOT=/tmp/nlteam-it NLTEAM_TEST_LORE_CLI=/opt/lore/lore npm test
-```
+The project the reading test reads back is one Team commits itself, so nothing
+but the server is needed.

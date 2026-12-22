@@ -13,14 +13,11 @@
 //
 //   NLTEAM_TEST_LORESERVER_ROOT=/tmp/nlteam-it node node_modules/vitest/vitest.mjs run
 //
-// It covers more when NLTEAM_TEST_LORE_CLI names Epic's `lore` executable: with
-// it the test can put a project into the repository and read it back, which is
-// the half of this that a repository nobody has pushed to cannot reach. Team
-// itself has no verb that writes a revision and is not going to grow one.
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+// The project it reads back is committed by Team itself, from a working copy
+// under a root of its own, so nothing the read finds can be left over from the
+// write.
+import { mkdir, mkdtemp, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -31,17 +28,15 @@ import { ensureInstalled } from "../src/loreserver/install.js";
 import { instanceLayout, writeInstance } from "../src/loreserver/layout.js";
 import { resolveArtifact } from "../src/loreserver/pin.js";
 import { Supervisor } from "../src/loreserver/supervisor.js";
-import { discardCheckout, projectCheckoutPath } from "../src/projects/cache.js";
-import { readProject } from "../src/projects/read.js";
+import { discardCheckout, ensureCheckout, projectCheckoutPath } from "../src/projects/cache.js";
+import { openRevisionTree, readProject, readRevisionPage } from "../src/projects/read.js";
 import { newProjectId } from "../src/projects/registry.js";
 import { loreserverUrl, repositoryCreate } from "../src/projects/repository.js";
+import { commitSnapshot } from "../src/projects/workingCopy.js";
 import { storageRootOf } from "../src/view.js";
 import { encodeMsgpack } from "./msgpack-fixture.js";
 
-const execFileAsync = promisify(execFile);
-
 const configuredRoot = process.env["NLTEAM_TEST_LORESERVER_ROOT"] ?? "";
-const loreCli = process.env["NLTEAM_TEST_LORE_CLI"] ?? "";
 
 // Downloads go under the directory this test was given rather than into the
 // per-user cache a real Team on this machine would be running from. Outside the
@@ -167,119 +162,101 @@ describe.skipIf(configuredRoot === "")("reading a project while loreserver serve
     expect(third.history.revisions).toBe(0);
   }, 600_000);
 
-  it.skipIf(loreCli === "")(
-    "reads what a project holds without checking any of it out",
-    async () => {
-      const { root, remote } = await serving();
-      const projectName = `filled-${Date.now().toString(36)}`;
-      const projectId = await repository(projectName);
+  it("reads what a project holds without checking any of it out", async () => {
+    const { root, remote } = await serving();
+    const projectName = `filled-${Date.now().toString(36)}`;
+    const projectId = await repository(projectName);
 
-      const author = join(root, "author");
-      await push(author, `${remote}/${projectName}`);
+    await push(join(root, "author"), projectId, projectName, remote);
 
-      const reading = await readProject({ root, projectId, projectName, remote });
+    const reading = await readProject({ root, projectId, projectName, remote });
 
-      expect(reading.history.revisions).toBe(1);
-      expect(reading.history.branch).toBe("main");
-      expect(reading.history.lastMessage).toBe("the first revision");
-      expect(reading.history.lastAt).toBeGreaterThan(0);
-      expect(reading.history.bytes).toBeGreaterThan(0);
+    expect(reading.history.revisions).toBe(1);
+    expect(reading.history.branch).toBe("main");
+    expect(reading.history.lastMessage).toBe("the first revision");
+    expect(reading.history.lastAt).toBeGreaterThan(0);
+    expect(reading.history.bytes).toBeGreaterThan(0);
 
-      expect(reading.file.readable).toBe(true);
-      expect(reading.file.title).toBe("A Harbour Tale");
-      expect(reading.file.stageWidth).toBe(1920);
-      expect(reading.file.stageHeight).toBe(1080);
-      expect(reading.file.scenes).toBe(2);
-      expect(reading.file.assets).toBe(1);
-      expect(reading.file.assetBytes).toBe(ASSET_BYTES);
-      expect(reading.file.assetsByKind).toEqual([{ kind: "image", count: 1, bytes: ASSET_BYTES }]);
+    expect(reading.file.readable).toBe(true);
+    expect(reading.file.title).toBe("A Harbour Tale");
+    expect(reading.file.stageWidth).toBe(1920);
+    expect(reading.file.stageHeight).toBe(1080);
+    expect(reading.file.scenes).toBe(2);
+    expect(reading.file.assets).toBe(1);
+    expect(reading.file.assetBytes).toBe(ASSET_BYTES);
+    expect(reading.file.assetsByKind).toEqual([{ kind: "image", count: 1, bytes: ASSET_BYTES }]);
 
-      // What the checkout actually holds: none of it. Every count above came
-      // from the revision tree and from blobs fetched one at a time through
-      // the store, which is the whole reason reading a project costs what it
-      // costs.
-      const checkout = projectCheckoutPath(root, projectId);
-      await expect(stat(join(checkout, "Harbour.nlproj"))).rejects.toThrow();
-      await expect(stat(join(checkout, "assets"))).rejects.toThrow();
-      await expect(stat(join(checkout, "editor"))).rejects.toThrow();
+    // What the checkout actually holds: none of it. Every count above came
+    // from the revision tree and from blobs fetched one at a time through
+    // the store, which is the whole reason reading a project costs what it
+    // costs.
+    const checkout = projectCheckoutPath(root, projectId);
+    await expect(stat(join(checkout, "Harbour.nlproj"))).rejects.toThrow();
+    await expect(stat(join(checkout, "assets"))).rejects.toThrow();
+    await expect(stat(join(checkout, "editor"))).rejects.toThrow();
 
-      // A checkout with a revision in it is brought up to date rather than
-      // made again, and says the same thing either way.
-      const again = await readProject({ root, projectId, projectName, remote });
-      expect(again.cloned).toBe(false);
-      expect(again.history.revisions).toBe(1);
-      expect(again.file.title).toBe("A Harbour Tale");
+    // A checkout with a revision in it is brought up to date rather than
+    // made again, and says the same thing either way.
+    const again = await readProject({ root, projectId, projectName, remote });
+    expect(again.cloned).toBe(false);
+    expect(again.history.revisions).toBe(1);
+    expect(again.file.title).toBe("A Harbour Tale");
 
-      expect(await checkHealth(PORTS.healthPort)).toBe(true);
-    },
-    600_000,
-  );
+    // The two reads somebody asks for, out of a checkout only just cloned: it
+    // holds the address of its newest revision and nothing else, so each has to
+    // be able to fetch what it is asked about.
+    const fresh = { root: join(root, "fresh"), projectId, projectName, remote };
+    await ensureCheckout(fresh);
+    const page = await readRevisionPage({ root: fresh.root, projectId, limit: 10, limitBytes: 1 << 20 });
+    expect(page?.revisions.map((revision) => revision.message)).toEqual(["the first revision"]);
+
+    const opened = { ...fresh, root: join(root, "opened") };
+    await ensureCheckout(opened);
+    const tree = await openRevisionTree({ ...opened, revision: "head" });
+    expect(tree?.files).toHaveLength(5);
+    expect((await tree?.read("editor/story/index.json"))?.toString()).toContain("stories/one");
+    await tree?.close();
+
+    expect(await checkHealth(PORTS.healthPort)).toBe(true);
+  }, 600_000);
 });
 
 const ASSET_ID = "64ce569f-7104-4c57-9baf-20d14d1e0ddb";
 const ASSET_BYTES = 512 * 1024;
 
 /**
- * Put a small project into the repository at `url`.
+ * Put a small project into the repository, as its first revision.
  *
- * Epic's own client does the writing. Team binds no verb that makes a revision,
- * and giving it one so that a test could author something would be adding a
- * capability to the product for the benefit of the test.
+ * Its working copy is under the root it is given, which is not the one the test
+ * reads through.
  */
-async function push(directory: string, url: string): Promise<void> {
-  await mkdir(directory, { recursive: true });
-  const lore = async (...args: string[]): Promise<void> => {
-    await execFileAsync(loreCli, ["--repository", directory, ...args], {
-      windowsHide: true,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-  };
-
-  await execFileAsync(loreCli, ["clone", url, directory], {
-    windowsHide: true,
-    maxBuffer: 4 * 1024 * 1024,
-  });
-
-  const write = async (relative: string, bytes: Buffer | string): Promise<void> => {
-    const path = join(directory, relative);
-    await mkdir(join(path, ".."), { recursive: true });
-    await writeFile(path, bytes);
-  };
-
-  await write(
-    "Harbour.nlproj",
-    encodeMsgpack({
-      name: "A Harbour Tale",
-      identifier: "harbour",
-      metadata: { resolution: { width: 1920, height: 1080 } },
-    }),
-  );
-  await write(
-    "editor/story/index.json",
-    JSON.stringify({
-      schemaVersion: 1,
-      stories: [{ documentPath: "editor/story/stories/one/storydoc.json" }],
-    }),
-  );
-  await write(
-    "editor/story/stories/one/storydoc.json",
-    JSON.stringify({ schemaVersion: 15, scenes: { first: {}, second: {} } }),
-  );
-  await write(
-    "assets/assets.metadata.image.json",
-    JSON.stringify({ [ASSET_ID]: { id: ASSET_ID, type: "image", name: "classroom" } }),
-  );
+async function push(root: string, projectId: string, projectName: string, remote: string): Promise<void> {
   const hex = ASSET_ID.replaceAll("-", "");
-  await write(
-    `assets/content/${hex.slice(0, 2)}/${hex.slice(2, 4)}/${hex.slice(4)}`,
-    Buffer.alloc(ASSET_BYTES, 7),
-  );
-
-  // `--scan` because nothing marked these files dirty: they were written here
-  // rather than through the client, and without a walk it stages nothing and
-  // the commit that follows has nothing in it.
-  await lore("stage", "--scan", ".");
-  await lore("commit", "the first revision");
-  await lore("push");
-  await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  const files = new Map<string, string | Buffer>([
+    [
+      "Harbour.nlproj",
+      encodeMsgpack({
+        name: "A Harbour Tale",
+        identifier: "harbour",
+        metadata: { resolution: { width: 1920, height: 1080 } },
+      }),
+    ],
+    [
+      "editor/story/index.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        stories: [{ documentPath: "editor/story/stories/one/storydoc.json" }],
+      }),
+    ],
+    [
+      "editor/story/stories/one/storydoc.json",
+      JSON.stringify({ schemaVersion: 15, scenes: { first: {}, second: {} } }),
+    ],
+    [
+      "assets/assets.metadata.image.json",
+      JSON.stringify({ [ASSET_ID]: { id: ASSET_ID, type: "image", name: "classroom" } }),
+    ],
+    [`assets/content/${hex.slice(0, 2)}/${hex.slice(2, 4)}/${hex.slice(4)}`, Buffer.alloc(ASSET_BYTES, 7)],
+  ]);
+  await commitSnapshot({ root, projectId, projectName, remote }, files, "the first revision");
 }

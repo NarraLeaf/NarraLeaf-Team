@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.6]
+
+A server on which accounts are not members of each other's projects should
+upgrade: there a project could go unread and its edits unsaved as versions.
+
+### _Fixes_
+
+- **A project is read and saved as an account that may open it.** The server
+  reads every project for itself and saves its versions, and it did both as
+  whichever account the version-control library happened to pick. Where that
+  account had no role in a project (accounts that are not members of each
+  other's projects, on a server where a new account does not join every
+  project), the project showed as unreadable and its edits were not saved as
+  versions. A version was also recorded as saved by the wrong account. Each
+  project is now read and saved as its creator while they may open it, then a
+  member who may, then an operator. Versions already saved keep the name they
+  were saved under.
+
 ## [1.1.5]
 
 **Every server should upgrade.** On every earlier version an account of the

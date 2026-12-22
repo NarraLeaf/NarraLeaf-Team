@@ -41,7 +41,7 @@ import {
   stagePaths,
   syncRevision,
 } from "../lore/verbs.js";
-import { authorityWorkingCopyPath, repositoryUrl, type CheckoutOptions } from "./cache.js";
+import { authorityWorkingCopyPath, onlineGlobals, repositoryUrl, type CheckoutOptions } from "./cache.js";
 import { reachesRepositoryState } from "../authority/filePath.js";
 import { listCheckedOutFiles } from "../authority/projectFiles.js";
 import { isProjectDocumentPath, isWholeFilePath, parseProjectFile, serializeProjectFile } from "../../studio-kernel/vendor/kernel.js";
@@ -53,11 +53,6 @@ export interface WorkingCopyOptions extends CheckoutOptions {
    * snapshot was told to keep; nothing else is touched.
    */
   readonly removeMissing?: boolean;
-  /**
-   * The account a snapshot is recorded as committing. Lore wants an account id
-   * here, not a display name.
-   */
-  readonly identity?: string;
 }
 
 export interface WorkingCopy {
@@ -93,12 +88,7 @@ async function isReady(path: string): Promise<boolean> {
 }
 
 function globalsFor(path: string, options: WorkingCopyOptions): LoreGlobals {
-  return {
-    repositoryPath: path,
-    offline: false,
-    cache: true,
-    ...(options.identity === undefined ? {} : { identity: options.identity }),
-  };
+  return onlineGlobals(path, options.identity);
 }
 
 /**
@@ -152,9 +142,14 @@ export async function ensureWorkingCopy(options: WorkingCopyOptions): Promise<Wo
   return { path, remoteUrl, cloned: true };
 }
 
-/** Every revision a working copy's branch holds, newest first. */
+/**
+ * Every revision a working copy's branch holds, newest first.
+ *
+ * Asked with the remote in reach: a copy that was only just cloned holds its
+ * files and not its history, and offline the question fails with "Not found".
+ */
 export async function workingCopyHistory(copy: WorkingCopy, options: WorkingCopyOptions): Promise<string[]> {
-  const entries = await revisionHistory({ ...globalsFor(copy.path, options), offline: true });
+  const entries = await revisionHistory(globalsFor(copy.path, options));
   return entries.map((entry) => entry.revision).reverse();
 }
 

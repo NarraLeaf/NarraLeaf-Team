@@ -16,17 +16,17 @@
  * Studio installation, the `lore` command, and Team.
  *
  * That store would be merely untidy if a session were looked up by the server
- * it belongs to. It is not. Measured against lorelib 0.8.6, the client selects
- * a session **by the host of the remote it is dialling** and says so:
+ * it belongs to. It is not. Measured against lorelib 0.8.6, for a call that
+ * names no account the client selects a session **by the host of the remote it
+ * is dialling** and says so:
  *
  *     [lore_transport::auth::exchange] Selected identity 6ef48853-…,
  *                                      authenticated for 127.0.0.1
  *
  * — where `6ef48853-…` was an account of an entirely different Team server that
  * had run on that machine earlier, and the caller had just signed in as
- * somebody else. It is not the port, not the auth endpoint, and not the
- * identity in the call's own globals: those were all set to this server, and
- * the stale session was chosen anyway.
+ * somebody else. It is not the port and not the auth endpoint: those were both
+ * set to this server, and the stale session was chosen anyway.
  *
  * What follows is not a permission failure and does not read like one.
  * `loreserver` cannot find a signing key for a token this Team server never
@@ -40,10 +40,15 @@
  * server beside the real one — every read fails, for ever, and the sentence
  * blames the operator's permissions.
  *
- * So Team is given a store of its own under the storage root. It holds exactly
- * one identity, the one Team just signed in as, so there is nothing else to
- * select. It also stops Team writing into the store an operator's own Studio is
- * using, which it had no business being in.
+ * So Team is given a store of its own under the storage root, with no session
+ * in it from any other server. It also stops Team writing into the store an
+ * operator's own Studio is using, which it had no business being in.
+ *
+ * That leaves the sessions Team opened itself, and there is more than one: a
+ * project is reached as an account that may open it, and two projects need not
+ * have one in common. Which of them a call uses is said by the call, in
+ * `identity` (`CheckoutOptions` in src/projects/cache.ts). One that names nobody
+ * may be made as the owner of another project, and refused.
  *
  * The key those sessions are sealed with moves into the same directory. Left
  * in the platform's secret store, it is the one piece still shared with every
