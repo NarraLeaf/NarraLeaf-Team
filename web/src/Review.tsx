@@ -76,6 +76,14 @@ export function useApprovals(connection: TeamConnection, open: boolean, projectI
   return approvals;
 }
 
+/** Move one scene or asset, by the name the people told of it know it by. */
+export function moveApproval(connection: TeamConnection, projectId: string, target: string, title: string, status: TeamApprovalStatus, note?: string): Promise<void> {
+  return connection
+    .call("approvals.set", { project: projectId, target, status, title: title.slice(0, 200), ...(note === undefined ? {} : { note }) })
+    .then(() => toast(t(STATUS_PHRASE[status])))
+    .catch(toastError);
+}
+
 export function ApprovalBadge({ approval }: { approval: TeamApproval | undefined }) {
   const status = approval?.status ?? "draft";
   if (approval === undefined) return null;
@@ -107,11 +115,7 @@ export function ApprovalControl(props: {
   const status = approval?.status ?? "draft";
   const mayWork = role === "owner" || role === "editor";
   const mayJudge = role === "owner" || role === "reviewer";
-  const set = (next: TeamApprovalStatus, note?: string) =>
-    connection
-      .call("approvals.set", { project: projectId, target, status: next, ...(note === undefined ? {} : { note }) })
-      .then(() => toast(t(STATUS_PHRASE[next])))
-      .catch(toastError);
+  const set = (next: TeamApprovalStatus, note?: string) => moveApproval(connection, projectId, target, label, next, note);
   const actions: (MenuAction | false)[] = [
     mayWork && status !== "pending" && { label: t("approvalAsk"), icon: "review", run: () => void set("pending") },
     mayJudge && status !== "approved" && { label: t("approvalApprove"), icon: "tick", run: () => void set("approved") },
@@ -178,7 +182,8 @@ export function ApprovalControl(props: {
   );
 }
 
-function SendBack({ label, done }: { label: string; done: (note: string | undefined) => void }) {
+/** Asks why something is sent back; it cannot be without saying. */
+export function SendBack({ label, done }: { label: string; done: (note: string | undefined) => void }) {
   const [note, setNote] = useState("");
   const submit = (event?: FormEvent) => {
     event?.preventDefault();

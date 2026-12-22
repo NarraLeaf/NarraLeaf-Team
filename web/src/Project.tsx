@@ -41,14 +41,15 @@ import { ChatPanel } from "./LiveChat";
 import { NODE_NAMES_EN, NODE_NAMES_JA, NODE_NAMES_ZH } from "./nodeNames";
 import { rememberPlace } from "./TeamHome";
 import { openInStudio } from "./studioLink";
+import { ReviewsPage } from "./Reviews";
 import { LineComments, ProjectComments, storyLineAnchor, useStoryThreads } from "./Comments";
 import { WatchToggle } from "./Notify";
 import type { ConsoleAccount } from "./api";
 import { language, locale, t, type Phrase } from "./i18n";
-import { isAutoVersion, MilestoneTags, Reviews, revisionTitle, useMilestones, type Revision } from "./Production";
+import { isAutoVersion, MilestoneTags, revisionTitle, useMilestones, type Revision } from "./Production";
 import { OnlineNow, ProjectSettings } from "./Versions";
 import { CallError, type TeamConnection, type ConnectionState } from "./socket";
-import { ActionMenu, Blankslate, Checkbox, Flash, modKey, SelectPanel, toast, useOpenInView } from "./ui";
+import { ActionMenu, Blankslate, Checkbox, Dialog, Flash, modKey, SelectPanel, toast, useOpenInView } from "./ui";
 import { BuildsPage } from "./Builds";
 import { ProgressPage } from "./Progress";
 import { PLACE_EVENT, showPlace } from "./places";
@@ -236,6 +237,11 @@ export function ProjectPage(props: {
   const openAt = (place: StoryPlace, at: string) => {
     go("story", at === "current" ? "head" : at);
     showPlace(place);
+  };
+
+  const openAsset = (id: string) => {
+    go("assets", "head");
+    window.history.replaceState(null, "", `${window.location.pathname}?asset=${encodeURIComponent(id)}`);
   };
 
   if (missing) {
@@ -435,7 +441,19 @@ export function ProjectPage(props: {
           me={account.username}
         />
       ) : tab === "reviews" ? (
-        <Reviews connection={connection} open={open} projectId={projectId} me={account.username} role={project?.role} viewAt={(id) => go("story", id)} />
+        <ReviewsPage
+          connection={connection}
+          open={open}
+          projectId={projectId}
+          tree={tree}
+          approvals={approvals}
+          me={account.username}
+          role={project?.role}
+          openPlace={(place) => openAt(place, "current")}
+          openAsset={openAsset}
+          viewAt={(id) => go("story", id)}
+          compare={compare}
+        />
       ) : (
         <Overview connection={connection} open={open} projectId={projectId} project={project} tree={tree} approvals={approvals} me={account.username} />
       )}
@@ -1853,6 +1871,15 @@ function Assets(props: {
   const { projectId, tree, openAt, connection, approvals, locks, me, role, isOperator } = props;
   const assets = useAssetRegister(projectId, tree);
   const [type, setType] = useState<string>("");
+  const [query, setQuery] = useState("");
+  // An asset opened from elsewhere, like the page of what waits for review, is named in the address.
+  const [opened, setOpened] = useState(() => new URLSearchParams(window.location.search).get("asset") ?? undefined);
+  const close = useCallback(() => {
+    setOpened(undefined);
+    const rest = new URLSearchParams(window.location.search);
+    rest.delete("asset");
+    window.history.replaceState(null, "", `${window.location.pathname}${rest.size === 0 ? "" : `?${rest.toString()}`}`);
+  }, []);
   const present = useMemo(() => new Set(tree.files.map((file) => file.path)), [tree]);
   const data = useProjectData(projectId, tree);
   const uses = useMemo(() => (data === undefined || data instanceof Error ? undefined : assetUses(data)), [data]);
@@ -1865,10 +1892,60 @@ function Assets(props: {
       </Blankslate>
     );
   const types = [...new Set(assets.map((asset) => asset.type))].sort();
-  const unused = uses === undefined ? [] : assets.filter((asset) => (uses.get(asset.id)?.length ?? 0) === 0);
-  const shown = type === "\u0000unused" ? unused : assets.filter((asset) => type === "" || asset.type === type);
+  const wanted = query.trim().toLowerCase();
+  const shown = assets.filter(
+    (asset) =>
+      (type === "" || asset.type === type) &&
+      (wanted === "" || asset.name.toLowerCase().includes(wanted) || asset.tags.some((tag) => tag.toLowerCase().includes(wanted))),
+  );
+  const preview = (asset: AssetView) => {
+    const there = present.has(asset.contentPath);
+    const as = assetAs(asset);
+    const url = there ? rawUrl(projectId, tree.revision, asset.contentPath, as) : undefined;
+    return url !== undefined && as !== undefined && IMAGE_EXT.has(as) ? (
+      <img src={url} alt={asset.name} loading="lazy" />
+    ) : url !== undefined && as !== undefined && AUDIO_EXT.has(as) ? (
+      <MiniPlayer src={url} />
+    ) : (
+      <span className="asset-kind">
+        <Icon name={ASSET_KIND_ICON[asset.type] ?? "file"} size={22} />
+        {there ? null : <span className="small">{t("assetNotSynced")}</span>}
+      </span>
+    );
+  };
+  const current = opened === undefined ? undefined : assets.find((asset) => asset.id === opened);
+  const control = (asset: AssetView) => (
+    <ApprovalControl
+      connection={connection}
+      projectId={projectId}
+      target={assetTarget(asset.id)}
+      approval={approvals.get(assetTarget(asset.id))}
+      role={role}
+      label={asset.name}
+    />
+  );
+  const lockOf = (asset: AssetView) => (
+    <LockControl
+      connection={connection}
+      projectId={projectId}
+      assetId={asset.id}
+      assetName={asset.name}
+      lock={locks.get(asset.id)}
+      me={me}
+      role={role}
+      isOperator={isOperator}
+    />
+  );
   return (
     <div className="assets">
+      <input
+        className="asset-search"
+        type="search"
+        value={query}
+        placeholder={t("assetsSearch")}
+        aria-label={t("assetsSearch")}
+        onChange={(event) => setQuery(event.target.value)}
+      />
       <div className="chips">
         <button className={type === "" ? "chip active" : "chip"} onClick={() => setType("")}>
           {t("allTypes")} <span className="chip-count">{assets.length}</span>
@@ -1878,61 +1955,25 @@ function Assets(props: {
             {assetKindName(kind)} <span className="chip-count">{assets.filter((asset) => asset.type === kind).length}</span>
           </button>
         ))}
-        {unused.length > 0 ? (
-          <button className={type === "\u0000unused" ? "chip active" : "chip"} onClick={() => setType("\u0000unused")} title={t("assetsUnusedHint")}>
-            {t("assetsUnused")} <span className="chip-count">{unused.length}</span>
-          </button>
-        ) : null}
       </div>
+      {shown.length === 0 ? <p className="muted">{t("assetsNoMatch")}</p> : null}
       <ul className="asset-grid">
         {shown.map((asset) => {
-          const there = present.has(asset.contentPath);
-          const as = assetAs(asset);
-          const url = there ? rawUrl(projectId, tree.revision, asset.contentPath, as) : undefined;
           return (
-            <li key={asset.id} className={there ? "asset" : "asset is-missing"}>
-              <div className="asset-preview">
-                {url !== undefined && as !== undefined && IMAGE_EXT.has(as) ? (
-                  <img src={url} alt={asset.name} loading="lazy" />
-                ) : url !== undefined && as !== undefined && AUDIO_EXT.has(as) ? (
-                  <MiniPlayer src={url} />
-                ) : (
-                  <span className="asset-kind">
-                    <Icon name={ASSET_KIND_ICON[asset.type] ?? "file"} size={22} />
-                    {there ? null : <span className="small">{t("assetNotSynced")}</span>}
-                  </span>
-                )}
-              </div>
-              <div className="asset-name" title={asset.name}>
+            <li key={asset.id} className={present.has(asset.contentPath) ? "asset" : "asset is-missing"}>
+              <div className="asset-preview">{preview(asset)}</div>
+              <button className="asset-name" type="button" title={asset.name} onClick={() => setOpened(asset.id)}>
                 {asset.name}
-              </div>
+              </button>
               <div className="muted small">
                 {assetKindName(asset.type)}
                 {asset.tags.length > 0 ? ` · ${asset.tags.join(", ")}` : ""}
               </div>
               <div className="asset-state">
-                <ApprovalControl
-                  connection={connection}
-                  projectId={projectId}
-                  target={assetTarget(asset.id)}
-                  approval={approvals.get(assetTarget(asset.id))}
-                  role={role}
-                  label={asset.name}
-                />
-                <LockControl
-                  connection={connection}
-                  projectId={projectId}
-                  assetId={asset.id}
-                  assetName={asset.name}
-                  lock={locks.get(asset.id)}
-                  me={me}
-                  role={role}
-                  isOperator={isOperator}
-                />
+                {control(asset)}
+                {locks.has(asset.id) ? lockOf(asset) : null}
               </div>
-              {uses === undefined ? null : (uses.get(asset.id)?.length ?? 0) === 0 ? (
-                <div className="asset-uses muted small">{t("assetUnused")}</div>
-              ) : (
+              {uses === undefined ? null : (uses.get(asset.id)?.length ?? 0) === 0 ? null : (
                 <ActionMenu
                   label={t("assetUsedIn", { count: String(uses.get(asset.id)?.length ?? 0) })}
                   trigger={
@@ -1954,6 +1995,33 @@ function Assets(props: {
           );
         })}
       </ul>
+      {current === undefined ? null : (
+        <Dialog title={current.name} onClose={close} width={560}>
+          <div className="asset-open">
+            <div className="asset-preview">{preview(current)}</div>
+            <p className="muted small">
+              {assetKindName(current.type)}
+              {current.tags.length > 0 ? ` · ${current.tags.join(", ")}` : ""}
+            </p>
+            <div className="asset-state">
+              {control(current)}
+              {lockOf(current)}
+            </div>
+            {(uses?.get(current.id)?.length ?? 0) === 0 ? null : (
+              <ul className="asset-places">
+                {(uses?.get(current.id) ?? []).slice(0, 100).map((place) => (
+                  <li key={`${place.sceneId}/${place.rowId ?? ""}`}>
+                    <button className="link" type="button" onClick={() => openAt(place, tree.revision)}>
+                      {placeText(place, stories)}
+                    </button>
+                    {place.rowId === undefined ? <span className="muted small"> {t("assetUsedAsBackground")}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

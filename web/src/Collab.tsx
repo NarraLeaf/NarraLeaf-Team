@@ -888,6 +888,10 @@ export type NotificationTarget = {
 export function notificationTarget(n: TeamNotification): NotificationTarget {
   if (n.ref?.startsWith("chat:") === true) return { ...(n.project === undefined ? {} : { project: n.project }), tab: "story", chat: true };
   if (n.kind === "assigned") return { ...(n.project === undefined ? {} : { project: n.project }), tab: n.project === undefined ? "me" : "todos" };
+  // A verdict on a scene is read on the scene; what waits for one is on the page of what waits.
+  if (n.kind === "review-answered" && n.ref?.startsWith("scene:") === true) {
+    return { ...(n.project === undefined ? {} : { project: n.project }), tab: "story", scene: n.ref.slice("scene:".length) };
+  }
   if (n.kind === "review-requested" || n.kind === "review-answered") return { ...(n.project === undefined ? {} : { project: n.project }), tab: "reviews" };
   // A request waits in its project's settings, or the back office for leave to make projects; an answer lands on the project or the project list.
   if (n.kind === "access-requested") return n.project === undefined ? { tab: "admin" } : { project: n.project, tab: "settings" };

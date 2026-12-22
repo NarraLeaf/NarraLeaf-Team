@@ -5142,3 +5142,20 @@ button.note-about { cursor: pointer; }
 button.note-about:hover .note-about-line { text-decoration: underline; }
 .note-about-scene { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-about-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgb(var(--nl-fg)); }
+
+/* ================================================= what waits to be looked at */
+
+.review-rows { list-style: none; margin: 0 0 16px; padding: 0; border: 1px solid var(--nl-edge); border-radius: var(--nl-radius); }
+.review-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 12px 16px; }
+.review-row + .review-row { border-top: 1px solid var(--nl-edge); }
+.review-row > svg { flex: none; margin-top: 2px; color: rgb(var(--nl-fg-muted)); }
+.review-row-text { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.review-row-note { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+
+.asset-search { width: 100%; max-width: 320px; margin-bottom: 12px; }
+button.asset-name { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+button.asset-name:hover { text-decoration: underline; }
+.asset-open .asset-preview { height: auto; min-height: 120px; max-height: 360px; }
+.asset-open .asset-preview img { max-height: 360px; }
+.asset-places { list-style: none; margin: 12px 0 0; padding: 0; max-height: 200px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }

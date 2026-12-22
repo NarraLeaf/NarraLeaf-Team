@@ -1,8 +1,8 @@
 /**
- * Review requests, milestones and webhooks in the console.
+ * Revisions, milestones and webhooks in the console.
  *
- * Reviews are a project tab; milestones hang beside the revisions in the
- * history; webhooks are an admin section. All three only call the methods the
+ * Milestones hang beside the revisions in the history; webhooks are an admin
+ * section. Both only call the methods the
  * server already guards — the page hides what a role cannot do, the server
  * refuses it.
  */
@@ -10,14 +10,11 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import {
   projectMilestonesTopic,
-  projectReviewsTopic,
   TEAM_WEBHOOK_EVENTS,
   TEAM_WEBHOOK_FORMATS,
   type TeamDocVersion,
   type TeamMilestone,
   type TeamProjectRole,
-  type TeamReview,
-  type TeamReviewStatus,
   type TeamWebhook,
   type TeamWebhookDelivery,
   type TeamWebhookEvent,
@@ -25,29 +22,12 @@ import {
 } from "@narraleaf/team-protocol";
 
 import { locale, t, type Phrase } from "./i18n";
-import { Face } from "./Collab";
-import { ago, Blankslate, Checkbox, confirmAction, Flash, FormDialog, RelativeTime, SelectPanel, Subhead, toast, toastError, type SelectOption } from "./ui";
+import { Blankslate, confirmAction, Flash, FormDialog, RelativeTime, SelectPanel, toast, toastError } from "./ui";
 import { Icon } from "./Icon";
 import type { TeamConnection } from "./socket";
 
 function errorText(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
-}
-
-function when(at: number): string {
-  return new Date(at).toLocaleString(locale);
-}
-
-const REVIEW_PHRASE: Record<TeamReviewStatus, Phrase> = {
-  open: "reviewOpen",
-  approved: "reviewApproved",
-  changes: "reviewChanges",
-  withdrawn: "reviewWithdrawn",
-};
-
-interface Member {
-  readonly username: string;
-  readonly displayName: string;
 }
 
 export interface Revision {
@@ -72,210 +52,6 @@ export function revisionTitle(revision: Revision): string {
 export function isAutoVersion(revision: Revision): boolean {
   if (revision.version !== undefined) return revision.version.auto;
   return SNAPSHOT_TRAILER.test(revision.message ?? "") && revisionTitle(revision) === "";
-}
-
-/* --------------------------------------------------------------- reviews */
-
-export function Reviews(props: {
-  connection: TeamConnection;
-  open: boolean;
-  projectId: string;
-  me: string;
-  role: TeamProjectRole | undefined;
-  viewAt: (revision: string) => void;
-}) {
-  const { connection, open, projectId, me, role, viewAt } = props;
-  const [reviews, setReviews] = useState<readonly TeamReview[] | undefined>(undefined);
-  const [members, setMembers] = useState<readonly Member[]>([]);
-  const [revisions, setRevisions] = useState<readonly Revision[]>([]);
-  const [error, setError] = useState<string | undefined>(undefined);
-  const [draft, setDraft] = useState({ reviewer: "", toRevision: "", fromRevision: "", title: "", note: "" });
-  const [verdicts, setVerdicts] = useState<Record<string, string>>({});
-  const [showAuto, setShowAuto] = useState(false);
-
-  const load = useCallback(() => {
-    connection
-      .call<{ reviews: TeamReview[] }>("reviews.list", { project: projectId, includeClosed: true })
-      .then((answer) => setReviews(answer.reviews))
-      .catch((caught: unknown) => setError(errorText(caught)));
-  }, [connection, projectId]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    load();
-    connection
-      .call<{ members: Member[] }>("projects.members.list", { project: projectId })
-      .then((answer) => setMembers(answer.members))
-      .catch(() => undefined);
-    connection
-      .call<{ revisions: Revision[] }>("projects.history", { project: projectId, limit: 50 })
-      .then((answer) => setRevisions(answer.revisions))
-      .catch((caught: unknown) => setError(errorText(caught)));
-    return connection.subscribe(projectReviewsTopic(projectId), () => load());
-  }, [open, load, connection, projectId]);
-
-  const [asking, setAsking] = useState(false);
-  const ask = async () => {
-    await connection.call("reviews.create", {
-      project: projectId,
-      reviewer: draft.reviewer,
-      toRevision: draft.toRevision,
-      ...(draft.fromRevision === "" ? {} : { fromRevision: draft.fromRevision }),
-      title: draft.title.trim(),
-      ...(draft.note.trim() === "" ? {} : { note: draft.note.trim() }),
-    });
-    setDraft({ reviewer: "", toRevision: "", fromRevision: "", title: "", note: "" });
-    toast(t("reviewSent"));
-  };
-
-  const move = (review: TeamReview, status: TeamReviewStatus) =>
-    connection
-      .call("reviews.update", { review: review.id, status, ...(verdicts[review.id] ? { verdictNote: verdicts[review.id] } : {}) })
-      .catch((caught: unknown) => setError(errorText(caught)));
-
-  const option = (revision: Revision): SelectOption<string> => ({
-    value: revision.id,
-    label: (revisionTitle(revision) || (isAutoVersion(revision) ? t("versionAuto") : revision.id.slice(0, 7))).slice(0, 60),
-    description: [revision.id.slice(0, 7), revision.by, revision.at === undefined ? undefined : ago(revision.at)].filter(Boolean).join(" · "),
-    icon: isAutoVersion(revision) ? "history" : "flag",
-  });
-  // Automatic snapshots come every few minutes; the versions somebody named are what a review is about.
-  const picked = new Set([draft.toRevision, draft.fromRevision]);
-  const choices = revisions.filter((revision) => showAuto || !isAutoVersion(revision) || picked.has(revision.id));
-  const canAsk = role !== undefined && role !== "viewer";
-  const ready = draft.reviewer !== "" && draft.toRevision !== "" && draft.title.trim() !== "";
-
-  return (
-    <div className="reviews">
-      <Subhead
-        title={t("tabReviews")}
-        action={
-          canAsk ? (
-            <button className="btn btn-primary btn-sm" onClick={() => setAsking(true)}>
-              <Icon name="plus" size={14} /> {t("reviewAsk")}
-            </button>
-          ) : undefined
-        }
-      >
-        {t("reviewsLead")}
-      </Subhead>
-      {error !== undefined ? <Flash error={error} /> : null}
-      {canAsk && asking ? (
-        <FormDialog title={t("reviewAsk")} submitLabel={t("reviewSend")} width={600} ready={ready} onSubmit={ask} onClose={() => setAsking(false)}>
-          <label className="form-field">
-            <span className="form-label">{t("reviewTitleLabel")}</span>
-            <input value={draft.title} placeholder={t("reviewTitle")} maxLength={300} onChange={(event) => setDraft({ ...draft, title: event.target.value })} autoFocus />
-          </label>
-          <div className="review-fields">
-            <div className="form-field">
-              <span className="form-label">{t("reviewer")}</span>
-              <SelectPanel
-                label={t("reviewer")}
-                placeholder={t("reviewPickReviewer")}
-                filterFrom={6}
-                value={draft.reviewer === "" ? undefined : draft.reviewer}
-                onChange={(reviewer) => setDraft({ ...draft, reviewer })}
-                options={members
-                  .filter((member) => member.username !== me)
-                  .map((member) => ({
-                    value: member.username,
-                    label: member.displayName || member.username,
-                    ...(member.displayName ? { description: `@${member.username}` } : {}),
-                    leading: <Face name={member.displayName || member.username} user={member.username} size={18} />,
-                  }))}
-              />
-            </div>
-            <div className="form-field">
-              <span className="form-label">{t("reviewFrom")}</span>
-              <SelectPanel
-                label={t("reviewFrom")}
-                filterFrom={10}
-                value={draft.fromRevision}
-                onChange={(fromRevision) => setDraft({ ...draft, fromRevision })}
-                options={[{ value: "", label: t("reviewFromStart"), icon: "history" }, ...choices.map(option)]}
-                footer={<Checkbox checked={showAuto} onChange={setShowAuto} label={<span className="small">{t("showAuto")}</span>} />}
-              />
-            </div>
-            <div className="form-field">
-              <span className="form-label">{t("reviewTo")}</span>
-              <SelectPanel
-                label={t("reviewTo")}
-                placeholder={t("reviewPickVersion")}
-                filterFrom={10}
-                value={draft.toRevision === "" ? undefined : draft.toRevision}
-                onChange={(toRevision) => setDraft({ ...draft, toRevision })}
-                options={choices.map(option)}
-                footer={<Checkbox checked={showAuto} onChange={setShowAuto} label={<span className="small">{t("showAuto")}</span>} />}
-              />
-            </div>
-          </div>
-          <label className="form-field">
-            <span className="form-label">{t("reviewNoteLabel")}</span>
-            <textarea value={draft.note} placeholder={t("reviewNote")} rows={3} onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
-          </label>
-          {ready ? null : (
-            <p className="muted small">
-              {draft.title.trim() === "" ? t("reviewNeedTitle") : draft.reviewer === "" ? t("reviewNeedReviewer") : t("reviewNeedVersion")}
-            </p>
-          )}
-        </FormDialog>
-      ) : null}
-      {reviews === undefined ? (
-        <p className="muted">{t("loading")}</p>
-      ) : reviews.length === 0 ? (
-        <Blankslate icon="review" title={t("noReviews")} compact>
-          {t("noReviewsHint")}
-        </Blankslate>
-      ) : (
-        <ul className="review-list">
-          {reviews.map((review) => (
-            <li key={review.id} className={`card review status-${review.status}`}>
-              <div className="review-head">
-                <strong>{review.title}</strong>
-                <span className={`badge review-${review.status}`}>{t(REVIEW_PHRASE[review.status])}</span>
-              </div>
-              <div className="muted small">
-                {t("reviewWho", { requester: review.requester, reviewer: review.reviewer })} · {when(review.updatedAt)} ·{" "}
-                <button className="link" onClick={() => viewAt(review.toRevision)}>
-                  {review.fromRevision === undefined ? "…" : review.fromRevision.slice(0, 8)} → {review.toRevision.slice(0, 8)}
-                </button>
-              </div>
-              {review.note ? <p>{review.note}</p> : null}
-              {review.verdictNote ? <p className="verdict">“{review.verdictNote}”</p> : null}
-              {review.reviewer === me && review.status !== "withdrawn" ? (
-                <div className="review-actions">
-                  <input
-                    value={verdicts[review.id] ?? ""}
-                    placeholder={t("reviewVerdictNote")}
-                    onChange={(event) => setVerdicts({ ...verdicts, [review.id]: event.target.value })}
-                  />
-                  <button className="primary small" onClick={() => void move(review, "approved")}>
-                    {t("reviewApprove")}
-                  </button>
-                  <button className="ghost small" onClick={() => void move(review, "changes")}>
-                    {t("reviewRequestChanges")}
-                  </button>
-                </div>
-              ) : null}
-              {review.requester === me ? (
-                <div className="review-actions">
-                  {review.status === "withdrawn" ? (
-                    <button className="ghost small" onClick={() => void move(review, "open")}>
-                      {t("reviewReopen")}
-                    </button>
-                  ) : (
-                    <button className="ghost small" onClick={() => void move(review, "withdrawn")}>
-                      {t("reviewWithdraw")}
-                    </button>
-                  )}
-                </div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
 }
 
 /* ------------------------------------------------------------ milestones */
