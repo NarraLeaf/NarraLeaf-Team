@@ -104,6 +104,17 @@ export class ProjectReadings {
    */
   private readonly inside = new Set<string>();
   /**
+   * The projects this server has written a revision to since their checkout was
+   * last brought up to date.
+   *
+   * Asking for a pass is not enough for these. Studio asks for the history
+   * milliseconds after a version is saved, and that page and the pass race for
+   * the checkout: where the page wins it is read without the version, and the
+   * pass leaves the project alone until the next one, a minute later. So
+   * whichever of them is first brings the checkout up to date.
+   */
+  private readonly behind = new Set<string>();
+  /**
    * What was last said out loud about each project, so that nothing is said
    * twice. The empty string is "this one reads", which is worth saying once
    * after it has not.
@@ -141,6 +152,7 @@ export class ProjectReadings {
   forget(projectId: string): void {
     this.readings.delete(projectId);
     this.announced.delete(projectId);
+    this.behind.delete(projectId);
   }
 
   /**
@@ -155,6 +167,9 @@ export class ProjectReadings {
    * opening a project asks for its files and its history at once, and the
    * history answering "nothing" because the file tree got there first read as
    * an empty project.
+   *
+   * A version this server saved is in the page from the moment it was saved:
+   * see {@link behind}.
    */
   async revisions(
     projectId: string,
@@ -175,6 +190,16 @@ export class ProjectReadings {
       const project = findProjectById(this.options.database, projectId);
       const account =
         project === undefined ? undefined : readerAccount(this.options.database, projectId, project.createdBy);
+      // Taken off before the checkout is brought up to date rather than after,
+      // so that a version saved meanwhile puts it back on.
+      if (this.behind.delete(projectId)) {
+        const reach = await this.workingCopyOptions(projectId);
+        if (reach !== undefined) {
+          // Where it cannot be, the page is what the checkout already held and
+          // the next pass tries again.
+          await ensureCheckout(reach).catch(() => undefined);
+        }
+      }
       return await readRevisionPage({
         root: this.options.root,
         projectId,
@@ -288,10 +313,16 @@ export class ProjectReadings {
    * A pass already under way is not interrupted and a second one is not
    * started beside it; one more is run after it instead, so that pressing
    * refresh repeatedly costs one extra pass rather than one each.
+   *
+   * `written` names the project this server has just put a revision into, whose
+   * history is then not answered without it, however soon it is asked for.
    */
-  request(): void {
+  request(written?: string): void {
     if (this.stopped) {
       return;
+    }
+    if (written !== undefined) {
+      this.behind.add(written);
     }
     this.wanted = true;
     if (!this.running) {
@@ -388,6 +419,7 @@ export class ProjectReadings {
         continue;
       }
       this.inside.add(project.id);
+      this.behind.delete(project.id);
       try {
         const signIn = this.signIn(project.id, project.createdBy);
         const reading = await readProject({

@@ -28,6 +28,15 @@ differently. Files and versions are still read.
   transfer carries anything more is refused. One already in a project's log is
   not applied when the project is next opened, and owes no bytes.
 
+### _Fixes_
+
+- **A saved version is in the project's history at once.** The history is read
+  out of a copy of the repository that was brought up to date once a minute,
+  and Studio asks for it as soon as a version is saved. The version was not
+  there yet, and the list in Studio went on without it until the project next
+  changed, as if nothing had been saved. The copy is now brought up to date
+  before the first answer after a version is saved.
+
 ## [1.1.7]
 
 Every server should upgrade. A file whose path differed from an existing file's
