@@ -19,6 +19,7 @@
  *
  *     editor/story/index.json                the story library
  *     <documentPath from the library>        one story document
+ *     editor/story/commands.json             the project's own story commands
  *     editor/services/character.json         the characters
  *     assets/assets.metadata.<type>.json     one asset register per type
  *     assets/content/<2>/<2>/<rest of hex>   one asset's bytes
@@ -27,7 +28,9 @@
 /** The newest story library schema this reads. */
 export const STORY_LIBRARY_MAX_SCHEMA = 2;
 /** The newest story document schema this reads. */
-export const STORY_DOCUMENT_MAX_SCHEMA = 31;
+export const STORY_DOCUMENT_MAX_SCHEMA = 32;
+/** Where a project keeps its own story commands. A story calls one by id, so its name is only here. */
+export const STORY_COMMANDS_PATH = "editor/story/commands.json";
 
 export const STORY_INDEX_PATH = "editor/story/index.json";
 export const CHARACTER_STORE_PATH = "editor/services/character.json";
@@ -89,6 +92,18 @@ export function readStoryLibrary(json: Json): StoryLibrary | Unsupported {
   }
   const defaultStoryId = text(root["defaultStoryId"]);
   return { supported: true, stories, ...(defaultStoryId === undefined ? {} : { defaultStoryId }) };
+}
+
+/** The names of the project's own story commands, by id. */
+export function readStoryCommands(json: Json): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const entry of list(record(json)?.["commands"])) {
+    const command = record(entry);
+    const id = text(command?.["id"]);
+    const name = text(command?.["name"]);
+    if (id !== undefined && name !== undefined) names.set(id, name);
+  }
+  return names;
 }
 
 /** A repository-relative path as the tree lists it: forward slashes, no leading slash or `./`. */

@@ -35,6 +35,7 @@ function lookupsOf(data: ProjectData, storyId: string): CommandLookups {
     characters: data.characters,
     variables: data.variables,
     assets: data.assets,
+    commands: data.commands,
     sceneName: (id) => document?.scenes[id]?.name,
   };
 }

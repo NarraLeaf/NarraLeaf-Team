@@ -9,6 +9,7 @@ import {
   UI_GRAPHS_MAX_SCHEMA,
   readAssetRegister,
   readCharacters,
+  readStoryCommands,
   readStoryDocument,
   readStoryLibrary,
   STORY_DOCUMENT_MAX_SCHEMA,
@@ -142,6 +143,23 @@ describe("the blueprint reader", () => {
     ]);
     expect(graph?.edges).toHaveLength(1);
     expect(readBlueprints({ schemaVersion: 2, blueprintDocument: { schemaVersion: 99 } })).toMatchObject({ supported: false });
+  });
+});
+
+describe("the project's own story commands", () => {
+  it("are named by the file they are kept in, since a story calls one by id", () => {
+    const names = readStoryCommands({ schemaVersion: 1, commands: [{ id: "c1", name: "左右摇晃", params: [], rows: [] }, { name: "no id" }] });
+    expect([...names]).toEqual([["c1", "左右摇晃"]]);
+    expect(readStoryCommands(undefined).size).toBe(0);
+  });
+
+  it("are read as a command row that keeps what the call passes", () => {
+    const view = readStoryDocument({
+      schemaVersion: 32,
+      scenes: { s: { id: "s", name: "S", rootBlockIds: ["b"], blocks: { b: { id: "b", kind: "action", payload: { action: "customCommand", commandId: "c1", args: { 力度: { kind: "number", value: 10 } } } } } } },
+    });
+    if (!view.supported) throw new Error("not supported");
+    expect(view.scenes["s"]?.rows).toMatchObject([{ kind: "command", block: "action", command: "customCommand", payload: { commandId: "c1", args: { 力度: { value: 10 } } } }]);
   });
 });
 

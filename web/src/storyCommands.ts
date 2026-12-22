@@ -53,6 +53,8 @@ export interface CommandLookups {
   readonly characters: ReadonlyMap<string, CharacterView>;
   readonly variables: ReadonlyMap<string, VariableView>;
   readonly assets: ReadonlyMap<string, AssetView>;
+  /** The project's own commands, by id. */
+  readonly commands: ReadonlyMap<string, string>;
   readonly sceneName: (id: string) => string | undefined;
 }
 
@@ -229,6 +231,14 @@ export function describeCommand(row: Extract<StoryRow, { kind: "command" }>, loo
         return { group: "flow", name: w("打开页面", "Open page", "ページを開く"), args: defined([str(p["surfaceName"]) ? { value: str(p["surfaceName"]) ?? "", ref: true } : undefined]) };
       case "input":
         return { group: operation === "rumble" || operation === "stopRumble" ? "scene" : "flow", name: operation === "rumble" || operation === "stopRumble" ? w("振动", "Rumble", "振動") : w("输入", "Input", "入力"), args: [] };
+      case "customCommand": {
+        const args = Object.entries(obj(p["args"]) ?? {}).map(([key, value]) => {
+          const given = obj(value);
+          const who = str(given?.["characterId"]);
+          return who === undefined ? { key, value: literal(lookups, given?.["value"]) } : { ...character(lookups, who, undefined), key };
+        });
+        return { group: "utils", name: lookups.commands.get(str(p["commandId"]) ?? "") ?? w("自定义命令", "Custom command", "カスタムコマンド"), args };
+      }
       case "plugin":
         return { group: "utils", name: w("插件", "Plugin", "プラグイン"), args: defined([str(p["actionId"]) ? { value: str(p["actionId"]) ?? "" } : undefined]) };
       default:

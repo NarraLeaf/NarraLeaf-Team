@@ -14,9 +14,11 @@ import {
   readAssetRegister,
   readBlueprints,
   readCharacters,
+  readStoryCommands,
   readStoryDocument,
   readStoryLibrary,
   readVariables,
+  STORY_COMMANDS_PATH,
   STORY_INDEX_PATH,
   UI_GRAPHS_PATH,
   VARIABLE_STORE_PATH,
@@ -738,6 +740,7 @@ function Story({
   const [document, setDocument] = useState<StoryDocumentView | Unsupported | undefined>(undefined);
   const [characters, setCharacters] = useState<ReadonlyMap<string, CharacterView>>(new Map());
   const [variables, setVariables] = useState<ReadonlyMap<string, VariableView>>(new Map());
+  const [commands, setCommands] = useState<ReadonlyMap<string, string>>(new Map());
   const assetList = useAssetRegister(projectId, tree);
   const [sceneId, setSceneId] = useState<string | undefined>(undefined);
   const [visit, setVisit] = useState(0);
@@ -777,6 +780,11 @@ function Story({
         .then((json) => setVariables(readVariables(json)))
         .catch(() => undefined);
     }
+    if (has(STORY_COMMANDS_PATH)) {
+      fetchJson(projectId, tree.revision, STORY_COMMANDS_PATH)
+        .then((json) => setCommands(readStoryCommands(json)))
+        .catch(() => undefined);
+    }
   }, [projectId, tree, has]);
 
   const assets = useMemo(() => new Map((assetList ?? []).map((asset) => [asset.id, asset])), [assetList]);
@@ -785,9 +793,10 @@ function Story({
       characters,
       variables,
       assets,
+      commands,
       sceneName: (id) => (document?.supported ? document.scenes[id]?.name : undefined),
     }),
-    [characters, variables, assets, document],
+    [characters, variables, assets, commands, document],
   );
   const present = useMemo(() => new Set(tree.files.map((file) => file.path)), [tree]);
   /** Where a file of this revision can be read, if the revision has it. */

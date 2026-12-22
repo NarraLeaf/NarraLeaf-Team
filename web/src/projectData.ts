@@ -11,9 +11,11 @@ import {
   readAssetRegister,
   readBlueprints,
   readCharacters,
+  readStoryCommands,
   readStoryDocument,
   readStoryLibrary,
   readVariables,
+  STORY_COMMANDS_PATH,
   STORY_INDEX_PATH,
   UI_GRAPHS_PATH,
   VARIABLE_STORE_PATH,
@@ -39,6 +41,8 @@ export interface ProjectData {
   readonly stories: readonly StoryData[];
   readonly characters: ReadonlyMap<string, CharacterView>;
   readonly variables: ReadonlyMap<string, VariableView>;
+  /** The names of the project's own story commands, by id. */
+  readonly commands: ReadonlyMap<string, string>;
   readonly assets: ReadonlyMap<string, AssetView>;
   readonly blueprints: BlueprintsView | undefined;
   /** Every path the revision holds. */
@@ -67,9 +71,10 @@ export async function loadProjectData(projectId: string, tree: Tree): Promise<Pr
     const type = assetRegisterType(file.path);
     return type === undefined ? [] : [{ type, path: file.path }];
   });
-  const [characters, variables, lists, blueprints] = await Promise.all([
+  const [characters, variables, commands, lists, blueprints] = await Promise.all([
     readOr(projectId, tree, CHARACTER_STORE_PATH, readCharacters, new Map<string, CharacterView>()),
     readOr(projectId, tree, VARIABLE_STORE_PATH, readVariables, new Map<string, VariableView>()),
+    readOr(projectId, tree, STORY_COMMANDS_PATH, readStoryCommands, new Map<string, string>()),
     Promise.all(registers.map((register) => readOr(projectId, tree, register.path, (json) => readAssetRegister(register.type, json), []))),
     readOr(projectId, tree, UI_GRAPHS_PATH, readBlueprints, undefined),
   ]);
@@ -78,6 +83,7 @@ export async function loadProjectData(projectId: string, tree: Tree): Promise<Pr
     stories: stories.filter((story): story is StoryData => story !== undefined),
     characters,
     variables,
+    commands,
     assets: new Map(lists.flat().map((asset) => [asset.id, asset])),
     blueprints: blueprints?.supported ? blueprints : undefined,
     present,
