@@ -39,17 +39,29 @@ import { ChatPanel } from "./LiveChat";
 import { NODE_NAMES_EN, NODE_NAMES_JA, NODE_NAMES_ZH } from "./nodeNames";
 import { rememberPlace } from "./TeamHome";
 import { openInStudio } from "./studioLink";
-import { LineComments, ProjectDiscussion, storyLineAnchor, useStoryThreads } from "./Comments";
+import { LineComments, ProjectComments, storyLineAnchor, useStoryThreads } from "./Comments";
 import { WatchToggle } from "./Notify";
 import type { ConsoleAccount } from "./api";
 import { language, locale, t, type Phrase } from "./i18n";
 import { isAutoVersion, MilestoneTags, Reviews, revisionTitle, useMilestones, type Revision } from "./Production";
 import { OnlineNow, ProjectSettings } from "./Versions";
 import { CallError, type TeamConnection, type ConnectionState } from "./socket";
-import { ActionMenu, Blankslate, Checkbox, Flash, SelectPanel, toast, useOpenInView } from "./ui";
+import { ActionMenu, Blankslate, Checkbox, Flash, modKey, SelectPanel, toast, useOpenInView } from "./ui";
 import { BuildsPage } from "./Builds";
 import { ProgressPage } from "./Progress";
-import { PROGRESS_SECTIONS, PROJECT_MENU, PROJECT_SETTINGS_SECTIONS, WORKBENCH_MENU, WORKBENCH_TABS, type ProjectSection, type ProjectTab } from "./routes";
+import { PLACE_EVENT, showPlace } from "./places";
+import {
+  placeIn,
+  PROGRESS_SECTIONS,
+  PROJECT_MENU,
+  PROJECT_SETTINGS_SECTIONS,
+  withPlace,
+  WORKBENCH_MENU,
+  WORKBENCH_TABS,
+  type ProjectSection,
+  type ProjectTab,
+  type StoryPlace,
+} from "./routes";
 import { ComparePage, placeText } from "./Insight";
 import { assetUses, eachScene, useProjectData, type Place } from "./projectData";
 import { ApprovalControl, assetTarget, LockControl, MilestonePlan, sceneTarget, useApprovals, useLocks } from "./Review";
@@ -219,15 +231,9 @@ export function ProjectPage(props: {
   );
 
   /** A row of the story, opened in the workbench at a revision, as from a line of a comparison. */
-  const openAt = (place: Place, at: string) => {
+  const openAt = (place: StoryPlace, at: string) => {
     go("story", at === "current" ? "head" : at);
-    const query = new URLSearchParams(window.location.search);
-    query.set("story", place.storyId);
-    query.set("scene", place.sceneId);
-    if (place.rowId !== undefined) query.set("row", place.rowId);
-    else query.delete("row");
-    window.history.replaceState(null, "", `${window.location.pathname}?${query.toString()}`);
-    window.dispatchEvent(new CustomEvent("nlteam:scene", { detail: place.sceneId }));
+    showPlace(place);
   };
 
   if (missing) {
@@ -417,10 +423,12 @@ export function ProjectPage(props: {
           role={project?.role}
         />
       ) : tab === "discussion" ? (
-        <ProjectDiscussion
+        <ProjectComments
           connection={connection}
           open={open}
           projectId={projectId}
+          tree={tree}
+          openPlace={(place) => openAt(place, "current")}
           canWrite={project?.role !== undefined && project.role !== "viewer"}
           me={account.username}
         />
@@ -487,7 +495,7 @@ function Workbench(props: {
         <button className="wb-search" onClick={() => window.dispatchEvent(new Event("nlteam:palette"))}>
           <Icon name="search" size={13} />
           <span>{t("palettePlaceholderProject", { project: projectName })}</span>
-          <kbd>⌘K</kbd>
+          <kbd>{modKey("K")}</kbd>
         </button>
         <button className="wb-studio" onClick={() => void openInStudio(projectId)}>
           <Icon name="external" size={13} />
@@ -692,6 +700,17 @@ function Overview(props: {
 
 /* ---------------------------------------------------------------- story */
 
+/** Which story a scene is in, read until it is found. */
+async function storyWith(sceneId: string, library: StoryLibrary, read: (path: string) => Promise<unknown>): Promise<string | undefined> {
+  for (const story of library.stories) {
+    const document = await read(story.documentPath)
+      .then(readStoryDocument)
+      .catch(() => undefined);
+    if (document?.supported && document.order.includes(sceneId)) return story.id;
+  }
+  return undefined;
+}
+
 function Story({
   projectId,
   tree,
@@ -721,6 +740,7 @@ function Story({
   const [variables, setVariables] = useState<ReadonlyMap<string, VariableView>>(new Map());
   const assetList = useAssetRegister(projectId, tree);
   const [sceneId, setSceneId] = useState<string | undefined>(undefined);
+  const [visit, setVisit] = useState(0);
   const [showCommands, setShowCommands] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const has = useCallback((path: string) => tree.files.some((file) => file.path === path), [tree]);
@@ -789,25 +809,37 @@ function Story({
         setDocument(read);
         // A refresh keeps the scene being read, unless it is gone.
         if (read.supported) {
-          const asked = new URLSearchParams(window.location.search).get("scene");
+          const place = placeIn(window.location.search);
+          const asked = place?.sceneId;
+          // A watched scene is told of without its story: look for it in the others.
+          if (asked !== undefined && place?.storyId === undefined && !read.order.includes(asked) && library?.supported) {
+            void storyWith(asked, library, (path) => fetchJson(projectId, tree.revision, path)).then((found) => {
+              if (found !== undefined) setStoryId(found);
+            });
+          }
           setSceneId((current) =>
-            asked !== null && read.order.includes(asked) ? asked : current !== undefined && read.order.includes(current) ? current : read.order[0],
+            asked !== undefined && read.order.includes(asked) ? asked : current !== undefined && read.order.includes(current) ? current : read.order[0],
           );
         }
       })
       .catch((caught: unknown) => setError(errorText(caught)));
-  }, [projectId, tree, documentPath]);
+  }, [projectId, tree, documentPath, library, visit]);
 
-  // The palette, opening a scene of the story already on screen.
+  // A place opened from the palette, a comment or a notification while a story is on screen already.
   useEffect(() => {
-    const go = (event: Event) => {
-      const scene = (event as CustomEvent<string>).detail;
-      setSceneId(scene);
+    const show = () => {
+      const place = placeIn(window.location.search);
+      if (place === undefined) return;
+      if (place.storyId !== undefined) setStoryId(place.storyId);
+      setSceneId(place.sceneId);
       setSelected(undefined);
+      setVisit((n) => n + 1);
     };
-    window.addEventListener("nlteam:scene", go);
-    return () => window.removeEventListener("nlteam:scene", go);
+    window.addEventListener(PLACE_EVENT, show);
+    return () => window.removeEventListener(PLACE_EVENT, show);
   }, []);
+  /** Somebody picked another scene: the address no longer says which one, or the next edit would bring the old one back. */
+  const leavePlace = () => window.history.replaceState(null, "", `${window.location.pathname}${withPlace(window.location.search, undefined)}`);
 
   if (error !== undefined) return <Flash error={error} />;
   if (library === undefined) return <p className="muted">{t("loading")}</p>;
@@ -826,10 +858,15 @@ function Story({
       remember={remember}
       library={library}
       storyId={storyId}
-      setStoryId={setStoryId}
+      setStoryId={(id) => {
+        leavePlace();
+        setStoryId(id);
+      }}
       document={document}
       sceneId={sceneId}
+      visit={visit}
       setSceneId={(id) => {
+        leavePlace();
         setSceneId(id);
         setSelected(undefined);
       }}
@@ -860,6 +897,8 @@ function StoryBody(props: {
   document: StoryDocumentView | Unsupported | undefined;
   sceneId: string | undefined;
   setSceneId: (id: string) => void;
+  /** Counts the places opened from elsewhere, so that the same one opened again is gone to again. */
+  visit: number;
   scene: StoryDocumentView["scenes"][string] | undefined;
   showCommands: boolean;
   setShowCommands: (update: (value: boolean) => boolean) => void;
@@ -884,7 +923,7 @@ function StoryBody(props: {
     if (sceneName !== undefined) remember(sceneName);
   }, [sceneName, remember]);
   const { library, storyId, setStoryId, document, sceneId, setSceneId, scene, showCommands, setShowCommands, characters } = props;
-  const { connection, open, projectId, revision, canWrite, me, selected, setSelected, lookups, fileUrl, role, approvals } = props;
+  const { connection, open, projectId, revision, canWrite, me, selected, setSelected, lookups, fileUrl, role, approvals, visit } = props;
   const faceOf = (character: CharacterView | undefined) => fileUrl(character?.avatarPath);
   /** Who speaks in a scene, in the order they first do, for the outline. */
   const castOf = (id: string): CharacterView[] => {
@@ -916,7 +955,7 @@ function StoryBody(props: {
   const visible = scene === undefined ? [] : scene.rows.filter((row) => showCommands || (row.kind !== "command" && row.kind !== "empty"));
   const emptyScene = scene !== undefined && scene.rows.every((row) => row.kind === "empty");
   const threads = useStoryThreads(connection, open, projectId, storyId);
-  // A row named in the address (from the checks or a comparison): selected, and scrolled to, once.
+  // A row named in the address (from a comparison, a comment or the palette): selected, and scrolled to, once.
   const rows = scene?.rows;
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
@@ -928,7 +967,7 @@ function StoryBody(props: {
     query.delete("row");
     window.history.replaceState(null, "", `${window.location.pathname}${query.size > 0 ? `?${query.toString()}` : ""}`);
     requestAnimationFrame(() => window.document.getElementById(`row-${row.id}`)?.scrollIntoView({ block: "center" }));
-  }, [rows, showCommands, setShowCommands, setSelected]);
+  }, [rows, visit, showCommands, setShowCommands, setSelected]);
   const threadsOn = (blockId: string) => (sceneId === undefined ? [] : (threads.get(storyLineAnchor(sceneId, blockId)) ?? []));
   return (
     <div className="story">

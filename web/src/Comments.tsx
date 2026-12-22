@@ -13,8 +13,11 @@ import { projectThreadsTopic, type TeamComment, type TeamThread, type TeamThread
 import { Face } from "./Collab";
 import { Icon } from "./Icon";
 import { MentionField, PersonHover, ReactionBar, useReactions } from "./Notify";
+import type { Tree } from "./files";
 import { t } from "./i18n";
-import { Blankslate, FormDialog, RelativeTime, toast, toastError } from "./ui";
+import { lineReader, useProjectData } from "./projectData";
+import { placeOfAnchor, type StoryPlace } from "./routes";
+import { Blankslate, FormDialog, modKey, RelativeTime, toast, toastError } from "./ui";
 import type { TeamConnection } from "./socket";
 
 /** The anchor document for one story. */
@@ -27,30 +30,34 @@ export function storyLineAnchor(sceneId: string, blockId: string): string {
   return `${sceneId}/${blockId}`;
 }
 
+/** Every thread a list of them asks for, page by page until the end. */
+async function allThreads(connection: TeamConnection, ask: { project: string; document?: string }): Promise<TeamThread[]> {
+  const threads: TeamThread[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page += 1) {
+    const answer = await connection.call<{ threads: TeamThread[]; cursor?: string }>("threads.list", {
+      ...ask,
+      limit: 200,
+      ...(cursor === undefined ? {} : { before: cursor }),
+    });
+    threads.push(...answer.threads);
+    cursor = answer.cursor;
+    if (cursor === undefined) break;
+  }
+  return threads;
+}
+
 /** Every thread on one story, by line, kept current by the project's threads topic. */
 export function useStoryThreads(connection: TeamConnection, open: boolean, projectId: string, storyId: string | undefined) {
   const [threads, setThreads] = useState<ReadonlyMap<string, readonly TeamThread[]>>(new Map());
   const load = useCallback(async () => {
     if (storyId === undefined) return;
     const byLine = new Map<string, TeamThread[]>();
-    let cursor: string | undefined;
-    // Pages until the end: a story's threads, not the whole project's.
-    for (let page = 0; page < 50; page += 1) {
-      const answer = await connection
-        .call<{ threads: TeamThread[]; cursor?: string }>("threads.list", {
-          project: projectId,
-          document: storyDocumentAnchor(storyId),
-          limit: 200,
-          ...(cursor === undefined ? {} : { before: cursor }),
-        })
-        .catch(() => undefined);
-      if (answer === undefined) break;
-      for (const thread of answer.threads) {
-        const element = thread.anchor.element ?? "";
-        byLine.set(element, [...(byLine.get(element) ?? []), thread]);
-      }
-      cursor = answer.cursor;
-      if (cursor === undefined) break;
+    const answer = await allThreads(connection, { project: projectId, document: storyDocumentAnchor(storyId) }).catch(() => undefined);
+    if (answer === undefined) return;
+    for (const thread of answer) {
+      const element = thread.anchor.element ?? "";
+      byLine.set(element, [...(byLine.get(element) ?? []), thread]);
     }
     setThreads(byLine);
   }, [connection, projectId, storyId]);
@@ -122,6 +129,8 @@ export function pastePicture(projectId: string, setBody: (update: (body: string)
   };
 }
 
+const SEND_KEY = modKey("Enter");
+
 /** ⌘/Ctrl+Enter sends, the way GitHub's comment boxes do. */
 function sendOnModEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -130,7 +139,20 @@ function sendOnModEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
   }
 }
 
-function ThreadView({ connection, thread, canWrite, me }: { connection: TeamConnection; thread: TeamThread; canWrite: boolean; me: string | undefined }) {
+function ThreadView({
+  connection,
+  thread,
+  canWrite,
+  me,
+  about,
+}: {
+  connection: TeamConnection;
+  thread: TeamThread;
+  canWrite: boolean;
+  me: string | undefined;
+  /** What the thread is about, where that is not plain from what it is drawn beside. */
+  about?: ReactNode;
+}) {
   const [comments, setComments] = useState<readonly TeamComment[] | undefined>(undefined);
   const [body, setBody] = useState("");
   const targets = useMemo(() => (comments ?? []).filter((comment) => comment.deletedAt === undefined).map((comment) => comment.id), [comments]);
@@ -162,6 +184,7 @@ function ThreadView({ connection, thread, canWrite, me }: { connection: TeamConn
   const count = comments?.length ?? thread.comments;
   return (
     <section className={resolved ? "note-thread is-resolved" : "note-thread"}>
+      {about}
       <header className="note-thread-head">
         <span className="note-count">{resolved ? t("threadResolvedBy", { name: thread.resolvedBy ?? "?" }) : t("commentCount", { count: String(count) })}</span>
         {canWrite ? (
@@ -328,7 +351,7 @@ export function LineComments(props: {
               maxLength={16000}
             />
             <div className="note-reply-actions">
-              <span className="muted small">{t("sendHint")}</span>
+              <span className="muted small">{t("sendHint", { key: SEND_KEY })}</span>
               {threads.length > 0 ? (
                 <button type="button" className="btn btn-sm" onClick={() => setWriting(false)}>
                   {t("cancel")}
@@ -350,18 +373,34 @@ export function LineComments(props: {
   );
 }
 
+/** How many comments the page draws before it is asked for more; each reads its own thread. */
+const COMMENTS_SHOWN = 20;
+
 /**
- * The project's discussion: threads that hang on no line or page - a question for the whole
- * team, a decision to write down. Newest first, open ones before resolved ones.
+ * Every comment thread of the project: the ones on a story line, which say
+ * which line and open it, and the ones on nothing in particular - a question
+ * for the whole team, a decision to write down. Newest first, open ones before
+ * resolved ones.
  */
-export function ProjectDiscussion({ connection, open, projectId, canWrite, me }: { connection: TeamConnection; open: boolean; projectId: string; canWrite: boolean; me: string | undefined }) {
+export function ProjectComments(props: {
+  connection: TeamConnection;
+  open: boolean;
+  projectId: string;
+  tree: Tree | undefined;
+  canWrite: boolean;
+  me: string | undefined;
+  openPlace: (place: StoryPlace) => void;
+}) {
+  const { connection, open, projectId, tree, canWrite, me, openPlace } = props;
   const [threads, setThreads] = useState<readonly TeamThread[] | undefined>(undefined);
   const [showResolved, setShowResolved] = useState(false);
+  const [shown, setShown] = useState(COMMENTS_SHOWN);
   const [body, setBody] = useState("");
+  const data = useProjectData(projectId, tree);
+  const lineOf = useMemo(() => (data === undefined || data instanceof Error ? undefined : lineReader(data)), [data]);
   const load = useCallback(() => {
-    connection
-      .call<{ threads: TeamThread[] }>("threads.list", { project: projectId, projectWide: true, limit: 200 })
-      .then((answer) => setThreads(answer.threads))
+    allThreads(connection, { project: projectId })
+      .then(setThreads)
       .catch((caught: unknown) => {
         setThreads([]);
         toastError(caught);
@@ -383,12 +422,38 @@ export function ProjectDiscussion({ connection, open, projectId, canWrite, me }:
   const sorted = [...(threads ?? [])].sort((a, b) => b.updatedAt - a.updatedAt);
   const openThreads = sorted.filter((thread) => thread.status !== "resolved");
   const resolved = sorted.filter((thread) => thread.status === "resolved");
+  const card = (thread: TeamThread) => {
+    const place = placeOfAnchor(thread.anchor);
+    const line = place === undefined ? undefined : lineOf?.(place);
+    return (
+      <ThreadView
+        key={thread.id}
+        connection={connection}
+        thread={thread}
+        canWrite={canWrite}
+        me={me}
+        about={
+          place === undefined ? (
+            <span className="note-about muted">{t("commentsOnProject")}</span>
+          ) : line === undefined && lineOf !== undefined ? (
+            <span className="note-about muted">{t("commentsLineGone")}</span>
+          ) : (
+            <button className="note-about" type="button" title={t("commentsOpenLine")} onClick={() => openPlace(place)}>
+              <Icon name="book" size={14} />
+              <span className="note-about-scene">{line?.scene ?? "…"}</span>
+              <span className="note-about-line">{line?.text ?? ""}</span>
+            </button>
+          )
+        }
+      />
+    );
+  };
   return (
     <div className="discussion">
       <header className="discussion-head">
         <div>
-          <h2>{t("discussion")}</h2>
-          <p className="muted small">{t("discussionLead")}</p>
+          <h2>{t("comments")}</h2>
+          <p className="muted small">{t("commentsLead")}</p>
         </div>
         {canWrite ? (
           <button className="btn btn-primary btn-sm" onClick={() => setStarting(true)}>
@@ -408,7 +473,7 @@ export function ProjectDiscussion({ connection, open, projectId, canWrite, me }:
             onPaste={pastePicture(projectId, setBody)}
             maxLength={16000}
           />
-          <p className="muted small">{t("sendHint")}</p>
+          <p className="muted small">{t("sendHint", { key: SEND_KEY })}</p>
         </FormDialog>
       ) : null}
       {threads === undefined ? <p className="muted small">{t("loading")}</p> : null}
@@ -417,22 +482,22 @@ export function ProjectDiscussion({ connection, open, projectId, canWrite, me }:
           {canWrite ? t("discussionEmptyLead") : t("discussionReadOnly")}
         </Blankslate>
       ) : null}
-      <div className="discussion-list">
-        {openThreads.map((thread) => (
-          <ThreadView key={thread.id} connection={connection} thread={thread} canWrite={canWrite} me={me} />
-        ))}
-      </div>
+      <div className="discussion-list">{openThreads.slice(0, shown).map(card)}</div>
+      {openThreads.length > shown ? (
+        <button className="btn btn-sm" onClick={() => setShown((count) => count + COMMENTS_SHOWN)}>
+          {t("loadMore")}
+        </button>
+      ) : null}
       {resolved.length > 0 ? (
         <>
           <button className="btn btn-invisible btn-sm" onClick={() => setShowResolved((value) => !value)}>
             {t(showResolved ? "discussionHideResolved" : "discussionShowResolved", { count: String(resolved.length) })}
           </button>
-          {showResolved ? (
-            <div className="discussion-list">
-              {resolved.map((thread) => (
-                <ThreadView key={thread.id} connection={connection} thread={thread} canWrite={canWrite} me={me} />
-              ))}
-            </div>
+          {showResolved ? <div className="discussion-list">{resolved.slice(0, shown).map(card)}</div> : null}
+          {showResolved && resolved.length > shown ? (
+            <button className="btn btn-sm" onClick={() => setShown((count) => count + COMMENTS_SHOWN)}>
+              {t("loadMore")}
+            </button>
           ) : null}
         </>
       ) : null}

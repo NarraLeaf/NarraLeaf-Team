@@ -186,6 +186,20 @@ export function eachScene(data: ProjectData): { story: StoryData; scene: StorySc
   );
 }
 
+/** Reads a place out: the scene's name, and what its line says and who says it. Undefined for one that is gone. */
+export function lineReader(data: ProjectData): (place: { readonly storyId?: string; readonly sceneId: string; readonly rowId?: string }) => { scene: string; text: string } | undefined {
+  return ({ storyId, sceneId, rowId }) => {
+    const scene = data.stories.find((story) => (storyId === undefined || story.entry.id === storyId) && story.document.scenes[sceneId] !== undefined)?.document.scenes[sceneId];
+    if (scene === undefined) return undefined;
+    if (rowId === undefined) return { scene: scene.name, text: "" };
+    const row = scene.rows.find((candidate) => candidate.id === rowId);
+    if (row === undefined) return undefined;
+    if (!("text" in row)) return { scene: scene.name, text: "" };
+    const speaker = row.kind !== "dialogue" || row.speaker === undefined ? undefined : "name" in row.speaker ? row.speaker.name : data.characters.get(row.speaker.characterId)?.name;
+    return { scene: scene.name, text: speaker === undefined ? row.text : `${speaker}：${row.text}` };
+  };
+}
+
 /** Which scenes and rows use each asset; a scene's background counts as its own use. */
 export function assetUses(data: ProjectData): ReadonlyMap<string, readonly Place[]> {
   const uses = new Map<string, Place[]>();

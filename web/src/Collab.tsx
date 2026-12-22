@@ -876,7 +876,14 @@ export function useNotifications(connection: TeamConnection, state: ConnectionSt
 }
 
 /** Where a notification leads, as the shell routes it. */
-export type NotificationTarget = { readonly project?: string; readonly tab: string; readonly chat?: boolean };
+export type NotificationTarget = {
+  readonly project?: string;
+  readonly tab: string;
+  readonly chat?: boolean;
+  /** The comments it is about, which say what line they are on. */
+  readonly thread?: string;
+  readonly scene?: string;
+};
 
 export function notificationTarget(n: TeamNotification): NotificationTarget {
   if (n.ref?.startsWith("chat:") === true) return { ...(n.project === undefined ? {} : { project: n.project }), tab: "story", chat: true };
@@ -885,7 +892,13 @@ export function notificationTarget(n: TeamNotification): NotificationTarget {
   // A request waits in its project's settings, or the back office for leave to make projects; an answer lands on the project or the project list.
   if (n.kind === "access-requested") return n.project === undefined ? { tab: "admin" } : { project: n.project, tab: "settings" };
   if (n.kind === "access-decided") return n.project === undefined ? { tab: "projects" } : { project: n.project, tab: "overview" };
-  return { ...(n.project === undefined ? {} : { project: n.project }), tab: "story" };
+  const scene = n.ref?.startsWith("scene:") === true ? n.ref.slice("scene:".length) : undefined;
+  return {
+    ...(n.project === undefined ? {} : { project: n.project }),
+    tab: "story",
+    ...(scene === undefined ? {} : { scene }),
+    ...((n.kind === "mention" || n.kind === "reply") && n.ref !== undefined ? { thread: n.ref } : {}),
+  };
 }
 
 export function NotificationList({

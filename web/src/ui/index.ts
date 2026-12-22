@@ -3,4 +3,5 @@ export { confirmAction, Dialog, errorText, friendlyError, toast, toastError, UiH
 export { FormDialog } from "./FormDialog";
 export { SelectPanel, type SelectOption } from "./SelectPanel";
 export { Blankslate, Checkbox, CopyText, Flash, Hash, LinkRows, RelativeTime, SettingsLayout, Skeleton, Subhead, Switch, UnderlineNav, useOpenInView, type NavTab, type SettingsSection } from "./controls";
+export { modKey } from "./keys";
 export { ago } from "./time";

@@ -5133,3 +5133,12 @@ button.todo-due:hover { box-shadow: inset 0 0 0 1px var(--nl-control-border); }
 .setting-row .box-row-text { flex: 1 1 260px; }
 .setting-row-value { max-width: 360px; overflow-wrap: anywhere; }
 .setting-row form input, .setting-row .box-row-actions input { width: min(280px, 60vw); }
+
+/* ================================================= comments of a whole project */
+
+/* What a thread is about: the scene, then the line, and all of it opens the line. */
+.note-about { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; margin: 0 0 4px; padding: 0; border: 0; background: none; font-size: 12px; text-align: left; color: rgb(var(--nl-fg-muted)); }
+button.note-about { cursor: pointer; }
+button.note-about:hover .note-about-line { text-decoration: underline; }
+.note-about-scene { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-about-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgb(var(--nl-fg)); }

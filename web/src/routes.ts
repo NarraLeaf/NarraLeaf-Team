@@ -58,6 +58,45 @@ export type Route =
 
 const PLAIN_SCREENS = ["projects", "me", "todos", "notifications", "settings"] as const;
 
+/** A scene of a story, and the line in it when it is one line. */
+export interface StoryPlace {
+  readonly storyId?: string;
+  readonly sceneId: string;
+  readonly rowId?: string;
+}
+
+/** What the story page's address says to show, or undefined when it names no scene. */
+export function placeIn(search: string): StoryPlace | undefined {
+  const query = new URLSearchParams(search);
+  const sceneId = query.get("scene");
+  if (sceneId === null) return undefined;
+  const storyId = query.get("story");
+  const rowId = query.get("row");
+  return { sceneId, ...(storyId === null ? {} : { storyId }), ...(rowId === null ? {} : { rowId }) };
+}
+
+/** The query of an address with another place in it, or with none; what else it says is kept. */
+export function withPlace(search: string, place: StoryPlace | undefined): string {
+  const query = new URLSearchParams(search);
+  for (const key of ["story", "scene", "row"]) query.delete(key);
+  if (place?.storyId !== undefined) query.set("story", place.storyId);
+  if (place !== undefined) query.set("scene", place.sceneId);
+  if (place?.rowId !== undefined) query.set("row", place.rowId);
+  return query.size === 0 ? "" : `?${query.toString()}`;
+}
+
+/**
+ * The story line a comment hangs on. A comment written in Studio or here names
+ * its story as `story:<id>` and its line as `<scene>/<line>`; undefined for one
+ * on the whole project, or on something the story page cannot show.
+ */
+export function placeOfAnchor(anchor: { readonly document?: string; readonly element?: string }): StoryPlace | undefined {
+  if (anchor.document?.startsWith("story:") !== true) return undefined;
+  const storyId = anchor.document.slice("story:".length);
+  const [sceneId = "", rowId = ""] = (anchor.element ?? "").split("/");
+  return sceneId === "" || sceneId === "*" ? undefined : { storyId, sceneId, ...(rowId === "" ? {} : { rowId }) };
+}
+
 /** The screen an address names; one that names nothing is "not found", never quietly the home page. */
 export function routeOf(location: { readonly pathname: string; readonly search: string }): Route {
   const rest = location.pathname.replace(/^\/console\/?/, "").replace(/\/+$/, "");

@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { TOPIC_PROJECTS, type TeamProjectRole } from "@narraleaf/team-protocol";
+import { TOPIC_PROJECTS, type TeamProjectRole, type TeamThread } from "@narraleaf/team-protocol";
 
 import { currentSession, signOut, type ConsoleAccount, type ConsoleSession, type Watermark } from "./api";
 import { EnrollGate, ResetPage } from "./Security";
@@ -16,7 +16,8 @@ import { Authorize, Device } from "./OAuth";
 import { ProjectPage } from "./Project";
 import { Face, MyTodos, Notifications, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget } from "./Collab";
 import { Admin, ADMIN_PHRASE } from "./Admin";
-import { ADMIN_MENU, pathOf, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route } from "./routes";
+import { showPlace } from "./places";
+import { ADMIN_MENU, pathOf, placeOfAnchor, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route, type StoryPlace } from "./routes";
 import { PackageImportDialog } from "./PackageImport";
 import { Icon } from "./Icon";
 import { teamName, teamNameUnset, useLook, type TeamLook } from "./look";
@@ -25,7 +26,7 @@ import { Setup, SignIn, TeamMark } from "./SignIn";
 import { ShareView } from "./Builds";
 import { projectHue, TeamHome } from "./TeamHome";
 import { Palette, type PaletteItem } from "./Palette";
-import { Blankslate, Checkbox, Flash, RelativeTime, UiHost } from "./ui";
+import { Blankslate, Checkbox, Flash, modKey, RelativeTime, UiHost } from "./ui";
 import { UpgradedNotice } from "./updates";
 
 /** The team's mark, as the older screens ask for it. */
@@ -235,7 +236,27 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
   const nameUnset = teamNameUnset(rawName) && teamNameUnset(look.name);
   const openProject = (id: string, tab?: string) =>
     go({ screen: "project", id, tab: PROJECT_TABS.find((key) => key === tab) ?? "overview", revision: "head" });
-  const followNotification = (target: NotificationTarget) => {
+  const openPlace = (project: string, place: StoryPlace) => {
+    go({ screen: "project", id: project, tab: "story", revision: "head" });
+    showPlace(place);
+  };
+  const followNotification = async (target: NotificationTarget) => {
+    const project = target.project;
+    // A comment is told of by its thread, and the thread says which line it is on.
+    if (project !== undefined && target.thread !== undefined) {
+      const anchor = await connection
+        .call<{ thread: TeamThread }>("threads.get", { thread: target.thread, limit: 1 })
+        .then((answer) => answer.thread.anchor)
+        .catch(() => undefined);
+      const place = anchor === undefined ? undefined : placeOfAnchor(anchor);
+      if (place !== undefined) openPlace(project, place);
+      else openProject(project, "discussion");
+      return;
+    }
+    if (project !== undefined && target.scene !== undefined) {
+      openPlace(project, { sceneId: target.scene });
+      return;
+    }
     if (target.chat === true) {
       try {
         localStorage.setItem("nlteam.chatOpen", "1");
@@ -276,17 +297,12 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
       { id: `w:${project.id}`, icon: "workbench" as const, label: `${project.title ?? project.name} · ${t("enterWorkbench")}`, run: () => openProject(project.id, "story") },
     ]),
   ];
-  const openLine = (project: string, scene: string) => {
-    go({ screen: "project", id: project, tab: "story", revision: "head" });
-    window.history.replaceState(null, "", `${window.location.pathname}?scene=${encodeURIComponent(scene)}`);
-    window.dispatchEvent(new CustomEvent("nlteam:scene", { detail: scene }));
-  };
   const paletteView = palette ? (
     <Palette
       items={paletteItems}
       projects={projects}
       project={currentProject === undefined ? undefined : { id: currentProject.id, name: currentProject.name }}
-      openLine={openLine}
+      openLine={openPlace}
       close={() => setPalette(false)}
     />
   ) : null;
@@ -306,7 +322,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
       {route.screen === "me" ? <Profile connection={connection} state={state} account={account} /> : null}
       {route.screen === "todos" ? <MyTodos connection={connection} state={state} account={account} /> : null}
       {route.screen === "notFound" ? <NotFound home={() => go({ screen: "home" })} /> : null}
-      {route.screen === "notifications" ? <Notifications connection={connection} state={state} open={followNotification} /> : null}
+      {route.screen === "notifications" ? <Notifications connection={connection} state={state} open={(target) => void followNotification(target)} /> : null}
       {route.screen === "settings" ? <Settings connection={connection} state={state} section={route.section ?? "profile"} go={(section) => go({ screen: "settings", section })} /> : null}
       {route.screen === "projects" ? <Projects connection={connection} state={state} operator={account.operator} open={(id) => openProject(id)} /> : null}
       {route.screen === "project" ? (
@@ -364,7 +380,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
         <button className="side-search" onClick={() => setPalette(true)}>
           <Icon name="search" />
           <span className="side-link-text">{t("searchHint")}</span>
-          <kbd>⌘K</kbd>
+          <kbd>{modKey("K")}</kbd>
         </button>
         <div className="side-group">
           <SideLink icon="home" label="home" active={route.screen === "home"} onClick={() => go({ screen: "home" })} />

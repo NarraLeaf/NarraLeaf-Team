@@ -1,5 +1,5 @@
 /**
- * ⌘K: one box to go anywhere - a page, a project, and the scenes and lines of
+ * Ctrl+K, ⌘K on a Mac: one box to go anywhere - a page, a project, and the scenes and lines of
  * every story, found by what is said or who says it. Inside a project only its
  * own story is searched; outside one, every project the caller can read. Lines
  * are read once per page load, the first time the box opens.
@@ -11,6 +11,7 @@ import { CHARACTER_STORE_PATH, readCharacters, readStoryDocument, readStoryLibra
 import { fetchJson, fetchTree } from "./files";
 import { Icon, type IconName } from "./Icon";
 import { t } from "./i18n";
+import type { StoryPlace } from "./routes";
 
 export interface PaletteItem {
   readonly id: string;
@@ -23,7 +24,7 @@ export interface PaletteItem {
 interface Line {
   readonly project: string;
   readonly projectName: string;
-  readonly scene: string;
+  readonly place: StoryPlace;
   readonly sceneName: string;
   /** Empty for the scene itself. */
   readonly text: string;
@@ -56,8 +57,9 @@ function projectLines(project: PaletteProject): Promise<Line[]> {
         for (const id of document.order) {
           const scene = document.scenes[id];
           if (scene === undefined) continue;
-          const base = { project: project.id, projectName: project.name, scene: id, sceneName: scene.name };
-          lines.push({ ...base, text: "", speaker: "" });
+          const base = { project: project.id, projectName: project.name, sceneName: scene.name };
+          const place = { storyId: story.id, sceneId: id };
+          lines.push({ ...base, place, text: "", speaker: "" });
           for (const row of scene.rows) {
             if (!("text" in row) || row.text === "") continue;
             const who = "speaker" in row ? row.speaker : undefined;
@@ -69,7 +71,7 @@ function projectLines(project: PaletteProject): Promise<Line[]> {
                   : "name" in who
                     ? String(who.name)
                     : "";
-            lines.push({ ...base, text: row.text, speaker });
+            lines.push({ ...base, place: { ...place, rowId: row.id }, text: row.text, speaker });
           }
         }
       }
@@ -91,7 +93,7 @@ export function Palette({
   /** Every project the caller can read, searched when not inside one. */
   projects: readonly PaletteProject[];
   project?: PaletteProject | undefined;
-  openLine: (project: string, scene: string) => void;
+  openLine: (project: string, place: StoryPlace) => void;
   close: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -128,7 +130,7 @@ export function Palette({
           ? line.sceneName.toLowerCase().includes(q)
           : line.text.toLowerCase().includes(q) || (line.speaker !== "" && line.speaker.toLowerCase().includes(q));
       if (!hit) continue;
-      const key = `${line.project}:${line.scene}:${line.speaker}:${line.text}`;
+      const key = `${line.project}:${line.place.sceneId}:${line.speaker}:${line.text}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const where = line.text === "" ? t("paletteScene") : line.sceneName;
@@ -137,7 +139,7 @@ export function Palette({
         icon: line.text === "" ? "book" : "chat",
         label: line.text === "" ? line.sceneName : line.speaker === "" ? line.text : `${line.speaker}：${line.text}`,
         hint: many ? `${line.projectName} · ${where}` : where,
-        run: () => openLine(line.project, line.scene),
+        run: () => openLine(line.project, line.place),
       });
       if (fromStory.length >= 30) break;
     }
