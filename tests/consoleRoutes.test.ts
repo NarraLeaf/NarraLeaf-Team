@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { pathOf, routeOf } from "../web/src/routes.js";
+import { pathOf, routeOf, WORKBENCH_MENU, WORKBENCH_TABS } from "../web/src/routes.js";
 
 const at = (path: string) => {
   const url = new URL(path, "https://team.test");
@@ -26,5 +26,13 @@ describe("the console's addresses", () => {
     for (const path of ["/console/", "/console/projects", "/console/admin", "/console/admin/backups", "/console/settings/security", "/console/p/demo/history", "/console/p/demo/progress/voice", "/console/p/demo/compare/a...b", "/console/p/demo/story?rev=abc"]) {
       expect(pathOf(at(path))).toBe(path);
     }
+  });
+});
+
+describe("pages with an address and no menu entry", () => {
+  it("opens blueprints by address, and does not list them in the workbench", () => {
+    expect(at("/console/p/demo/blueprints")).toMatchObject({ screen: "project", tab: "blueprints" });
+    expect(WORKBENCH_TABS).toContain("blueprints");
+    expect(WORKBENCH_MENU).not.toContain("blueprints");
   });
 });

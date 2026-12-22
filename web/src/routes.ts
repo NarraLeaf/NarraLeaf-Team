@@ -17,6 +17,8 @@ export const PROJECT_TABS: readonly ProjectTab[] = ["overview", "discussion", "s
 export const PROJECT_MENU: readonly ProjectTab[] = ["overview", "discussion", "history", "reviews", "progress", "builds"];
 /** Drawn in the workbench, Studio's layout, read-only. */
 export const WORKBENCH_TABS: readonly ProjectTab[] = ["story", "blueprints", "assets", "todos"];
+/** What the workbench's own strip lists. Blueprints open by address, and beside each other when two versions are compared. */
+export const WORKBENCH_MENU: readonly ProjectTab[] = ["story", "assets", "todos"];
 export const PROJECT_SETTINGS_SECTIONS: readonly ProjectSettingsSection[] = ["general", "members", "requests", "shares", "webhooks"];
 export const PROGRESS_SECTIONS: readonly ProgressSection[] = ["stats", "localization", "glossary", "voice", "roadmap", "templates"];
 /** The server pages' menu, in the groups its rules separate. */

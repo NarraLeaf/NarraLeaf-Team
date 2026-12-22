@@ -50,7 +50,7 @@ import { CallError, type TeamConnection, type ConnectionState } from "./socket";
 import { ActionMenu, Blankslate, Checkbox, Flash, SelectPanel, toast, useOpenInView } from "./ui";
 import { BuildsPage } from "./Builds";
 import { ProgressPage } from "./Progress";
-import { PROGRESS_SECTIONS, PROJECT_MENU, PROJECT_SETTINGS_SECTIONS, WORKBENCH_TABS, type ProjectSection, type ProjectTab } from "./routes";
+import { PROGRESS_SECTIONS, PROJECT_MENU, PROJECT_SETTINGS_SECTIONS, WORKBENCH_MENU, WORKBENCH_TABS, type ProjectSection, type ProjectTab } from "./routes";
 import { ComparePage, placeText } from "./Insight";
 import { assetUses, eachScene, useProjectData, type Place } from "./projectData";
 import { ApprovalControl, assetTarget, LockControl, MilestonePlan, sceneTarget, useApprovals, useLocks } from "./Review";
@@ -520,7 +520,7 @@ function Workbench(props: {
             <Icon name="grid" size={18} />
             <span className="wb-activity-label">{t("tabOverview")}</span>
           </button>
-          {WORKBENCH_TABS.map((key) => (
+          {WORKBENCH_MENU.map((key) => (
             <button
               key={key}
               className={tab === key ? "wb-activity-item active" : "wb-activity-item"}
