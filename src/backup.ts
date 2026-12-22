@@ -22,6 +22,7 @@ import type { Writable } from "node:stream";
 import { attachmentsDir, buildsDir } from "./collab/builds.js";
 import type { HousekeepingJob } from "./identity/housekeeping.js";
 import { BACKUP_EVERY_HOURS, BACKUP_KEEP, policyNumber } from "./identity/policy.js";
+import { readSetting, writeSetting } from "./identity/settings.js";
 import { extractTarGz, fileBody, writeTarGz, writeTarGzFile, type TarEntry } from "./tar.js";
 import { VERSION } from "./version.js";
 
@@ -179,6 +180,34 @@ export async function pruneBackups(root: string, keep: number): Promise<number> 
   return removed;
 }
 
+/** Where the outcome of the last scheduled backup is kept: a row of its own in `settings`, no setting anybody writes. */
+const LAST_SCHEDULED_KEY = "backup.last_scheduled";
+
+/** How the last backup the schedule took went: when, and why it failed if it did. */
+export interface ScheduledBackup {
+  readonly at: number;
+  readonly error?: string;
+}
+
+/**
+ * How the last scheduled backup went, or undefined before the first.
+ *
+ * Kept in the database rather than in the process, so that a server restarted
+ * after a failure still says so. A schedule that fails is otherwise a line in a
+ * log beside a page that says backups are being taken.
+ */
+export function lastScheduledBackup(database: DatabaseSync): ScheduledBackup | undefined {
+  const stored = readSetting(database, LAST_SCHEDULED_KEY);
+  if (stored === undefined) return undefined;
+  try {
+    const read = JSON.parse(stored) as { at?: unknown; error?: unknown };
+    if (typeof read.at !== "number") return undefined;
+    return { at: read.at, ...(typeof read.error === "string" ? { error: read.error } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
 /** The housekeeping job: a backup when `backup.every_hours` says one is due, then pruning. */
 export function backupJob(root: string, log?: (line: string) => void): HousekeepingJob {
   let running = false;
@@ -192,9 +221,15 @@ export function backupJob(root: string, log?: (line: string) => void): Housekeep
       if (newest !== undefined && now - newest.createdAt < hours * 3_600_000 - 5 * 60_000) return;
       const made = await createBackup(root, database, now);
       const removed = await pruneBackups(root, policyNumber(database, BACKUP_KEEP));
+      writeSetting(database, LAST_SCHEDULED_KEY, JSON.stringify({ at: now }), now);
       log?.(`team: scheduled backup ${made.name} (${made.size} bytes)${removed > 0 ? `, removed ${removed} old` : ""}`);
     } catch (error) {
       log?.(`team: scheduled backup failed: ${message(error)}`);
+      try {
+        writeSetting(database, LAST_SCHEDULED_KEY, JSON.stringify({ at: now, error: message(error).slice(0, 500) }), now);
+      } catch {
+        // The database is what failed: the line above says so, and what it threw goes on to the caller.
+      }
       throw error;
     } finally {
       running = false;
