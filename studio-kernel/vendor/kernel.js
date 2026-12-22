@@ -1,6 +1,6 @@
 // Generated from NarraLeaf Studio's src/shared/authority/kernel.ts by scripts/vendor-studio.mjs. Do not edit it by hand.
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/appTag.ts
+// src/shared/types/appTag.ts
 var APP_TAG_SCHEMA_VERSION = 1;
 var APP_TAG_ID_RELEASE = "main";
 var LEGACY_APP_TAG_ID_RELEASE = "release";
@@ -192,7 +192,7 @@ function normalizeAppTagDocument(document) {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/assetSet.ts
+// src/shared/types/assetSet.ts
 var ASSET_SET_SCHEMA_VERSION = 1;
 var ASSET_AXIS_RESIDENCY_ORDER = Object.freeze({
   build: 0,
@@ -350,11 +350,11 @@ function migrateProjectAssetSetDocument(raw) {
   return normalizeProjectAssetSets(raw);
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/document.ts
+// src/shared/types/story/document.ts
 var STORY_LIBRARY_INDEX_SCHEMA_VERSION = 2;
 var STORY_DOCUMENT_SCHEMA_VERSION = 32;
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/sceneLayers.ts
+// src/shared/types/story/sceneLayers.ts
 var STORY_LAYER_FOLLOW_MAX = 2;
 var STORY_LAYER_DISTANCE_MIN = 1 / STORY_LAYER_FOLLOW_MAX;
 function clampLayerFollow(value, min = 0, max = STORY_LAYER_FOLLOW_MAX) {
@@ -454,12 +454,12 @@ function rebindSceneLayerIds(value, rebind) {
   return changed ? next : value;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/displayableTarget.ts
+// src/shared/types/story/displayableTarget.ts
 function normalizeStageObjectName(value) {
   return value?.trim() || "object";
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/order.ts
+// src/shared/types/story/order.ts
 function listSceneBlocksInDocumentOrder(scene, options) {
   if (!scene) {
     return [];
@@ -518,12 +518,12 @@ function deriveUnassignedSceneIds(document) {
   return listSceneIdsInDocumentOrder(document).filter((sceneId) => !claimed.has(sceneId));
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/story/sceneRuntimeName.ts
+// src/shared/types/story/sceneRuntimeName.ts
 function sceneRuntimeName(scene) {
   return scene.runtimeName || scene.name || scene.id;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/error.ts
+// src/shared/utils/error.ts
 var RendererError = class extends Error {
   /**
    * `options` is forwarded so a re-throw can keep the original as its `cause`.
@@ -540,7 +540,7 @@ var RendererError = class extends Error {
   }
 };
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/recordKeys.ts
+// src/shared/utils/recordKeys.ts
 function ownEntry(map, key) {
   if (map === null || map === void 0 || typeof key !== "string" || !Object.hasOwn(map, key)) {
     return void 0;
@@ -554,7 +554,7 @@ function defineEntry(map, key, value) {
   Object.defineProperty(map, key, { value, enumerable: true, configurable: true, writable: true });
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/storyId.ts
+// src/shared/utils/storyId.ts
 var STORY_UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isValidStoryId(value) {
   return typeof value === "string" && STORY_UUID_V4_PATTERN.test(value);
@@ -565,7 +565,7 @@ function assertValidStoryId(value, label = "Story id") {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/storyTime.ts
+// src/shared/utils/storyTime.ts
 var MS_PER_SECOND = 1e3;
 function storyMsToSeconds(ms) {
   return Math.round(ms) / MS_PER_SECOND;
@@ -577,7 +577,7 @@ function formatStorySecondsValue(ms) {
   return String(storyMsToSeconds(ms));
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/migrateStoryDocument.ts
+// src/shared/story/migrateStoryDocument.ts
 var CANONICAL_STORY_COMMAND_SPELLING = {
   command: (_commandId, token) => token,
   param: (_commandId, param) => param,
@@ -989,7 +989,7 @@ function transitionRefKey(block) {
   return action === "setBackground" || action === "character" || action === "image" ? "transition" : null;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/normalizeStoryDocument.ts
+// src/shared/story/normalizeStoryDocument.ts
 function assertSupportedStoryDocument(document) {
   if (document.schemaVersion > STORY_DOCUMENT_SCHEMA_VERSION) {
     throw new StoryDocumentTooNewError(document.schemaVersion, STORY_DOCUMENT_SCHEMA_VERSION);
@@ -1161,7 +1161,7 @@ function normalizeOptionalNonNegativeNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/storyModel.ts
+// src/shared/story/storyModel.ts
 function createEmptyStoryLibraryIndex(now) {
   return {
     schemaVersion: STORY_LIBRARY_INDEX_SCHEMA_VERSION,
@@ -1451,7 +1451,7 @@ function setRowsSpeakerName(document, rows, speakerName) {
   return edits;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/story/applyStoryOp.ts
+// src/shared/story/applyStoryOp.ts
 function applyStoryOpToDocument(document, op, context) {
   const { now } = context;
   switch (op.op) {
@@ -1728,7 +1728,7 @@ function sceneOrThrow(document, sceneId) {
   return scene;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/canonicalJson.ts
+// src/shared/documents/canonicalJson.ts
 var CanonicalJsonError = class extends Error {
   /** Where the offending value sits, e.g. `stories[2].updatedAt`. */
   jsonPath;
@@ -1866,7 +1866,7 @@ function constructorNameOf(value) {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/uiGraphParts.ts
+// src/shared/live/uiGraphParts.ts
 function applyUIGraphParts(document, parts) {
   const blueprintDocument = document.blueprintDocument;
   if (parts.blueprints) {
@@ -1966,7 +1966,7 @@ function uiGraphPartsNodes(parts) {
   return refs;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/uiParts.ts
+// src/shared/live/uiParts.ts
 function applyUIParts(document, parts) {
   if (parts.elements) {
     writeRecordMap(document.elements, parts.elements);
@@ -2067,7 +2067,7 @@ function recordsById(list) {
   return index;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/ops.ts
+// src/shared/live/ops.ts
 function opBlockIds(op) {
   switch (op.op) {
     case "insert-block":
@@ -2235,7 +2235,7 @@ function opClaimKeys(op) {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/documentPath.ts
+// src/shared/documents/documentPath.ts
 var DocumentPathError = class extends Error {
   constructor(message) {
     super(message);
@@ -2356,7 +2356,7 @@ function literalMatchesParameter(text2, parameter) {
   return text2.startsWith(parameter.prefix) && text2.endsWith(parameter.suffix) && text2.length > parameter.prefix.length + parameter.suffix.length;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/registry.ts
+// src/shared/documents/registry.ts
 var DocumentRegistrationError = class extends Error {
   constructor(message) {
     super(message);
@@ -2482,7 +2482,7 @@ function selectPattern(kind, patterns, parameters) {
 }
 var defaultRegistry = new DocumentRegistry();
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/parseHelpers.ts
+// src/shared/documents/specs/parseHelpers.ts
 function isJsonObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2527,7 +2527,7 @@ function describe(value) {
   return `a ${typeof value}`;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/diff.ts
+// src/shared/documents/diff.ts
 function countDocumentChanges(changes) {
   let count = 0;
   for (const change2 of changes) {
@@ -2576,7 +2576,7 @@ function buildDocumentDiff(changes, options) {
   };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/diffHelpers.ts
+// src/shared/documents/specs/diffHelpers.ts
 function sameJsonValue(a, b) {
   if (Object.is(a, b)) {
     return true;
@@ -2669,7 +2669,7 @@ function change(path, kind, key, options = {}) {
   };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyDiff.ts
+// src/shared/documents/specs/storyDiff.ts
 var LABEL = {
   renamed: "documentDiff.story.renamed",
   documentField: "documentDiff.story.documentField",
@@ -2922,12 +2922,12 @@ function presence(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/isRecord.ts
+// src/shared/utils/isRecord.ts
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/mergeHelpers.ts
+// src/shared/documents/specs/mergeHelpers.ts
 function side(present, value) {
   return present ? { present: true, value } : { present: false };
 }
@@ -3063,7 +3063,7 @@ function stampOf(record, key) {
   return isRecord(record) ? record[key] : void 0;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyMerge3.ts
+// src/shared/documents/specs/storyMerge3.ts
 var LABEL2 = {
   renamed: "documentDiff.story.renamed",
   documentField: "documentDiff.story.documentField",
@@ -3386,7 +3386,7 @@ function orderedSceneIds2(document) {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/story.ts
+// src/shared/documents/specs/story.ts
 var STORY_DOCUMENT_PATH = "editor/story/stories/<storyId>/storydoc.json";
 var STORY_DOCUMENT_PATTERN = compileDocumentPathPattern(STORY_DOCUMENT_PATH);
 var storyDocumentSpec = defineDocumentSpec({
@@ -3491,7 +3491,7 @@ function describe2(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyIndex.ts
+// src/shared/documents/specs/storyIndex.ts
 var STORY_INDEX_DOCUMENT_PATH = "editor/story/index.json";
 var storyIndexSpec = defineDocumentSpec({
   kind: "story-index",
@@ -3635,7 +3635,7 @@ function describe3(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/types.ts
+// src/shared/documents/types.ts
 var DocumentCorruptError = class extends Error {
   kind;
   path;
@@ -3653,7 +3653,7 @@ var DocumentCorruptError = class extends Error {
   }
 };
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/authority/storyFiles.ts
+// src/shared/authority/storyFiles.ts
 var STORY_LIBRARY_PATH = STORY_INDEX_DOCUMENT_PATH;
 function storyDocumentPath(storyId) {
   return storyDocumentRelativePath(storyId);
@@ -3703,7 +3703,7 @@ function jsonOf(text2, kind, path) {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/config.ts
+// src/shared/live/config.ts
 function insertLiveRecordBefore(list, entry, beforeId) {
   const index = beforeId === void 0 ? -1 : list.findIndex((item) => item.id === beforeId);
   if (index < 0) {
@@ -3714,7 +3714,7 @@ function insertLiveRecordBefore(list, entry, beforeId) {
   return next;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/blobs.ts
+// src/shared/live/blobs.ts
 function bundlePathIsInside(path) {
   if (path === "" || path.length > 512) {
     return false;
@@ -3746,7 +3746,7 @@ function isLiveAssetBytePart(part) {
   return (path === null || typeof path === "string") && typeof transferId === "string" && typeof size === "number" && Number.isFinite(size) && size >= 0 && typeof digest === "string";
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/appTags.ts
+// src/shared/documents/specs/appTags.ts
 var APP_TAGS_DOCUMENT_PATH = "editor/app-tags.json";
 var appTagsSpec = defineDocumentSpec({
   kind: "app-tags",
@@ -3850,7 +3850,7 @@ function presence2(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/assetGroups.ts
+// src/shared/documents/specs/assetGroups.ts
 var ASSET_GROUPS_DOCUMENT_PATH = "assets/assets.groups.<category>.json";
 var ASSET_GROUPS_PATTERN = compileDocumentPathPattern(ASSET_GROUPS_DOCUMENT_PATH);
 var assetGroupsSpec = defineDocumentSpec({
@@ -3885,7 +3885,7 @@ var assetGroupsSpec = defineDocumentSpec({
   })
 });
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/assetSets.ts
+// src/shared/documents/specs/assetSets.ts
 var ASSET_SETS_DOCUMENT_PATH = "editor/asset-sets.json";
 var assetSetsSpec = defineDocumentSpec({
   kind: "asset-sets",
@@ -3906,7 +3906,7 @@ var assetSetsSpec = defineDocumentSpec({
   })
 });
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/assetsMetadata.ts
+// src/shared/documents/specs/assetsMetadata.ts
 var ASSETS_METADATA_DOCUMENT_PATH = "assets/assets.metadata.<type>.json";
 var ASSETS_METADATA_PATTERN = compileDocumentPathPattern(ASSETS_METADATA_DOCUMENT_PATH);
 var LABEL5 = {
@@ -4024,7 +4024,7 @@ function byNameThenPath(a, b) {
   return leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/audioTrack.ts
+// src/shared/types/audioTrack.ts
 var AUDIO_TRACK_SCHEMA_VERSION = 2;
 var AUDIO_TRACK_ID_BGM = "bgm";
 var AUDIO_TRACK_ID_SOUND = "sound";
@@ -4208,7 +4208,7 @@ var CHANNEL_PREFERENCE_KEY = Object.freeze({
   voice: "voiceVolume"
 });
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/audioTracks.ts
+// src/shared/documents/specs/audioTracks.ts
 var AUDIO_TRACKS_DOCUMENT_PATH = "editor/audio-tracks.json";
 var audioTracksSpec = defineDocumentSpec({
   kind: "audio-tracks",
@@ -4317,7 +4317,7 @@ function sharedOrder2(source, other) {
   return source.tracks.map((track) => track.id).filter((id) => known.has(id));
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/localization.ts
+// src/shared/types/localization.ts
 var LOCALIZATION_DOCUMENT_SCHEMA_VERSION = 1;
 var LOCALE_CODE_PATTERN = /^[A-Za-z0-9-]{1,35}$/;
 function isValidLocaleCode(code) {
@@ -4394,7 +4394,7 @@ function normalizeLocalizationKeysDocument(value) {
   return document;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/typography.ts
+// src/shared/types/typography.ts
 var PROJECT_FONT_STACK_MAX = 16;
 function normalizeProjectFontStack(raw) {
   const source = Array.isArray(raw) ? raw : [];
@@ -4445,7 +4445,7 @@ function readLocales(raw) {
   return locales;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/brand.ts
+// src/shared/types/brand.ts
 var BRAND_SCHEMA_VERSION = 3;
 function seedColor(id, value) {
   return Object.freeze({ id, value, builtin: true });
@@ -4556,7 +4556,7 @@ function migrateProjectBrandDocument(raw) {
   };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/brand.ts
+// src/shared/documents/specs/brand.ts
 var BRAND_DOCUMENT_PATH = "editor/brand.json";
 var brandSpec = defineDocumentSpec({
   kind: "brand",
@@ -4626,7 +4626,7 @@ function diffBrand(base, head, options) {
   return buildDocumentDiff(rows, { tier: "semantic", limit: options.limit });
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/characterAppearanceKinds.ts
+// src/shared/utils/characterAppearanceKinds.ts
 var PUPPET_APPEARANCE_KINDS = ["puppet", "live2d", "spine"];
 var CHARACTER_APPEARANCE_KINDS = [
   "preset",
@@ -4640,12 +4640,12 @@ function isPuppetAppearanceKind(value) {
   return PUPPET_APPEARANCE_KINDS.includes(value);
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/character/model.ts
+// src/shared/types/character/model.ts
 function isPuppetAppearance(appearance) {
   return isPuppetAppearanceKind(appearance?.kind);
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/characters/characterStoreModel.ts
+// src/shared/characters/characterStoreModel.ts
 var CHARACTER_STORE_VERSION = 2;
 function isNewerCharacterStore(version) {
   return typeof version === "number" && Number.isFinite(version) && version > CHARACTER_STORE_VERSION;
@@ -4664,7 +4664,7 @@ function findUnreadableCharacterAppearance(characters) {
   return null;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/charactersDiff.ts
+// src/shared/documents/specs/charactersDiff.ts
 var LABEL8 = {
   castOrder: "documentDiff.characters.castOrder",
   added: "documentDiff.characters.added",
@@ -4981,7 +4981,7 @@ function byNameThenPath2(a, b) {
   return leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/characters.ts
+// src/shared/documents/specs/characters.ts
 var CHARACTER_STORE_DOCUMENT_PATH = "editor/services/character.json";
 var charactersSpec = defineDocumentSpec({
   kind: "characters",
@@ -5031,7 +5031,7 @@ function describe4(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/dictionary.ts
+// src/shared/types/dictionary.ts
 var PROJECT_DICTIONARY_SCHEMA_VERSION = 2;
 var DEFAULT_DICTIONARY_OPTIONS = {
   suggestReadings: true,
@@ -5144,7 +5144,7 @@ function migrateProjectDictionaryDocument(raw) {
   };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/dictionary.ts
+// src/shared/documents/specs/dictionary.ts
 var DICTIONARY_DOCUMENT_PATH = "editor/dictionary.json";
 var dictionarySpec = defineDocumentSpec({
   kind: "dictionary",
@@ -5230,7 +5230,7 @@ function presence5(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/dlc.ts
+// src/shared/types/dlc.ts
 var DLC_SCHEMA_VERSION = 1;
 var DLC_ID_MAX_LENGTH = 48;
 var DLC_ID_PATTERN = /^[a-z][a-z0-9_-]*$/;
@@ -5285,7 +5285,7 @@ function migrateProjectDlcDocument(raw) {
   };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/dlc.ts
+// src/shared/documents/specs/dlc.ts
 var DLC_DOCUMENT_PATH = "editor/dlc.json";
 var dlcSpec = defineDocumentSpec({
   kind: "dlc",
@@ -5306,7 +5306,7 @@ var dlcSpec = defineDocumentSpec({
   })
 });
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/localization.ts
+// src/shared/documents/specs/localization.ts
 var LOCALIZATION_DOCUMENT_PATH = "editor/localization/<locale>.json";
 var LOCALIZATION_DOCUMENT_PATTERN = compileDocumentPathPattern(LOCALIZATION_DOCUMENT_PATH);
 var LABEL10 = {
@@ -5405,7 +5405,7 @@ function presence6(base, head) {
   return head === void 0 ? "removed" : "changed";
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/localizationKeys.ts
+// src/shared/documents/specs/localizationKeys.ts
 var LOCALIZATION_KEYS_DOCUMENT_PATH = "editor/localization/keys.json";
 var localizationKeysSpec = defineDocumentSpec({
   kind: "localization-keys",
@@ -5443,7 +5443,7 @@ function merge3LocalizationKeys(base, mine, theirs) {
   };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/widgetInheritance.ts
+// src/shared/types/ui-editor/widgetInheritance.ts
 var WIDGET_TYPE_PARENTS = {
   "nl.dialog.sentence": "nl.text",
   "nl.nvl.texts": "nl.text",
@@ -5481,19 +5481,19 @@ function listWidgetTypesOf(base) {
   return types;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/list.ts
+// src/shared/types/ui-editor/list.ts
 var UI_LIST_LIKE_WIDGET_TYPES = listWidgetTypesOf("nl.list");
 var UI_LIST_SCROLL_METRICS_AT_REST = Object.freeze({ offset: 0, maxOffset: 0, progress: 1 });
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/document.ts
+// src/shared/types/ui-editor/document.ts
 var UI_DOCUMENT_SCHEMA_VERSION = 14;
 var UI_PARENT_CAPABLE_ELEMENT_TYPES = /* @__PURE__ */ new Set(["nl.root", "nl.container", "nl.button", "nl.slider", "nl.switch", ...UI_LIST_LIKE_WIDGET_TYPES]);
 var UI_USER_CHILD_PARENT_ELEMENT_TYPES = /* @__PURE__ */ new Set(["nl.root", "nl.container", "nl.button", ...UI_LIST_LIKE_WIDGET_TYPES]);
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/constants/ui-editor.ts
+// src/shared/constants/ui-editor.ts
 var MAIN_APP_SURFACE_ID = "narraleaf-studio:main-surface";
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/entrySurface.ts
+// src/shared/types/ui-editor/entrySurface.ts
 function resolveEntrySurface(document) {
   const pages = (document?.surfaces ?? []).filter(isAppSurface);
   const named = typeof document?.entrySurfaceId === "string" && document.entrySurfaceId ? pages.find((surface) => surface.id === document.entrySurfaceId) : void 0;
@@ -5503,7 +5503,7 @@ function isAppSurface(surface) {
   return surface.kind === "appSurface";
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiDocumentDiff.ts
+// src/shared/documents/specs/uiDocumentDiff.ts
 var LABEL12 = {
   renamed: "documentDiff.uiDocument.renamed",
   entryPage: "documentDiff.uiDocument.entryPage",
@@ -5852,7 +5852,7 @@ var RankedRows = class {
   }
 };
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiDocument.ts
+// src/shared/documents/specs/uiDocument.ts
 var UI_DOCUMENT_PATH = "editor/ui/uidoc.json";
 var uiDocumentSpec = defineDocumentSpec({
   kind: "ui-document",
@@ -5906,13 +5906,13 @@ function describe5(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/blueprint/schema.ts
+// src/shared/types/blueprint/schema.ts
 var BLUEPRINT_DOCUMENT_SCHEMA_VERSION = 14;
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/ui-editor/graph.ts
+// src/shared/types/ui-editor/graph.ts
 var UI_GRAPH_DOCUMENT_SCHEMA_VERSION = 2;
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiGraphsDiff.ts
+// src/shared/documents/specs/uiGraphsDiff.ts
 var LABEL13 = {
   ownerRecord: "documentDiff.uiGraphs.ownerRecord",
   blueprintAdded: "documentDiff.uiGraphs.blueprintAdded",
@@ -6245,7 +6245,7 @@ function declaredOrder(graphs, orderKey, shared) {
   return Array.isArray(declared) ? declared.filter((id) => typeof id === "string" && shared.has(id)) : [];
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/uiGraphs.ts
+// src/shared/documents/specs/uiGraphs.ts
 var UI_GRAPHS_DOCUMENT_PATH = "editor/ui/uigraphs.json";
 var uiGraphsSpec = defineDocumentSpec({
   kind: "ui-graphs",
@@ -6292,10 +6292,10 @@ function describe6(value) {
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/variables/registry.ts
+// src/shared/types/variables/registry.ts
 var VARIABLE_REGISTRY_SCHEMA_VERSION = 2;
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/variables/variableRegistryModel.ts
+// src/shared/variables/variableRegistryModel.ts
 function normalizePersistentValueType(valueType) {
   return valueType === "boolean" || valueType === "number" || valueType === "string" ? valueType : "json";
 }
@@ -6337,7 +6337,7 @@ function migrateVariableRegistryToLatest(raw) {
   };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/variables.ts
+// src/shared/documents/specs/variables.ts
 var VARIABLE_REGISTRY_DOCUMENT_PATH = "editor/variables.json";
 var variableRegistrySpec = defineDocumentSpec({
   kind: "variables",
@@ -6435,7 +6435,7 @@ function diffVariableRegistry(base, head, options) {
   return buildDocumentDiff(rows, { tier: "semantic", limit: options.limit });
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/voice.ts
+// src/shared/types/voice.ts
 var VOICE_DOCUMENT_SCHEMA_VERSION = 1;
 function createEmptyVoiceDocument(locale) {
   return {
@@ -6472,7 +6472,7 @@ function normalizeVoiceDocument(value, locale) {
   return document;
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/voice.ts
+// src/shared/documents/specs/voice.ts
 var VOICE_DOCUMENT_PATH = "editor/voice/<locale>.json";
 var VOICE_DOCUMENT_PATTERN = compileDocumentPathPattern(VOICE_DOCUMENT_PATH);
 var voiceDocumentSpec = defineDocumentSpec({
@@ -6492,7 +6492,7 @@ var voiceDocumentSpec = defineDocumentSpec({
   })
 });
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/sharedDocuments.ts
+// src/shared/live/sharedDocuments.ts
 function liveDocumentPath(document) {
   switch (document.doc) {
     case "story":
@@ -6530,7 +6530,7 @@ function liveDocumentPath(document) {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/live/characterSweep.ts
+// src/shared/live/characterSweep.ts
 function sweepSpeakerName(stories, characterId, speakerName) {
   const touched = [];
   for (const { storyId, rows } of located(stories, characterId)) {
@@ -6606,10 +6606,10 @@ function read(stories, storyId) {
   }
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/utils/atomicWriteTemp.ts
+// src/shared/utils/atomicWriteTemp.ts
 var ATOMIC_WRITE_TEMP_PATTERN = /\.nltmp$/;
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/vcs/workingSet.ts
+// src/shared/vcs/workingSet.ts
 var ROOT_EXCLUDED_DIRECTORIES = [
   /** Build output. */
   "dist",
@@ -6685,7 +6685,7 @@ function splitRelative(repositoryRelativePath) {
   return repositoryRelativePath.split(/[\\/]+/).filter((segment) => segment.length > 0 && segment !== ".");
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/types/storyComments.ts
+// src/shared/types/storyComments.ts
 var STORY_COMMENTS_SCHEMA_VERSION = 1;
 var STORY_COMMENT_EXCERPT_MAX = 120;
 function isRecord2(value) {
@@ -6778,7 +6778,7 @@ function normalizeStoryCommentsDocument(raw) {
   return { schemaVersion: STORY_COMMENTS_SCHEMA_VERSION, threads };
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/documents/specs/storyComments.ts
+// src/shared/documents/specs/storyComments.ts
 var STORY_COMMENTS_DOCUMENT_PATH = "editor/story-comments.json";
 var storyCommentsSpec = defineDocumentSpec({
   kind: "story-comments",
@@ -6798,7 +6798,7 @@ var storyCommentsSpec = defineDocumentSpec({
   })
 });
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/authority/project.ts
+// src/shared/authority/project.ts
 function isHeldFile(value) {
   return typeof value === "object" && value !== null && value.$file === 1;
 }
@@ -7683,7 +7683,7 @@ function unknownVerb(op) {
   return new Error(`this kernel does not know the operation ${JSON.stringify(op.op)}`);
 }
 
-// ../../Dev/org/NarraLeaf/NarraLeaf-Studio/.claude/worktrees/team-kernel-paths/src/shared/authority/kernel.ts
+// src/shared/authority/kernel.ts
 var KERNEL_VERSION = 5;
 export {
   ASSET_CONTENT_ROOT,
