@@ -14,7 +14,7 @@ import { Icon, type IconName } from "./Icon";
 import { confirmAction, Flash, RelativeTime, SelectPanel, SettingsLayout, Subhead, toast } from "./ui";
 import { Webhooks } from "./Production";
 import { ProjectMembers } from "./Members";
-import { AccessRequestsToDecide } from "./Access";
+import { AccessRequestsToDecide, useRequestsWaiting } from "./Access";
 import { ShareLinks } from "./Builds";
 import type { ProjectSettingsSection } from "./routes";
 import type { TeamConnection } from "./socket";
@@ -103,6 +103,7 @@ export function ProjectSettings(props: {
   removed: () => void;
 }) {
   const { connection, project, section, go, changed, removed } = props;
+  const waiting = useRequestsWaiting(connection, true, { project: project.id });
   const item = (key: ProjectSettingsSection) => ({ key, label: t(SETTINGS_PHRASE[key]), icon: SETTINGS_ICON[key] });
   return (
     <SettingsLayout
@@ -111,7 +112,7 @@ export function ProjectSettings(props: {
       onSelect={go}
       groups={[
         (["general", "members"] as const).map(item),
-        (["requests", "shares", "webhooks"] as const).map(item),
+        (["requests", "shares", "webhooks"] as const).filter((key) => key !== "requests" || waiting || section === "requests").map(item),
       ]}
     >
       {section === "general" ? <GeneralSettings connection={connection} project={project} changed={changed} removed={removed} /> : null}

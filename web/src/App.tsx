@@ -17,7 +17,6 @@ import { ProjectPage } from "./Project";
 import { Face, MyTodos, Notifications, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget } from "./Collab";
 import { Admin, ADMIN_PHRASE } from "./Admin";
 import { ADMIN_SECTIONS, pathOf, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route } from "./routes";
-import { JoinProjects } from "./Access";
 import { PackageImportDialog } from "./PackageImport";
 import { Icon } from "./Icon";
 import { teamName, teamNameUnset, useLook, type TeamLook } from "./look";
@@ -660,7 +659,6 @@ function Projects({
           ))}
         </div>
       )}
-      {open ? <JoinProjects connection={connection} operator={operator} mayCreate={mayCreate} /> : null}
     </section>
   );
 }

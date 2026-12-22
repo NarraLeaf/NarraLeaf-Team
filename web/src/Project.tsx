@@ -45,7 +45,6 @@ import type { ConsoleAccount } from "./api";
 import { language, t, type Phrase } from "./i18n";
 import { isAutoVersion, MilestoneTags, Reviews, revisionTitle, useMilestones, type Revision } from "./Production";
 import { OnlineNow, ProjectSettings } from "./Versions";
-import { AskForMore } from "./Access";
 import { CallError, type TeamConnection, type ConnectionState } from "./socket";
 import { ActionMenu, Blankslate, Checkbox, Flash, SelectPanel, toast, useOpenInView } from "./ui";
 import { BuildsPage } from "./Builds";
@@ -335,7 +334,6 @@ export function ProjectPage(props: {
           )}
         </div>
         <div className="project-actions">
-          {project === undefined ? null : <AskForMore connection={connection} project={projectId} role={project.role} />}
           <WatchToggle connection={connection} projectId={projectId} />
           <div className="btn-group">
             <button className="btn btn-primary" onClick={() => go("story", revision)} title={t("enterWorkbenchHint")}>

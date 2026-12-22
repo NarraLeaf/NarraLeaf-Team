@@ -24,7 +24,7 @@ import { Icon, type IconName } from "./Icon";
 import { Face } from "./Collab";
 import { Webhooks } from "./Production";
 import { ProjectMembers } from "./Members";
-import { AccessRequestsToDecide } from "./Access";
+import { AccessRequestsToDecide, useRequestsWaiting } from "./Access";
 import { AuditPanel, BackupsPanel, makeResetLink, StoragePanel } from "./Security";
 import { AccountPolicyDialog, PolicyTemplates } from "./Policy";
 import { ADMIN_MENU, type AdminSection } from "./routes";
@@ -102,6 +102,7 @@ export function Admin({
 }) {
   const open = state.kind === "open";
   const lead = SECTION_LEAD[section];
+  const waiting = useRequestsWaiting(connection, open, { all: true });
   return (
     <section className="admin">
       <header className="page-head">
@@ -111,7 +112,7 @@ export function Admin({
         label={t("admin")}
         active={section}
         onSelect={go}
-        groups={ADMIN_MENU.map((group) => group.map((key) => ({ key, label: t(ADMIN_PHRASE[key]), icon: SECTION_ICON[key] })))}
+        groups={ADMIN_MENU.map((group) => group.filter((key) => key !== "requests" || waiting || section === "requests").map((key) => ({ key, label: t(ADMIN_PHRASE[key]), icon: SECTION_ICON[key] })))}
       >
         <div>
           <Subhead title={t(ADMIN_PHRASE[section])}>{lead === undefined ? undefined : t(lead)}</Subhead>
