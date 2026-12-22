@@ -31,6 +31,9 @@ describe("what the console says for a refusal", () => {
     expect(refusals.refusalPhrase("this project is archived; restore it to change anything in it")).toBe("errArchived");
     expect(refusals.refusalPhrase("only an owner of this project may archive it")).toBe("errForbidden");
     expect(refusals.refusalPhrase("there is no project of that id on this server")).toBe("errNotFound");
+    expect(refusals.refusalPhrase("that package holds no NarraLeaf project (there is no .nlproj file at its top)")).toBe("errPackageNot");
+    // Nothing is guessed from a word that could mean anything: the server's own sentence is shown instead.
+    expect(refusals.refusalPhrase("there is no reason to")).toBeUndefined();
     expect(refusals.refusalPhrase("the server caught fire")).toBeUndefined();
   });
 });

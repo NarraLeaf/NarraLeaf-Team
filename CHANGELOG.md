@@ -35,10 +35,10 @@ removed from a server's data, and no method of the protocol is gone.
   blueprint viewer, asking for access, account policies, single sign-on, API
   tokens, the audit log and project templates are no longer in the menus. What
   is set up with them stays in force. Account policies, single sign-on and the
-  audit log are reached from Settings, More settings and the server page; API
-  tokens from the end of the personal Security page.
+  audit log are reached from the end of the Server page; API tokens from the end
+  of the personal Security page.
 - Server settings show the five a new team needs, with the others under More
-  settings.
+  settings, at the end of the Server page.
 - A member's part in a project is one choice, instead of a role, a template and
   a list of areas side by side. Roles and what they allow are unchanged.
 - A project is archived or deleted for good. "Remove project", which kept the

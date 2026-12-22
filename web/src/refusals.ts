@@ -34,6 +34,9 @@ export const REFUSALS: readonly (readonly [RegExp, Phrase])[] = [
   [/closed to collaboration/i, "errCollaborationClosed"],
   [/all the storage this server gives it/i, "errProjectFull"],
   [/no room left on its disk/i, "errDiskFull"],
+  [/holds no NarraLeaf project|not a NarraLeaf Studio project package/i, "errPackageNot"],
+  [/exported by a newer NarraLeaf Studio/i, "errPackageNewer"],
+  [/exported by an older NarraLeaf Studio/i, "errPackageOlder"],
   [/damaged or incomplete|has nothing in it/i, "errPackageDamaged"],
   [/larger than/i, "errTooLarge"],
   [/holds that asset/i, "errAssetHeld"],
@@ -50,7 +53,7 @@ export const REFUSALS: readonly (readonly [RegExp, Phrase])[] = [
   // In general.
   [/not one this server can read/i, "errNotFound"],
   [/forbidden|not allowed|permission|may not|cannot create|does not edit it|^only |is for its operators|may (edit|change)/i, "errForbidden"],
-  [/not found|no such|there is no|unknown|has nothing at|is gone|no longer/i, "errNotFound"],
+  [/not found|no such|there is no .*(of that|called|by that|in that|on this server)|nothing at that address|is gone|no longer/i, "errNotFound"],
 ];
 
 /** The phrase for a refusal, or undefined for one that is not known here. */

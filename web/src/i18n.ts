@@ -974,7 +974,7 @@ const zh = {
   ssoUnreachable: "无法连接身份提供方",
   storageAttachments: "批注图片",
   storageBuilds: "试玩版",
-  storageQuotaHint: "各项目的内容与历史版本存放在一起，无法按项目拆分。每个项目可上传的试玩版与图片总量，在“设置”›“更多设置”的“存储”中设定",
+  storageQuotaHint: "各项目的内容与历史版本存放在一起，无法按项目拆分。每个项目可上传的试玩版与图片总量，在“服务器”›“更多设置”的“存储”中设定",
   storageUsed: "合计",
   tfaAskCode: "输入验证器上的 6 位数字或一个恢复码",
   tfaCode: "验证码",
@@ -1312,6 +1312,9 @@ const zh = {
   packageNameAsk: "请填写一个由字母或数字组成的项目名，例如 rain-letter；成员平时看到的是上面的显示名称",
   errPackageDamaged: "文件已损坏或不完整，请重新导出后再试",
   pictureInText: "[图片]",
+  errPackageNot: "这不是 NarraLeaf Studio 导出的项目包",
+  errPackageNewer: "项目包由更新版本的 NarraLeaf Studio 导出，请先更新服务器",
+  errPackageOlder: "项目包由旧版本的 NarraLeaf Studio 导出，请用新版本重新导出",
 };
 
 const en: typeof zh = {
@@ -2286,7 +2289,7 @@ const en: typeof zh = {
   ssoUnreachable: "The identity provider is unreachable.",
   storageAttachments: "Pictures",
   storageBuilds: "Builds",
-  storageQuotaHint: "Content and history are stored together and cannot be told apart by project. How much a project may upload is set in Settings › More settings › Storage",
+  storageQuotaHint: "Content and history are stored together and cannot be told apart by project. How much a project may upload is set in Server › More settings › Storage",
   storageUsed: "Total",
   tfaAskCode: "Enter the 6-digit code from your authenticator, or a recovery code",
   tfaCode: "Code",
@@ -2624,6 +2627,9 @@ const en: typeof zh = {
   packageNameAsk: "Fill in a project name of letters or digits, such as rain-letter. What members see is the display name above",
   errPackageDamaged: "The file is damaged or incomplete. Export it again and retry",
   pictureInText: "[picture]",
+  errPackageNot: "That is not a project package exported from NarraLeaf Studio",
+  errPackageNewer: "That package comes from a newer NarraLeaf Studio. Update the server first",
+  errPackageOlder: "That package comes from an older NarraLeaf Studio. Export it again from a current one",
 };
 
 const ja: typeof zh = {
@@ -2917,7 +2923,7 @@ const ja: typeof zh = {
   docsVersions: "{count} バージョン",
   docsUnreadable: "{count} 個のファイルを読み取れない",
   docsSaveNow: "今すぐバージョンを保存",
-  docsRetain: "変更の記録は {days} 日間保存されます。「詳細設定」で変更できます",
+  docsRetain: "変更の記録は {days} 日間保存されます。「その他の設定」で変更できます",
   docsNone: "このサーバーで編集されたチームプロジェクトはまだない",
   docsNotHeld: "このサーバーはチームプロジェクトをホストしていない",
   latency: "{ms} ms",
@@ -3598,7 +3604,7 @@ const ja: typeof zh = {
   ssoUnreachable: "ID プロバイダーに接続できない",
   storageAttachments: "コメントの画像",
   storageBuilds: "プレイ用ビルド",
-  storageQuotaHint: "内容と履歴はまとめて保存されるため、プロジェクト別には分けられません。プロジェクトごとのアップロード上限は「設定」›「詳細設定」の「ストレージ」で設定します",
+  storageQuotaHint: "内容と履歴はまとめて保存されるため、プロジェクト別には分けられません。プロジェクトごとのアップロード上限は「サーバー」›「その他の設定」の「ストレージ」で設定します",
   storageUsed: "合計",
   tfaAskCode: "認証アプリの 6 桁のコードか、リカバリーコードを入力する",
   tfaCode: "コード",
@@ -3936,6 +3942,9 @@ const ja: typeof zh = {
   packageNameAsk: "英数字のプロジェクト名を入力してください（例：rain-letter）。メンバーに表示されるのは上の表示名です",
   errPackageDamaged: "ファイルが壊れているか不完全です。もう一度書き出してからお試しください",
   pictureInText: "[画像]",
+  errPackageNot: "NarraLeaf Studio から書き出したプロジェクトパッケージではありません",
+  errPackageNewer: "より新しい NarraLeaf Studio で書き出されています。先にサーバーを更新してください",
+  errPackageOlder: "古い NarraLeaf Studio で書き出されています。新しいバージョンで書き出し直してください",
 };
 
 export type Phrase = keyof typeof zh;
