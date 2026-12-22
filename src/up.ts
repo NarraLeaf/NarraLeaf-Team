@@ -438,7 +438,11 @@ export async function up(
         if (options === undefined) {
           throw new Error("no such project");
         }
-        return commitSnapshot({ ...options, removeMissing: true }, files, message, blobs, keep);
+        const saved = await commitSnapshot({ ...options, removeMissing: true }, files, message, blobs, keep);
+        if (saved.revision !== undefined) {
+          projects.request(projectId);
+        }
+        return saved;
       },
       // A project made from an uploaded package: its files go straight into the working copy as
       // the first version, and the reader is asked to look again so every list stops calling it empty.
@@ -448,7 +452,7 @@ export async function up(
           throw new Error("no such project");
         }
         const result = await seedWorkingCopy(options, write, message);
-        projects.request();
+        projects.request(projectId);
         return result;
       },
       // Arrived bytes wait here for the next version, because the blob store is emptied on start.
