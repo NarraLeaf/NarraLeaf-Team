@@ -41,7 +41,7 @@ import {
   stagePaths,
   syncRevision,
 } from "../lore/verbs.js";
-import { authorityWorkingCopyPath, repositoryUrl, type CheckoutOptions } from "./cache.js";
+import { authorityWorkingCopyPath, onlineGlobals, repositoryUrl, type CheckoutOptions } from "./cache.js";
 import { reachesRepositoryState } from "../authority/filePath.js";
 import { listCheckedOutFiles } from "../authority/projectFiles.js";
 import { isProjectDocumentPath, isWholeFilePath, parseProjectFile, serializeProjectFile } from "../../studio-kernel/vendor/kernel.js";
@@ -53,11 +53,6 @@ export interface WorkingCopyOptions extends CheckoutOptions {
    * snapshot was told to keep; nothing else is touched.
    */
   readonly removeMissing?: boolean;
-  /**
-   * The account a snapshot is recorded as committing. Lore wants an account id
-   * here, not a display name.
-   */
-  readonly identity?: string;
 }
 
 export interface WorkingCopy {
@@ -93,12 +88,7 @@ async function isReady(path: string): Promise<boolean> {
 }
 
 function globalsFor(path: string, options: WorkingCopyOptions): LoreGlobals {
-  return {
-    repositoryPath: path,
-    offline: false,
-    cache: true,
-    ...(options.identity === undefined ? {} : { identity: options.identity }),
-  };
+  return onlineGlobals(path, options.identity);
 }
 
 /**

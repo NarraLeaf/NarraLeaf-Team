@@ -105,6 +105,16 @@ export interface CheckoutOptions {
   readonly token?: string;
   /** Where that token was issued, for a loreserver that demands one. */
   readonly authUrl?: string;
+  /**
+   * The account to reach the repository as: the id of the one the token was
+   * minted for. A version is also recorded as committed by it. Lore wants an
+   * account id here, not a display name.
+   *
+   * Lore keeps every session Team has signed in with, one per account, and
+   * picks one itself for a call that names nobody - so a project left unnamed
+   * is reached as the owner of some other project.
+   */
+  readonly identity?: string;
 }
 
 /** A checkout that is ready to be read. */
@@ -133,8 +143,8 @@ export function repositoryUrl(remote: string, projectName: string): string {
  * it, reading the same file twice fetches it twice, and a refresh that reads
  * an unchanged project would pay full price every time.
  */
-export function onlineGlobals(path: string): LoreGlobals {
-  return { repositoryPath: path, offline: false, cache: true };
+export function onlineGlobals(path: string, identity?: string): LoreGlobals {
+  return { repositoryPath: path, offline: false, cache: true, ...(identity === undefined ? {} : { identity }) };
 }
 
 /**
@@ -158,9 +168,9 @@ export function offlineGlobals(path: string): LoreGlobals {
  * synced, it is cloned again, which costs a couple of hundred milliseconds and
  * nothing on the wire.
  */
-async function hasRevision(path: string): Promise<boolean> {
+async function hasRevision(globals: LoreGlobals): Promise<boolean> {
   try {
-    return (await revisionHistory(onlineGlobals(path))).length > 0;
+    return (await revisionHistory(globals)).length > 0;
   } catch {
     return false;
   }
@@ -178,7 +188,7 @@ export async function ensureCheckout(options: CheckoutOptions): Promise<Checkout
   const path = projectCheckoutPath(options.root, options.projectId);
   const marker = readyMarkerPath(options.root, options.projectId);
   const remoteUrl = repositoryUrl(options.remote, options.projectName);
-  const globals = onlineGlobals(path);
+  const globals = onlineGlobals(path, options.identity);
 
   if (options.token !== undefined) {
     // Before anything that touches the remote, including a sync: the session
@@ -198,7 +208,7 @@ export async function ensureCheckout(options: CheckoutOptions): Promise<Checkout
     }).catch(() => undefined);
   }
 
-  if (existsSync(marker) && existsSync(join(path, ".lore")) && (await hasRevision(path))) {
+  if (existsSync(marker) && existsSync(join(path, ".lore")) && (await hasRevision(globals))) {
     const synced = await syncRevision(globals);
     return {
       path,

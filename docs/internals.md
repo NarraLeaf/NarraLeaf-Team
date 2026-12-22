@@ -68,8 +68,8 @@ exchange fails with "failed to connect to auth endpoint: transport error".
 
 `LORE_AUTH_PATH` names `<root>/credentials`, and it matters more than it looks.
 Lore keeps signed-in sessions in **one store per machine and per user** and
-selects one **by the host of the remote**, not the port, not the auth endpoint,
-not the identity in the call. Measured:
+for a call that names no account, selects one **by the host of the remote**, not
+the port, not the auth endpoint. Measured:
 
 ```
 [lore_transport::auth::exchange] Selected identity 6ef48853-…, authenticated for 127.0.0.1
@@ -80,8 +80,9 @@ machine earlier. `loreserver` then has no signing key for the token, refuses
 with `Not allowed (KeyNotFound(NotFound))`, and the client reports **"Not
 authorized to access repository"**, before Team is asked whether the caller may
 have it, which is why such a server has nothing in its authorization log at all.
-A store of Team's own holds one identity, so there is nothing else to select. It
-also keeps Team out of the store an operator's own Studio is using.
+A store of Team's own holds no other server's sessions, and keeps Team out of
+the store an operator's own Studio is using. It does hold one for each account
+Team reaches a project as, so every call to a repository names its account.
 
 `LORE_AUTH_STORE` is set to `fallback` alongside it. Left unset, lorelib keeps
 the key it seals sessions with in the platform's secret store; on macOS that is

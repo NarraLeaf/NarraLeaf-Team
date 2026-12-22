@@ -89,7 +89,7 @@ export async function readProject(options: ReadProjectOptions): Promise<ProjectR
 
 async function read(options: ReadProjectOptions): Promise<ProjectReading> {
   const checkout = await ensureCheckout(options);
-  const globals = onlineGlobals(checkout.path);
+  const globals = onlineGlobals(checkout.path, options.identity);
 
   try {
     const { branch } = checkout;
@@ -284,6 +284,8 @@ export interface RevisionPageRequest {
   readonly root: string;
   /** The repository id, which is what the checkout is keyed by. */
   readonly projectId: string;
+  /** The account to read as; see {@link CheckoutOptions.identity}. */
+  readonly identity?: string;
   /** How many revisions this page holds at most. */
   readonly limit: number;
   /**
@@ -330,7 +332,7 @@ export async function readRevisionPage(
   request: RevisionPageRequest,
 ): Promise<RevisionPage | undefined> {
   const path = projectCheckoutPath(request.root, request.projectId);
-  const globals = onlineGlobals(path);
+  const globals = onlineGlobals(path, request.identity);
   try {
     // Newest first, which is the order somebody reads a history in and the
     // reverse of the order it arrives in.
@@ -476,7 +478,7 @@ export async function openRevisionTree(options: OpenRevisionOptions): Promise<Re
     return undefined;
   }
   const remoteUrl = repositoryUrl(options.remote, options.projectName);
-  const online = onlineGlobals(path);
+  const online = onlineGlobals(path, options.identity);
 
   let revision = options.revision;
   if (revision === "head") {
