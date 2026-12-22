@@ -39,6 +39,8 @@ export interface StoryData {
 export interface ProjectData {
   readonly tree: Tree;
   readonly stories: readonly StoryData[];
+  /** Stories the revision has that this console could not read, by name; everything counted from the script leaves them out. */
+  readonly unread: readonly string[];
   readonly characters: ReadonlyMap<string, CharacterView>;
   readonly variables: ReadonlyMap<string, VariableView>;
   /** The names of the project's own story commands, by id. */
@@ -64,9 +66,11 @@ export async function loadProjectData(projectId: string, tree: Tree): Promise<Pr
   const stories = await Promise.all(
     (library?.supported ? library.stories : []).map(async (entry) => {
       const document = await readOr(projectId, tree, entry.documentPath, readStoryDocument, undefined);
-      return document?.supported ? { entry, document } : undefined;
+      return document?.supported ? { entry, document } : entry.name;
     }),
   );
+  // A library that is there and cannot be read hides stories whose names nobody can say.
+  const libraryUnread = present.has(STORY_INDEX_PATH) && library?.supported !== true;
   const registers = tree.files.flatMap((file) => {
     const type = assetRegisterType(file.path);
     return type === undefined ? [] : [{ type, path: file.path }];
@@ -80,7 +84,8 @@ export async function loadProjectData(projectId: string, tree: Tree): Promise<Pr
   ]);
   return {
     tree,
-    stories: stories.filter((story): story is StoryData => story !== undefined),
+    stories: stories.filter((story): story is StoryData => typeof story !== "string"),
+    unread: libraryUnread ? [""] : stories.filter((story): story is string => typeof story === "string"),
     characters,
     variables,
     commands,

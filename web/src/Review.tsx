@@ -5,7 +5,7 @@
  * for review, approved, or sent back with a reason. A lock says one person is
  * working on an asset for a while; the server refuses others' edits to it.
  * Neither touches the project's files: the page shows them beside what the
- * files say, and works out a milestone's progress from both.
+ * files say.
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
@@ -24,7 +24,7 @@ import {
 
 import { Icon, type IconName } from "./Icon";
 import { locale, t, type Phrase } from "./i18n";
-import { ActionMenu, Dialog, RelativeTime, Switch, toast, toastError, type MenuAction } from "./ui";
+import { ActionMenu, Dialog, RelativeTime, toast, toastError, type MenuAction } from "./ui";
 import type { TeamConnection } from "./socket";
 
 /* ------------------------------------------------------------ approvals */
@@ -327,23 +327,16 @@ export function LockControl(props: {
 /* ----------------------------------------------------------- milestones */
 
 /**
- * The milestones with dates and gates, on the project overview. A gate's
- * progress is the share of scenes approved, worked out here from the scenes
- * the page read and the approvals the server keeps.
+ * The project's milestones by date, on its overview.
  */
 export function MilestonePlan(props: {
   connection: TeamConnection;
-  open: boolean;
-  projectId: string;
   milestones: readonly TeamMilestone[];
-  sceneIds: readonly string[] | undefined;
-  approvals: ReadonlyMap<string, TeamApproval>;
   role: TeamProjectRole | undefined;
   me: string;
 }) {
-  const { connection, milestones, sceneIds, approvals, role, me } = props;
+  const { connection, milestones, role, me } = props;
   const [editing, setEditing] = useState<TeamMilestone | undefined>(undefined);
-  const approved = sceneIds === undefined ? undefined : sceneIds.filter((id) => approvals.get(sceneTarget(id))?.status === "approved").length;
   const ordered = [...milestones].sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) || a.createdAt - b.createdAt);
   const now = Date.now();
   if (ordered.length === 0) return null;
@@ -352,8 +345,7 @@ export function MilestonePlan(props: {
       <h2>{t("milestonePlan")}</h2>
       <ul>
         {ordered.map((milestone) => {
-          const late = milestone.dueAt !== undefined && milestone.dueAt < now;
-          const share = milestone.gate === true && approved !== undefined && sceneIds !== undefined && sceneIds.length > 0 ? approved / sceneIds.length : undefined;
+          const late = milestone.revision === "" && milestone.dueAt !== undefined && milestone.dueAt < now;
           const mayEdit = milestone.createdBy === me || role === "owner";
           return (
             <li key={milestone.id} className="milestone-row">
@@ -361,7 +353,6 @@ export function MilestonePlan(props: {
                 <span className="milestone-row-name">
                   <Icon name="flag" size={14} />
                   {milestone.name}
-                  {milestone.gate === true ? <span className="badge">{t("milestoneGate")}</span> : null}
                 </span>
                 {mayEdit ? (
                   <button className="btn btn-invisible btn-sm" onClick={() => setEditing(milestone)}>
@@ -370,17 +361,9 @@ export function MilestonePlan(props: {
                 ) : null}
               </div>
               <div className="muted small">
-                {milestone.dueAt === undefined ? t("milestoneNoDate") : <span className={late && share !== 1 ? "tone-danger" : undefined}>{t("milestoneDue", { when: new Date(milestone.dueAt).toLocaleDateString(locale) })}</span>}
+                {milestone.dueAt === undefined ? t("milestoneNoDate") : <span className={late ? "tone-danger" : undefined}>{t("milestoneDue", { when: new Date(milestone.dueAt).toLocaleDateString(locale) })}</span>}
                 {milestone.note === undefined ? "" : ` · ${milestone.note}`}
               </div>
-              {share === undefined ? null : (
-                <div className="gate-progress" title={t("milestoneGateHint")}>
-                  <span className="gate-bar">
-                    <span style={{ width: `${Math.round(share * 100)}%` }} />
-                  </span>
-                  <span className="small">{t("milestoneGateCount", { done: String(approved), total: String(sceneIds?.length ?? 0) })}</span>
-                </div>
-              )}
             </li>
           );
         })}
@@ -396,22 +379,21 @@ function dateInput(at: number | undefined): string {
   return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
 }
 
-function MilestoneEditor({ connection, milestone, close }: { connection: TeamConnection; milestone: TeamMilestone; close: () => void }) {
+/** A milestone's name and day. What else it carries, a note or a gate set before, stays as it is. */
+export function MilestoneEditor({ connection, milestone, close }: { connection: TeamConnection; milestone: TeamMilestone; close: () => void }) {
   const [name, setName] = useState(milestone.name);
-  const [note, setNote] = useState(milestone.note ?? "");
   const [due, setDue] = useState(dateInput(milestone.dueAt));
-  const [gate, setGate] = useState(milestone.gate === true);
   const save = useCallback(() => {
     // The end of the chosen day, where the person is.
     const dueAt = due === "" ? null : new Date(`${due}T23:59:59`).getTime();
     void connection
-      .call("milestones.update", { milestone: milestone.id, name: name.trim(), note: note.trim() === "" ? null : note.trim(), dueAt, gate })
+      .call("milestones.update", { milestone: milestone.id, name: name.trim(), dueAt })
       .then(() => {
         toast(t("saved"));
         close();
       })
       .catch(toastError);
-  }, [connection, milestone.id, name, note, due, gate, close]);
+  }, [connection, milestone.id, name, due, close]);
   return (
     <Dialog
       title={t("milestoneEdit")}
@@ -436,17 +418,6 @@ function MilestoneEditor({ connection, milestone, close }: { connection: TeamCon
           <span>{t("milestoneDueLabel")}</span>
           <input type="date" value={due} onChange={(event) => setDue(event.target.value)} />
         </label>
-        <label className="field">
-          <span>{t("milestoneNote")}</span>
-          <textarea rows={2} maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} />
-        </label>
-        <div className="field-row">
-          <span>
-            <strong>{t("milestoneGate")}</strong>
-            <span className="muted small"> — {t("milestoneGateHint")}</span>
-          </span>
-          <Switch checked={gate} onChange={setGate} label={t("milestoneGate")} />
-        </div>
       </div>
     </Dialog>
   );

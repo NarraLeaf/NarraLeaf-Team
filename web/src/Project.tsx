@@ -66,7 +66,7 @@ import {
   type StoryPlace,
 } from "./routes";
 import { ComparePage, placeText } from "./Insight";
-import { assetUses, eachScene, useProjectData, type Place } from "./projectData";
+import { assetUses, useProjectData, type Place } from "./projectData";
 import { ApprovalControl, assetTarget, LockControl, MilestonePlan, sceneTarget, useApprovals, useLocks } from "./Review";
 import type { TeamApproval, TeamAssetLock } from "@narraleaf/team-protocol";
 import { describeCommand, GROUP_COLOR, GROUP_ICON, type CommandLookups } from "./storyCommands";
@@ -417,6 +417,7 @@ export function ProjectPage(props: {
           operator={account.operator}
           section={PROGRESS_SECTIONS.find((key) => key === section) ?? "stats"}
           go={(next) => go("progress", revision, next)}
+          viewAt={(id) => go("story", id)}
         />
       ) : tab === "builds" ? (
         <BuildsPage connection={connection} open={open} projectId={projectId} role={project?.role} me={account.username} operator={account.operator} />
@@ -455,7 +456,7 @@ export function ProjectPage(props: {
           compare={compare}
         />
       ) : (
-        <Overview connection={connection} open={open} projectId={projectId} project={project} tree={tree} approvals={approvals} me={account.username} />
+        <Overview connection={connection} open={open} projectId={projectId} project={project} tree={tree} me={account.username} />
       )}
     </section>
   );
@@ -640,13 +641,10 @@ function Overview(props: {
   projectId: string;
   project: ProjectSummary | undefined;
   tree: Tree | undefined;
-  approvals: ReadonlyMap<string, TeamApproval>;
   me: string;
 }) {
-  const { connection, open, projectId, project, tree, approvals, me } = props;
+  const { connection, open, projectId, project, tree, me } = props;
   const milestones = useMilestones(connection, open, projectId);
-  const data = useProjectData(projectId, milestones.some((milestone) => milestone.gate === true) ? tree : undefined);
-  const sceneIds = useMemo(() => (data === undefined || data instanceof Error ? undefined : eachScene(data).map((one) => one.scene.id)), [data]);
   const [members, setMembers] = useState<readonly Member[] | undefined>(undefined);
   useEffect(() => {
     if (!open) return;
@@ -688,16 +686,7 @@ function Overview(props: {
         </section>
         <aside className="overview-side">
           <OnlineNow connection={connection} open={open} projectId={projectId} />
-          <MilestonePlan
-            connection={connection}
-            open={open}
-            projectId={projectId}
-            milestones={milestones}
-            sceneIds={sceneIds}
-            approvals={approvals}
-            role={project?.role}
-            me={me}
-          />
+          <MilestonePlan connection={connection} milestones={milestones} role={project?.role} me={me} />
           <section>
             <h2>{t("members")}</h2>
             <ul className="member-list">

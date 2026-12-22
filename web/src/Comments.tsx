@@ -435,7 +435,7 @@ export function ProjectComments(props: {
         about={
           place === undefined ? (
             <span className="note-about muted">{t("commentsOnProject")}</span>
-          ) : line === undefined && lineOf !== undefined ? (
+          ) : line === undefined && lineOf !== undefined && !(data instanceof Error) && data?.unread.length === 0 ? (
             <span className="note-about muted">{t("commentsLineGone")}</span>
           ) : (
             <button className="note-about" type="button" title={t("commentsOpenLine")} onClick={() => openPlace(place)}>

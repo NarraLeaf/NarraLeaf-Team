@@ -22,7 +22,7 @@ import {
 } from "@narraleaf/team-protocol";
 
 import { locale, t, type Phrase } from "./i18n";
-import { Blankslate, confirmAction, Flash, FormDialog, RelativeTime, SelectPanel, toast, toastError } from "./ui";
+import { ActionMenu, Blankslate, confirmAction, Flash, FormDialog, RelativeTime, SelectPanel, toast, toastError } from "./ui";
 import { Icon } from "./Icon";
 import type { TeamConnection } from "./socket";
 
@@ -88,6 +88,10 @@ export function MilestoneTags(props: {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
   const here = milestones.filter((milestone) => milestone.revision === revision);
+  // Planned, and theirs to change: marking a version with one is what reaches it.
+  const planned = milestones.filter((milestone) => milestone.revision === "" && (role === "owner" || milestone.createdBy === me));
+  const reach = (milestone: TeamMilestone) =>
+    void connection.call("milestones.update", { milestone: milestone.id, revision }).then(() => toast(t("saved"))).catch(toastError);
   const add = async (event: FormEvent) => {
     event.preventDefault();
     try {
@@ -115,10 +119,21 @@ export function MilestoneTags(props: {
           ) : null}
         </span>
       ))}
-      {canName && !naming ? (
+      {canName && !naming && planned.length === 0 ? (
         <button className="link small" onClick={() => setNaming(true)}>
           + {t("milestoneAdd")}
         </button>
+      ) : null}
+      {canName && !naming && planned.length > 0 ? (
+        <ActionMenu
+          label={t("milestoneAdd")}
+          trigger={<>+ {t("milestoneAdd")}</>}
+          triggerClassName="link small"
+          actions={[
+            ...planned.map((milestone) => ({ label: milestone.name, icon: "flag" as const, run: () => reach(milestone) })),
+            { label: t("milestoneNew"), icon: "plus" as const, run: () => setNaming(true) },
+          ]}
+        />
       ) : null}
       {naming ? (
         <form className="milestone-new" onSubmit={(event) => void add(event)}>

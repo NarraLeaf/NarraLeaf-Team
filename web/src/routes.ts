@@ -21,6 +21,8 @@ export const WORKBENCH_TABS: readonly ProjectTab[] = ["story", "blueprints", "as
 export const WORKBENCH_MENU: readonly ProjectTab[] = ["story", "assets", "todos"];
 export const PROJECT_SETTINGS_SECTIONS: readonly ProjectSettingsSection[] = ["general", "members", "requests", "shares", "webhooks"];
 export const PROGRESS_SECTIONS: readonly ProgressSection[] = ["stats", "localization", "glossary", "voice", "roadmap", "templates"];
+/** What the progress page lists. Templates open by address. */
+export const PROGRESS_MENU: readonly ProgressSection[] = PROGRESS_SECTIONS.filter((section) => section !== "templates");
 /** The server pages' menu, in the groups its rules separate. Requests are listed only while one is waiting. */
 export const ADMIN_MENU: readonly (readonly AdminSection[])[] = [
   ["accounts", "requests"],

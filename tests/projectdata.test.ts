@@ -31,6 +31,7 @@ function project(scenes: StoryScene[], extra: Partial<Pick<ProjectData, "assets"
     characters: extra.characters ?? new Map<string, CharacterView>(),
     variables: extra.variables ?? new Map<string, VariableView>(),
     commands: new Map<string, string>(),
+    unread: [],
     assets: extra.assets ?? new Map<string, AssetView>(),
     blueprints: undefined,
     present: extra.present ?? new Set<string>(),
