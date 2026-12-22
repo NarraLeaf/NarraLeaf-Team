@@ -443,7 +443,7 @@ export function ResetPage({ token }: { token: string }) {
       setDone(true);
       return;
     }
-    setError(response.status === 400 ? t("resetWeak") : response.status === 410 ? t("resetGone") : response.statusText);
+    setError(response.status === 400 ? t("errPasswordShort") : response.status === 410 ? t("resetGone") : response.statusText);
   };
   return (
     <main className="gate gate-plain">

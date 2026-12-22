@@ -30,7 +30,7 @@ import { Icon } from "./Icon";
 import { locale, t } from "./i18n";
 import { nameOf } from "./names";
 import { MentionField, PersonHover, ReactionBar, useReactions } from "./Notify";
-import { SelectPanel } from "./ui";
+import { errorSentence, SelectPanel } from "./ui";
 import type { ConnectionState, TeamConnection } from "./socket";
 
 /** Studio's own bound for one line (src/shared/live/presence.ts there). */
@@ -135,7 +135,7 @@ function ProjectChannel({ connection, state, projectId, account }: { connection:
         })
         .catch((caught: unknown) => {
           setMessages((current) => current ?? []);
-          setError(caught instanceof Error ? caught.message : String(caught));
+          setError(errorSentence(caught));
         });
     },
     [connection, projectId],
@@ -169,7 +169,7 @@ function ProjectChannel({ connection, state, projectId, account }: { connection:
       await connection.call("chat.send", { project: projectId, body });
     } catch (caught) {
       setDraft(body);
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 
@@ -277,7 +277,7 @@ export function LiveChat({ connection, state, projectId, account }: { connection
     connection
       .call("clients.announce", { instance, label: t("chatWindowLabel"), agent: "nlteam-console", project: projectId })
       .then(() => alive && setAnnounced(true))
-      .catch((caught: unknown) => alive && setError(caught instanceof Error ? caught.message : String(caught)));
+      .catch((caught: unknown) => alive && setError(errorSentence(caught)));
     return () => {
       alive = false;
       void connection.call("clients.withdraw", { project: projectId }).catch(() => undefined);
@@ -350,7 +350,7 @@ export function LiveChat({ connection, state, projectId, account }: { connection
       loadSessions();
     } catch (caught) {
       setJoined("no");
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 
@@ -365,7 +365,7 @@ export function LiveChat({ connection, state, projectId, account }: { connection
       await connection.call("live.say", { session: session.id, payload: { kind: "chat", id, text } });
     } catch (caught) {
       setDraft(text);
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 

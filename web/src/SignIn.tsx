@@ -8,11 +8,12 @@
  */
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 
-import { setUp, signIn, SignInError, type ConsoleAccount } from "./api";
+import { setupCodeRefusal, setUp, signIn, SignInError, type ConsoleAccount } from "./api";
 import { LanguagePicker } from "./Collab";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
 import { LeafLogo } from "./LeafLogo";
+import { errorSentence } from "./ui";
 import { fetchLook, teamName, type SigninLayout, type TeamLook } from "./look";
 
 export function TeamMark({ look, size = 28 }: { look: TeamLook | undefined; size?: number }) {
@@ -80,11 +81,11 @@ export function SignIn({ look, hint, onSignedIn }: { look: TeamLook; hint?: stri
     } catch (caught) {
       if (caught instanceof SignInError && caught.secondFactor) {
         // The password was right: keep it, and ask for the code. A wrong code says so.
-        setError(code === undefined ? undefined : caught.message);
+        setError(code === undefined ? undefined : errorSentence(caught));
         setCode("");
         return;
       }
-      setError(caught instanceof SignInError ? caught.message : String(caught));
+      setError(errorSentence(caught));
       setPassword("");
       setCode(undefined);
     } finally {
@@ -202,6 +203,10 @@ function ssoFailure(): string | undefined {
   }
 }
 
+/** What a username and a password have to be, as the server holds them; said before the last step, where it would otherwise first refuse. */
+const USERNAME_SHAPE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+const PASSWORD_LENGTH = 10;
+
 type Step = "code" | "account" | "look";
 
 /** The look without its picture: setting up is drawn plain, whatever is stored. */
@@ -235,7 +240,7 @@ export function Setup({ look, onDone }: { look: TeamLook; onDone: (account: Cons
   const steps: readonly Step[] = ["code", "account", "look"];
   const index = steps.indexOf(step);
 
-  const next = (event: FormEvent) => {
+  const next = async (event: FormEvent) => {
     event.preventDefault();
     setError(undefined);
     if (step === "code") {
@@ -243,12 +248,23 @@ export function Setup({ look, onDone }: { look: TeamLook; onDone: (account: Cons
         setError(t("setupCodeShape"));
         return;
       }
+      setBusy(true);
+      const refused = await setupCodeRefusal(code);
+      setBusy(false);
+      if (refused !== undefined) {
+        setError(errorSentence(refused));
+        return;
+      }
       setStep("account");
       return;
     }
     if (step === "account") {
-      if (password.length < 12) {
-        setError(t("setupPasswordShort"));
+      if (!USERNAME_SHAPE.test(username.trim().toLowerCase())) {
+        setError(t("errUsernameShape"));
+        return;
+      }
+      if (password.length < PASSWORD_LENGTH) {
+        setError(t("errPasswordShort"));
         return;
       }
       if (password !== again) {
@@ -295,7 +311,7 @@ export function Setup({ look, onDone }: { look: TeamLook; onDone: (account: Cons
       await fetchLook(true);
       onDone(account);
     } catch (caught) {
-      setError(caught instanceof SignInError ? caught.message : String(caught));
+      setError(errorSentence(caught));
       if (caught instanceof SignInError && caught.status === 401) setStep("code");
     } finally {
       setBusy(false);
@@ -304,7 +320,7 @@ export function Setup({ look, onDone }: { look: TeamLook; onDone: (account: Cons
 
   return (
     <Frame look={plain(look)}>
-      <form className="gate-form setup" onSubmit={next}>
+      <form className="gate-form setup" onSubmit={(event) => void next(event)}>
         <ol className="setup-steps" aria-label={t("setupTitle")}>
           {steps.map((key, at) => (
             <li key={key} className={at === index ? "current" : at < index ? "done" : undefined} aria-current={at === index ? "step" : undefined}>
@@ -346,6 +362,7 @@ export function Setup({ look, onDone }: { look: TeamLook; onDone: (account: Cons
             <label className="field">
               <span>{t("username")}</span>
               <input value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" spellCheck={false} autoComplete="username" required />
+              <span className="muted small">{t("usernameHint")}</span>
             </label>
             <label className="field">
               <span>{t("displayName")}</span>
@@ -354,6 +371,7 @@ export function Setup({ look, onDone }: { look: TeamLook; onDone: (account: Cons
             <label className="field">
               <span>{t("password")}</span>
               <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" required />
+              <span className="muted small">{t("passwordHint")}</span>
             </label>
             <label className="field">
               <span>{t("setupPasswordAgain")}</span>

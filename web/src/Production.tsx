@@ -21,13 +21,9 @@ import {
 } from "@narraleaf/team-protocol";
 
 import { locale, t, type Phrase } from "./i18n";
-import { ActionMenu, Blankslate, confirmAction, Flash, FormDialog, RelativeTime, SelectPanel, toast, toastError } from "./ui";
+import { ActionMenu, Blankslate, confirmAction, errorSentence, Flash, FormDialog, RelativeTime, SelectPanel, toast, toastError } from "./ui";
 import { Icon } from "./Icon";
 import type { TeamConnection } from "./socket";
-
-function errorText(caught: unknown): string {
-  return caught instanceof Error ? caught.message : String(caught);
-}
 
 /* ------------------------------------------------------------ milestones */
 
@@ -75,7 +71,7 @@ export function MilestoneTags(props: {
       setNaming(false);
       setError(undefined);
     } catch (caught) {
-      setError(errorText(caught));
+      setError(errorSentence(caught));
     }
   };
   return (
@@ -144,6 +140,11 @@ const EVENT_PHRASE: Record<TeamWebhookEvent, Phrase> = {
  * The webhooks list and form. Without `projectId`, every webhook on the server, for an operator;
  * with one, that project's, for its owners (`projects.webhooks.*`).
  */
+/** The service a webhook's body is written for, by the name people know it by. */
+function formatName(format: TeamWebhookFormat): string {
+  return format === "json" ? t("whFormatJson") : format === "feishu" ? t("whFormatFeishu") : format === "slack" ? "Slack" : "Discord";
+}
+
 export function Webhooks({ connection, projectId }: { connection: TeamConnection; projectId?: string }) {
   const scoped = projectId !== undefined;
   const method = (name: "list" | "create" | "delete" | "test" | "deliveries" | "redeliver") => (scoped ? `projects.webhooks.${name}` : `admin.webhooks.${name}`);
@@ -222,7 +223,7 @@ export function Webhooks({ connection, projectId }: { connection: TeamConnection
               label={t("whFormat")}
               value={format}
               onChange={setFormat}
-              options={TEAM_WEBHOOK_FORMATS.map((name) => ({ value: name, label: name }))}
+              options={TEAM_WEBHOOK_FORMATS.map((name) => ({ value: name, label: formatName(name) }))}
             />
           </div>
           {scoped ? null : (
@@ -262,7 +263,7 @@ export function Webhooks({ connection, projectId }: { connection: TeamConnection
           {hooks.map((hook) => (
             <li key={hook.id} className="card">
               <div>
-                <code>{hook.url}</code> <span className="badge">{hook.format}</span>
+                <code>{hook.url}</code> <span className="badge">{formatName(hook.format)}</span>
               </div>
               <div className="muted small">
                 {projectName(hook.project)} · {hook.events.map((name) => t(EVENT_PHRASE[name])).join("、")}
