@@ -6154,6 +6154,10 @@ describe("a team project's documents, with this server as their authority", () =
       create({ from: "transfer", parts: [{ ...part, size: "3" }] }),
       create({ from: "transfer", parts: [{ ...part, digest: undefined }] }),
       create({ from: "transfer", parts: [{ ...part, path: 5 }] }),
+      create({ from: "transfer", parts: [{ transferId: "t1", size: 3, digest }] }),
+      // A source that is none of the three there are, and another asset that is not named.
+      create({ from: "elsewhere" }),
+      create({ from: "asset" }),
       create({ from: "transfer", parts: [part] }, null),
       { op: "create-assets", creates: "all of them" },
       { op: "create-assets", creates: [null] },
@@ -6165,9 +6169,9 @@ describe("a team project's documents, with this server as their authority", () =
     }
     expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 0 });
 
-    // What Studio sends lands: bytes on their way as a transfer, and bytes that are somewhere else.
+    // What Studio sends lands: bytes on their way as a transfer, and bytes another asset already has.
     expect((await send("good-1", create({ from: "transfer", parts: [part, { ...part, transferId: "t2", path: "textures/skin.png" }] }))).code).toBeUndefined();
-    expect((await send("good-2", create({ from: "elsewhere" }, { id: "cd34ef56-0000-4000-8000-000000000002", name: "remote" }))).code).toBeUndefined();
+    expect((await send("good-2", create({ from: "asset", assetId: asset }, { id: "cd34ef56-0000-4000-8000-000000000002", name: "copy" }))).code).toBeUndefined();
     expect(team.database.prepare("SELECT COUNT(*) AS n FROM doc_effects").get()).toEqual({ n: 2 });
   });
 

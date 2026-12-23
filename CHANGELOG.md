@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+**Upgrade Studio and the server together.** This server applies edits with
+Studio's kernel 5, which Studio has from 2.0.0-Beta.2. A Studio on kernel 4
+(2.0.0-Beta) does not sync a team project's documents with it, and a Studio on
+kernel 5 does not sync with an earlier server: the two would apply the same edit
+differently. Files and versions are still read.
+
 The web console has fewer pages and says more on the ones it kept. Nothing is
 removed from a server's data, and no method of the protocol is gone.
 
@@ -31,6 +37,23 @@ removed from a server's data, and no method of the protocol is gone.
 
 ### _Changes_
 
+- **A path is shared as a file only if every machine reads it as the same
+  file.** The kernel now asks this itself, of the path as Windows and macOS
+  would resolve it: no short name Windows gives a long one (`NOTES~1.TXT`), no
+  name kept for a device (`aux.ts`), no colon, no trailing dot or space, nothing
+  a disk that ignores case would read as a folder a project leaves out
+  (`Dist`, `.Git`), as a document or as where an asset's bytes are kept. A
+  file already in a project at such a path stays in its repository and is no
+  longer carried between Studios; rename it to share it again.
+- **A file's area is read without regard to case.** `Editor/story/notes.txt` is
+  in the story area, and a member kept to some areas is held to that.
+- **An asset is made only with a word about where its bytes come from**: a
+  transfer, another asset, or the trash. An edit that says anything else, or a
+  transfer part that does not say which file of the asset it is, is refused
+  with the reason.
+- **A whole file's transfer is its id, its digest and its size.** An edit whose
+  transfer carries anything more is refused. One already in a project's log is
+  not applied when the project is next opened, and owes no bytes.
 - The checks page is gone: Studio checks a project, and it checks more. The
   blueprint viewer, asking for access, account policies, single sign-on, API
   tokens, the audit log and project templates are no longer in the menus. What
@@ -72,6 +95,21 @@ removed from a server's data, and no method of the protocol is gone.
   there yet, and the list in Studio went on without it until the project next
   changed, as if nothing had been saved. The copy is now brought up to date
   before the first answer after a version is saved.
+- **A replaced asset is saved with its new content.** An asset's file is named
+  by the asset's id, so replacing an image puts new bytes where the old ones
+  are. A version saved afterwards left the file alone for already being there
+  and held the new record over the old bytes: the people online when it was
+  replaced had the new image, and everybody who cloned the project, or was
+  brought back to that version, had the old one. The bytes that arrive are now
+  written over a file that differs from them. A project saved in that state
+  stays as it is until the asset is replaced again.
+- **A file's bytes are the ones sent last.** A file that came as a transfer was
+  written into the next version after everything else, whatever had been said
+  of its path since. A file sent again inside a later edit, or removed, before
+  that version was saved came out as the transfer; an asset replaced twice
+  came out as the first replacement when its transfer was the slower. An edit
+  that gives a path its bytes, or removes the file, now stands over every
+  transfer named for that path before it.
 
 ## [1.1.7]
 

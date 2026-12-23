@@ -25,7 +25,7 @@
  * caller serialises them (see {@link commitSnapshot}).
  */
 import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 
 import { forLog } from "../identity/audit.js";
@@ -175,12 +175,10 @@ export async function readWorkingBytes(copy: WorkingCopy, relativePath: string):
   }
 }
 
-/** A file a snapshot writes as bytes that came through the blob store. */
+/** A file a snapshot writes as bytes that came through the blob store, over whatever was at its path. */
 export interface SnapshotBlobInput {
   readonly path: string;
   readonly bytes: Buffer;
-  /** Written over a different file at the path; an asset's digest-addressed content never is. */
-  readonly replace?: boolean;
 }
 
 export interface SnapshotResult {
@@ -259,9 +257,14 @@ async function snapshotOnce(
       await writeFile(absolute, bytes);
       changed.push(relativePath);
     }
-    // Files that travelled through the blob store, written as bytes. An asset's content is
-    // addressed by its digest, so one already on disk is the same file and is left alone; any other
-    // file (`replace`) is written over whatever was there.
+    // Files that travelled through the blob store, written as bytes over whatever was there.
+    //
+    // ❗ **A file already at the path says nothing of whose bytes it holds.** An asset's content is
+    // named by the asset's id, so replacing an image puts new bytes at the path the old ones are
+    // at. Left alone because it was there - it was once taken to be named by its digest - every
+    // version saved after a replacement held the new record over the old bytes, and whoever cloned
+    // the project got those. Only the same bytes are left alone, so the same transfer coming round
+    // again (after a restart, say) writes nothing and makes no version.
     for (const blob of blobs) {
       // Bytes a client sent, at a path that began as a client's: never into what the repository
       // keeps for itself beside the project. Whoever built the list has asked already; this is
@@ -270,12 +273,13 @@ async function snapshotOnce(
         throw new Error("not a path a file's bytes are written at: it is the repository's own");
       }
       const absolute = writable(copy.path, blob.path, real);
-      if (blob.replace === true ? (await readWorkingBytes(copy, blob.path))?.equals(blob.bytes) === true : existsSync(absolute)) {
+      const bytes = blob.bytes;
+      if (await leftAsItIs(absolute, bytes)) {
         continue;
       }
       await beforeWriting();
       await mkdir(dirname(absolute), { recursive: true });
-      await writeFile(absolute, blob.bytes);
+      await writeFile(absolute, bytes);
       changed.push(blob.path);
     }
     // A document the authority no longer holds - a deleted story - goes from the working copy too.
@@ -300,6 +304,30 @@ async function snapshotOnce(
   } finally {
     await releaseRepository(globals).catch(() => undefined);
   }
+}
+
+/**
+ * Whether what is at a path is not to be written over with `bytes`: it is those bytes already, or
+ * it is not a file - a folder where an asset kept as one has its files, which a single file is not
+ * written through.
+ *
+ * The length is asked first, so a file that plainly differs is never read to find that out: an
+ * asset is as large as its author made it.
+ */
+async function leftAsItIs(absolute: string, bytes: Buffer): Promise<boolean> {
+  let present;
+  try {
+    present = await stat(absolute);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") {
+      return false;
+    }
+    throw error;
+  }
+  if (!present.isFile()) {
+    return true;
+  }
+  return present.size === bytes.length && (await readFile(absolute)).equals(bytes);
 }
 
 /** A repository that already has a revision, so it is not one a first version can be put into. */
