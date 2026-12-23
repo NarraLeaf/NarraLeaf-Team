@@ -1,7 +1,10 @@
-// Which bytes a saved version holds for a file that was given bytes more than once.
+// An asset's content replaced where it is, as a saved version holds it afterwards.
 //
-// These run the authorities over the working copy's own code - Lore's verbs are replaced below,
-// as in workingCopy.test.ts - because what is written is decided in one file and done in another.
+// An asset's file is named by the asset's id (`assets/content/<2>/<2>/<rest>`), so replacing an
+// image writes new bytes at the same path. These run the authorities over the working copy's own
+// code - Lore's verbs are replaced below, as in workingCopy.test.ts - because the two halves of
+// the fault were in different files: one decided a file already at the path was the same file,
+// the other told it to.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -135,10 +138,166 @@ function replace(transferId: string, hash: string) {
   };
 }
 
+/** Somebody sends the image's file whole, as a Studio back from offline does. */
+function put(content: unknown) {
+  return {
+    clientId: `put-${(sent += 1)}`,
+    accountId: "u1",
+    by: "Ada",
+    document: { doc: "file", path: CONTENT },
+    op: { op: "put-file", content },
+  };
+}
+
 const blob = (transferId: string, bytes: Buffer) => ({ blob: { transferId, digest: DIGEST, size: bytes.length } });
 const inline = (bytes: Buffer) => ({ encoding: "base64", data: bytes.toString("base64") });
 
 describe("an asset's content, replaced where it is", () => {
+  it("is in the next saved version when it was replaced online", async () => {
+    // The edit that replaces an image changes its record and names a transfer for its bytes. The
+    // version saved after it held the new record over the old bytes: the file was already there.
+    const project = await arrange();
+    const server = project.start();
+    project.arrived.set("t1", NEW);
+    expect(await server.intent(PROJECT, replace("t1", "new"))).toMatchObject({ kind: "effect" });
+    await server.bytesArrived(PROJECT, "t1");
+    await server.snapshot(PROJECT);
+
+    expect(await project.saved(CONTENT)).toEqual(NEW);
+    expect(JSON.parse((await project.saved(RECORDS))!.toString("utf8"))).toMatchObject({ [IMAGE]: { hash: "new" } });
+  });
+
+  it("is in the next saved version when a Studio back from offline sent it as a transfer", async () => {
+    const project = await arrange();
+    const server = project.start();
+    project.arrived.set("t1", NEW);
+    expect(await server.intent(PROJECT, put(blob("t1", NEW)))).toMatchObject({ kind: "effect" });
+    await server.bytesArrived(PROJECT, "t1");
+    await server.snapshot(PROJECT);
+
+    expect(await project.saved(CONTENT)).toEqual(NEW);
+    // And held as what the version has, which is now true of it.
+    expect((await server.base(PROJECT))?.files.get(CONTENT)).toEqual(NEW);
+  });
+
+  it("makes no new version when the same transfer comes round again", async () => {
+    // A restart before the version reaches the disk has the edit applied again and its bytes owed
+    // again. They are the bytes the file already holds: nothing is written, and no version is made.
+    const project = await arrange();
+    const first = project.start();
+    project.arrived.set("t1", NEW);
+    await first.intent(PROJECT, replace("t1", "new"));
+    await first.bytesArrived(PROJECT, "t1");
+    const saved = await first.snapshot(PROJECT);
+    expect(saved.revision).toBeDefined();
+
+    // The mark is put back to before the edit, as it is for a version the repository lost.
+    project.db.prepare("UPDATE doc_snapshots SET seq = 0 WHERE project_id = ?").run(PROJECT);
+    const second = project.start();
+    expect((await second.snapshot(PROJECT)).revision).toBeUndefined();
+    expect(await project.saved(CONTENT)).toEqual(NEW);
+  });
+
+  it("is the later of two replacements, whichever transfer arrives first", async () => {
+    const project = await arrange();
+    const server = project.start();
+    await server.intent(PROJECT, replace("t1", "new"));
+    await server.intent(PROJECT, replace("t2", "newer"));
+    // The second one's bytes are here; the first one's are still on their way.
+    project.arrived.set("t2", NEWER);
+    await server.bytesArrived(PROJECT, "t2");
+    await server.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+
+    // And now the first arrives. It is nobody's content any more.
+    project.arrived.set("t1", NEW);
+    await server.bytesArrived(PROJECT, "t1");
+    project.clock.now = 5000;
+    await server.tick();
+    await server.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+  });
+
+  it("is the later of two replacements when both transfers are here", async () => {
+    const project = await arrange();
+    const server = project.start();
+    project.arrived.set("t1", NEW);
+    project.arrived.set("t2", NEWER);
+    await server.intent(PROJECT, replace("t1", "new"));
+    await server.intent(PROJECT, replace("t2", "newer"));
+    await server.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+  });
+
+  it("is the later of two replacements after a restart between them and the version", async () => {
+    const project = await arrange();
+    const first = project.start();
+    project.arrived.set("t1", NEW);
+    project.arrived.set("t2", NEWER);
+    await first.intent(PROJECT, replace("t1", "new"));
+    await first.intent(PROJECT, replace("t2", "newer"));
+    await first.bytesArrived(PROJECT, "t1");
+    await first.bytesArrived(PROJECT, "t2");
+
+    // A restart empties the blob store: what was kept is what the version is written from.
+    project.arrived.clear();
+    const second = project.start();
+    await second.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+  });
+
+  it("is what an edit to the asset brought, over what a whole file left held at its path", async () => {
+    // A Studio back from offline sent the file whole, small enough to travel inside the edit, so
+    // the authority holds it. Then somebody replaces the image online. What was held is no longer
+    // the asset's content: written with every version, it put the old bytes back over the new.
+    const project = await arrange();
+    const server = project.start();
+    await server.intent(PROJECT, put(inline(NEW)));
+    await server.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEW);
+
+    project.arrived.set("t2", NEWER);
+    await server.intent(PROJECT, replace("t2", "newer"));
+    await server.bytesArrived(PROJECT, "t2");
+    await server.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+    expect((await server.current(PROJECT, CONTENT))?.content).toBeUndefined();
+
+    // And it stays so through the versions after it.
+    await server.intent(PROJECT, replace("t3", "newest"));
+    await server.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+  });
+
+  it("is what an edit to the asset brought, after a restart that applies both again", async () => {
+    const project = await arrange();
+    const first = project.start();
+    project.arrived.set("t2", NEWER);
+    await first.intent(PROJECT, put(inline(NEW)));
+    await first.intent(PROJECT, replace("t2", "newer"));
+    await first.bytesArrived(PROJECT, "t2");
+
+    const second = project.start();
+    await second.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+    await second.intent(PROJECT, replace("t3", "newest"));
+    await second.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+  });
+
+  it("is the whole file sent last, over a transfer an earlier edit named", async () => {
+    // The transfer is still owed when a later edit puts the file inside itself. Written after the
+    // files the authority holds, the older bytes landed on top.
+    const project = await arrange();
+    const server = project.start();
+    project.arrived.set("t1", NEW);
+    await server.intent(PROJECT, replace("t1", "new"));
+    await server.bytesArrived(PROJECT, "t1");
+    await server.intent(PROJECT, put(inline(NEWER)));
+    await server.snapshot(PROJECT);
+    expect(await project.saved(CONTENT)).toEqual(NEWER);
+  });
+
   it("lets go of what it kept of a transfer nothing will be written from", async () => {
     const project = await arrange();
     const server = project.start();

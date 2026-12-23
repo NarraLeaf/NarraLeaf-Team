@@ -19,7 +19,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
-  ASSET_CONTENT_ROOT,
   assetBytesOf,
   fileBytesOf,
   isTeamFilePath,
@@ -46,12 +45,10 @@ import { RepositoryNotEmptyError } from "../projects/workingCopy.js";
 
 export type { LoadedProject } from "./projectFiles.js";
 
-/** A file a snapshot writes from bytes that came through the blob store. */
+/** A file a snapshot writes from bytes that came through the blob store, over whatever was at its path. */
 export interface SnapshotBlob {
   readonly path: string;
   readonly bytes: Buffer;
-  /** Written over a different file at the path - a whole file - where an asset's content never is. */
-  readonly replace?: boolean;
 }
 
 /**
@@ -236,8 +233,6 @@ interface Loaded {
 interface OwedTransfer {
   transferId: string;
   path: string;
-  /** A whole file, written over what was there; an asset's content is not. */
-  replace: boolean;
   /**
    * Named by an edit to the asset whose file this is, rather than by a whole file put at the path.
    * The authority holds nothing for such a file; see {@link ProjectAuthorities.#owe}.
@@ -267,7 +262,7 @@ function owedBy(document: KernelDocument, op: KernelOp, dropped: (why: string) =
     const path = typeof part.transferId === "string" && typeof part.assetId === "string" && (part.path === null || typeof part.path === "string")
       ? assetContentPath(part.assetId, part.path)
       : undefined;
-    return path === undefined ? [] : [{ transferId: part.transferId, path, replace: false, ofAsset: true, kept: false }];
+    return path === undefined ? [] : [{ transferId: part.transferId, path, ofAsset: true, kept: false }];
   });
   const file = fileBytesOf(document, op);
   if (file !== undefined) {
@@ -275,7 +270,7 @@ function owedBy(document: KernelDocument, op: KernelOp, dropped: (why: string) =
     if (typeof file.transferId !== "string" || typeof path !== "string" || !sharedAsFile(path)) {
       dropped("the file it addresses is not one a team project shares");
     } else {
-      owed.push({ transferId: file.transferId, path, replace: !path.startsWith(`${ASSET_CONTENT_ROOT}/`), ofAsset: false, kept: false });
+      owed.push({ transferId: file.transferId, path, ofAsset: false, kept: false });
     }
   }
   return owed;
@@ -618,7 +613,7 @@ export class ProjectAuthorities {
     for (const owed of loaded.owedBytes.values()) {
       const bytes = await this.#owedBytes(projectId, owed);
       if (bytes !== undefined) {
-        blobs.push({ path: owed.path, bytes, ...(owed.replace ? { replace: true } : {}) });
+        blobs.push({ path: owed.path, bytes });
         written.push({ owed, bytes });
       }
     }
@@ -934,12 +929,13 @@ export class ProjectAuthorities {
    * Take in what one applied edit says of files' bytes: the transfers it names are owed to the
    * next version, and for every path it speaks for, nothing an earlier edit said still is.
    *
-   * ❗ **For each path, only the last edit that gave it bytes counts.** A transfer is written into
-   * a version after the files the authority holds, so one named by an earlier edit landed on top
-   * of a later edit's bytes: a file put inside its edit - or removed - after a transfer for it was
-   * named was saved as the transfer. So an edit that puts a whole file, or names a transfer for an
-   * asset's file, takes every older transfer for that path out of what is owed. What was kept of
-   * one goes the way kept bytes go once a version holds them.
+   * ❗ **For each path, only the last edit that gave it bytes counts.** A transfer is written over
+   * whatever is at its path, so one named by an earlier edit must not be written after a later
+   * edit's bytes: an image replaced twice came out as the first replacement when that one's
+   * transfer was the slower, and a file put inside its edit - or removed - after a transfer for
+   * it was named was saved as the transfer, which is written last. So an edit that puts a whole
+   * file, or names a transfer for an asset's file, takes every older transfer for that path out of
+   * what is owed. What was kept of one goes the way kept bytes go once a version holds them.
    *
    * And an asset's file that an edit to the asset gives bytes to is no longer whatever a whole
    * file left held at its path - a Studio back from offline sends a replaced asset that way. Held
