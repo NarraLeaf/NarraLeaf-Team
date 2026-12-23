@@ -289,7 +289,7 @@ describe("where the bytes of a whole file are written", () => {
     await server.bytesArrived(PROJECT, "t1");
     await server.snapshot(PROJECT);
 
-    expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes: BYTES, replace: true }]);
+    expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes: BYTES }]);
     expect((await server.base(PROJECT))?.files.get("icon.png")).toEqual(BYTES);
   });
 
@@ -718,7 +718,7 @@ describe("the project authorities", () => {
 
       const { server } = over(db, repository, { blobs: new Map(), keeper });
       await server.snapshot(PROJECT);
-      expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes, replace: true }]);
+      expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes }]);
     });
   });
 
@@ -952,7 +952,7 @@ describe("the project authorities", () => {
       const clock = { now: 0 };
       const second = authorities(db, repository, [], clock, { blobs: new Map(), keeper });
       await second.snapshot(PROJECT);
-      expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes: Buffer.from([0, 2, 3]), replace: true }]);
+      expect(repository.blobs.at(-1)).toEqual([{ path: "icon.png", bytes: Buffer.from([0, 2, 3]) }]);
       // Still kept beside the version, until that version has had time to reach the disk.
       expect(kept.size).toBe(1);
       clock.now = 60_000;

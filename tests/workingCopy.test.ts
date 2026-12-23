@@ -93,6 +93,56 @@ describe("writing a snapshot into a working copy", () => {
     expect(await readFile(join(copy, "editor/story/index.json"), "utf8")).toBe('{"stories":[]}');
   });
 
+  it("writes a transfer's bytes over a different file already at their path", async () => {
+    // An asset's file is named by the asset's id, so a replaced image arrives at the path the old
+    // one is at. Left alone for being there, the version kept the old image under the new record.
+    const { options, copy } = await arrange();
+    const path = "assets/content/ab/cd/ef01";
+    await mkdir(join(copy, "assets/content/ab/cd"), { recursive: true });
+    await writeFile(join(copy, path), Buffer.from([0, 1, 1]));
+
+    const result = await commitSnapshot(options, new Map(), "a version", [{ path, bytes: Buffer.from([0, 2, 2, 2]) }]);
+
+    expect(result).toEqual({ revision: "r1", changed: [path] });
+    expect(await readFile(join(copy, path))).toEqual(Buffer.from([0, 2, 2, 2]));
+  });
+
+  it("writes them over a file of the same length too", async () => {
+    const { options, copy } = await arrange();
+    const path = "assets/content/ab/cd/ef01";
+    await mkdir(join(copy, "assets/content/ab/cd"), { recursive: true });
+    await writeFile(join(copy, path), Buffer.from([0, 1, 1]));
+
+    await commitSnapshot(options, new Map(), "a version", [{ path, bytes: Buffer.from([0, 2, 2]) }]);
+
+    expect(await readFile(join(copy, path))).toEqual(Buffer.from([0, 2, 2]));
+  });
+
+  it("writes nothing, and makes no version, for bytes the file already holds", async () => {
+    // The same transfer coming round again: after a restart, its edit is applied again.
+    const { options, copy } = await arrange();
+    const path = "assets/content/ab/cd/ef01";
+    await mkdir(join(copy, "assets/content/ab/cd"), { recursive: true });
+    await writeFile(join(copy, path), Buffer.from([0, 2, 2]));
+
+    const result = await commitSnapshot(options, new Map(), "a version", [{ path, bytes: Buffer.from([0, 2, 2]) }]);
+
+    expect(result).toEqual({ changed: [] });
+  });
+
+  it("leaves a folder alone that stands where a transfer's bytes would go", async () => {
+    // An asset kept as a folder of files has that folder at the path a single file would have.
+    const { options, copy } = await arrange();
+    const path = "assets/content/ab/cd/ef01";
+    await mkdir(join(copy, path), { recursive: true });
+    await writeFile(join(copy, path, "model.json"), "{}");
+
+    const result = await commitSnapshot(options, new Map(), "a version", [{ path, bytes: Buffer.from([0, 2, 2]) }]);
+
+    expect(result).toEqual({ changed: [] });
+    expect(await readFile(join(copy, path, "model.json"), "utf8")).toBe("{}");
+  });
+
   it.skipIf(!linksDirectories)("refuses a document whose directory is a link out of the working copy", async () => {
     const { options, copy, outside } = await arrange();
     await symlink(outside, join(copy, "editor"), DIRECTORY_LINK);

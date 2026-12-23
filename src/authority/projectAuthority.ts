@@ -304,6 +304,18 @@ export class ProjectAuthority {
     }
   }
 
+  /**
+   * Let go of a whole file held at a path whose bytes now come another way: an edit to the asset
+   * it is the file of has named a transfer for them. Not an edit - the project's records are what
+   * they were - so nothing is logged and the seq does not move. What last wrote the path is
+   * remembered still, for an offline edit that is older than it.
+   */
+  release(path: string): void {
+    if (isHeldFile(this.#files.get(path))) {
+      this.#files.delete(path);
+    }
+  }
+
   /** The sequence number that last wrote one record, or zero. */
   lastWrite(key: string): number {
     const written = this.#written.get(key) ?? 0;

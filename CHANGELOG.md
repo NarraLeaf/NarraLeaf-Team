@@ -10,6 +10,21 @@
   there yet, and the list in Studio went on without it until the project next
   changed, as if nothing had been saved. The copy is now brought up to date
   before the first answer after a version is saved.
+- **A replaced asset is saved with its new content.** An asset's file is named
+  by the asset's id, so replacing an image puts new bytes where the old ones
+  are. A version saved afterwards left the file alone for already being there
+  and held the new record over the old bytes: the people online when it was
+  replaced had the new image, and everybody who cloned the project, or was
+  brought back to that version, had the old one. The bytes that arrive are now
+  written over a file that differs from them. A project saved in that state
+  stays as it is until the asset is replaced again.
+- **A file's bytes are the ones sent last.** A file that came as a transfer was
+  written into the next version after everything else, whatever had been said
+  of its path since. A file sent again inside a later edit, or removed, before
+  that version was saved came out as the transfer; an asset replaced twice
+  came out as the first replacement when its transfer was the slower. An edit
+  that gives a path its bytes, or removes the file, now stands over every
+  transfer named for that path before it.
 
 ## [1.1.7]
 
