@@ -19,7 +19,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
-  ASSET_CONTENT_ROOT,
   assetBytesOf,
   fileBytesOf,
   isTeamFilePath,
@@ -46,12 +45,10 @@ import { RepositoryNotEmptyError } from "../projects/workingCopy.js";
 
 export type { LoadedProject } from "./projectFiles.js";
 
-/** A file a snapshot writes from bytes that came through the blob store. */
+/** A file a snapshot writes from bytes that came through the blob store, over whatever was at its path. */
 export interface SnapshotBlob {
   readonly path: string;
   readonly bytes: Buffer;
-  /** Written over a different file at the path - a whole file - where an asset's content never is. */
-  readonly replace?: boolean;
 }
 
 /**
@@ -236,8 +233,11 @@ interface Loaded {
 interface OwedTransfer {
   transferId: string;
   path: string;
-  /** A whole file, written over what was there; an asset's content is not. */
-  replace: boolean;
+  /**
+   * Named by an edit to the asset whose file this is, rather than by a whole file put at the path.
+   * The authority holds nothing for such a file; see {@link ProjectAuthorities.#owe}.
+   */
+  ofAsset: boolean;
   /** Kept by the {@link OwedBytesKeeper}: safe across a restart. */
   kept: boolean;
 }
@@ -262,7 +262,7 @@ function owedBy(document: KernelDocument, op: KernelOp, dropped: (why: string) =
     const path = typeof part.transferId === "string" && typeof part.assetId === "string" && (part.path === null || typeof part.path === "string")
       ? assetContentPath(part.assetId, part.path)
       : undefined;
-    return path === undefined ? [] : [{ transferId: part.transferId, path, replace: false, kept: false }];
+    return path === undefined ? [] : [{ transferId: part.transferId, path, ofAsset: true, kept: false }];
   });
   const file = fileBytesOf(document, op);
   if (file !== undefined) {
@@ -270,10 +270,24 @@ function owedBy(document: KernelDocument, op: KernelOp, dropped: (why: string) =
     if (typeof file.transferId !== "string" || typeof path !== "string" || !sharedAsFile(path)) {
       dropped("the file it addresses is not one a team project shares");
     } else {
-      owed.push({ transferId: file.transferId, path, replace: !path.startsWith(`${ASSET_CONTENT_ROOT}/`), kept: false });
+      owed.push({ transferId: file.transferId, path, ofAsset: false, kept: false });
     }
   }
   return owed;
+}
+
+/**
+ * The path an edit puts a whole file at - with its bytes inside it, as a transfer, or to remove
+ * it - or undefined for any other edit.
+ */
+function wholeFileOf(document: KernelDocument, op: KernelOp): string | undefined {
+  // Read out of the log as well as off an edit that has just landed, so nothing is taken for granted
+  // about the shape of either.
+  if (typeof document !== "object" || document === null || typeof op !== "object" || op === null) {
+    return undefined;
+  }
+  const { doc, path } = document as { doc?: unknown; path?: unknown };
+  return doc === "file" && typeof path === "string" && (op as { op?: unknown }).op === "put-file" ? path : undefined;
 }
 
 /** Whether bytes may be written at a path: the kernel shares it as a file, and it is not the repository's own. */
@@ -514,8 +528,7 @@ export class ProjectAuthorities {
       };
     }
     loaded.lastEdit = this.#now();
-    for (const owed of this.#owedBy(projectId, answer.seq, intent.document, intent.op)) {
-      loaded.owedBytes.set(owed.transferId, owed);
+    for (const owed of this.#owe(projectId, loaded, answer.seq, intent.document, intent.op, this.#now())) {
       // Perhaps already here: a file is sent before the edit that names it.
       void this.bytesArrived(projectId, owed.transferId);
     }
@@ -600,7 +613,7 @@ export class ProjectAuthorities {
     for (const owed of loaded.owedBytes.values()) {
       const bytes = await this.#owedBytes(projectId, owed);
       if (bytes !== undefined) {
-        blobs.push({ path: owed.path, bytes, ...(owed.replace ? { replace: true } : {}) });
+        blobs.push({ path: owed.path, bytes });
         written.push({ owed, bytes });
       }
     }
@@ -903,15 +916,49 @@ export class ProjectAuthorities {
       });
       if (!applied) skipped += 1;
       // Files an unsnapshotted operation named are still owed to the next version.
-      for (const owed of this.#owedBy(projectId, effect.seq, document, op)) {
-        entry.owedBytes.set(owed.transferId, owed);
-      }
+      this.#owe(projectId, entry, effect.seq, document, op, 0);
     }
     if (skipped > 0) {
       this.#options.log?.(`authority: ${projectId} reopened with ${skipped} logged edits that no longer applied`);
     }
     this.#loaded.set(projectId, entry);
     return entry;
+  }
+
+  /**
+   * Take in what one applied edit says of files' bytes: the transfers it names are owed to the
+   * next version, and for every path it speaks for, nothing an earlier edit said still is.
+   *
+   * ❗ **For each path, only the last edit that gave it bytes counts.** A transfer is written over
+   * whatever is at its path, so one named by an earlier edit must not be written after a later
+   * edit's bytes: an image replaced twice came out as the first replacement when that one's
+   * transfer was the slower, and a file put inside its edit - or removed - after a transfer for
+   * it was named was saved as the transfer, which is written last. So an edit that puts a whole
+   * file, or names a transfer for an asset's file, takes every older transfer for that path out of
+   * what is owed. What was kept of one goes the way kept bytes go once a version holds them.
+   *
+   * And an asset's file that an edit to the asset gives bytes to is no longer whatever a whole
+   * file left held at its path - a Studio back from offline sends a replaced asset that way. Held
+   * on, it was written with every version, over the transfer's bytes in the one after.
+   *
+   * Called where an edit lands and where the log is applied again, so both say the same.
+   */
+  #owe(projectId: string, loaded: Loaded, seq: number, document: KernelDocument, op: KernelOp, at: number): OwedTransfer[] {
+    const owes = this.#owedBy(projectId, seq, document, op);
+    const spoken = new Set(owes.map((owed) => owed.path));
+    const whole = wholeFileOf(document, op);
+    if (whole !== undefined) spoken.add(whole);
+    for (const [transferId, earlier] of loaded.owedBytes) {
+      if (spoken.has(earlier.path) && !owes.some((owed) => owed.transferId === transferId)) {
+        loaded.owedBytes.delete(transferId);
+        loaded.settledBytes.push({ transferId, at });
+      }
+    }
+    for (const owed of owes) {
+      if (owed.ofAsset) loaded.authority.release(owed.path);
+      loaded.owedBytes.set(owed.transferId, owed);
+    }
+    return owes;
   }
 
   /**
