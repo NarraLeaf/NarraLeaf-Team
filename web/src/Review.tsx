@@ -5,7 +5,7 @@
  * for review, approved, or sent back with a reason. A lock says one person is
  * working on an asset for a while; the server refuses others' edits to it.
  * Neither touches the project's files: the page shows them beside what the
- * files say, and works out a milestone's progress from both.
+ * files say.
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
@@ -22,9 +22,10 @@ import {
   type TeamProjectRole,
 } from "@narraleaf/team-protocol";
 
+import { nameOf } from "./names";
 import { Icon, type IconName } from "./Icon";
-import { t, type Phrase } from "./i18n";
-import { ActionMenu, Dialog, RelativeTime, Switch, toast, toastError, type MenuAction } from "./ui";
+import { locale, t, type Phrase } from "./i18n";
+import { ActionMenu, Dialog, RelativeTime, toast, toastError, type MenuAction } from "./ui";
 import type { TeamConnection } from "./socket";
 
 /* ------------------------------------------------------------ approvals */
@@ -76,10 +77,18 @@ export function useApprovals(connection: TeamConnection, open: boolean, projectI
   return approvals;
 }
 
+/** Move one scene or asset, by the name the people told of it know it by. */
+export function moveApproval(connection: TeamConnection, projectId: string, target: string, title: string, status: TeamApprovalStatus, note?: string): Promise<void> {
+  return connection
+    .call("approvals.set", { project: projectId, target, status, title: title.slice(0, 200), ...(note === undefined ? {} : { note }) })
+    .then(() => toast(t(STATUS_PHRASE[status])))
+    .catch(toastError);
+}
+
 export function ApprovalBadge({ approval }: { approval: TeamApproval | undefined }) {
   const status = approval?.status ?? "draft";
   if (approval === undefined) return null;
-  const title = [t(STATUS_PHRASE[status]), approval.by === undefined ? "" : `· ${approval.by}`, approval.note === undefined ? "" : `\n${approval.note}`].join(" ").trim();
+  const title = [t(STATUS_PHRASE[status]), approval.by === undefined ? "" : `· ${nameOf(approval.by)}`, approval.note === undefined ? "" : `\n${approval.note}`].join(" ").trim();
   return (
     <span className={`approval approval-${status}`} title={title}>
       <Icon name={STATUS_ICON[status]} size={12} />
@@ -107,11 +116,7 @@ export function ApprovalControl(props: {
   const status = approval?.status ?? "draft";
   const mayWork = role === "owner" || role === "editor";
   const mayJudge = role === "owner" || role === "reviewer";
-  const set = (next: TeamApprovalStatus, note?: string) =>
-    connection
-      .call("approvals.set", { project: projectId, target, status: next, ...(note === undefined ? {} : { note }) })
-      .then(() => toast(t(STATUS_PHRASE[next])))
-      .catch(toastError);
+  const set = (next: TeamApprovalStatus, note?: string) => moveApproval(connection, projectId, target, label, next, note);
   const actions: (MenuAction | false)[] = [
     mayWork && status !== "pending" && { label: t("approvalAsk"), icon: "review", run: () => void set("pending") },
     mayJudge && status !== "approved" && { label: t("approvalApprove"), icon: "tick", run: () => void set("approved") },
@@ -143,7 +148,7 @@ export function ApprovalControl(props: {
       />
       {status === "changes" && approval?.note !== undefined ? (
         <span className="approval-note muted small" title={approval.note}>
-          {approval.by === undefined ? "" : `${approval.by}: `}
+          {approval.by === undefined ? "" : `${nameOf(approval.by)}: `}
           {approval.note}
         </span>
       ) : null}
@@ -165,7 +170,7 @@ export function ApprovalControl(props: {
               {history.map((change, index) => (
                 <li key={`${change.at}-${index}`}>
                   <ApprovalBadge approval={change} />
-                  <span className="small">{change.by ?? "?"}</span>
+                  <span className="small">{nameOf(change.by ?? "?")}</span>
                   <RelativeTime at={change.at} className="muted small" />
                   {change.note === undefined ? null : <p className="approval-history-note">{change.note}</p>}
                 </li>
@@ -178,7 +183,8 @@ export function ApprovalControl(props: {
   );
 }
 
-function SendBack({ label, done }: { label: string; done: (note: string | undefined) => void }) {
+/** Asks why something is sent back; it cannot be without saying. */
+export function SendBack({ label, done }: { label: string; done: (note: string | undefined) => void }) {
   const [note, setNote] = useState("");
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
@@ -276,7 +282,7 @@ export function LockControl(props: {
       .then(() => toast(t("lockReleased", { what: assetName })))
       .catch(toastError);
   if (lock === undefined && !mayLock) return null;
-  const until = lock === undefined ? "" : new Date(lock.expiresAt).toLocaleString();
+  const until = lock === undefined ? "" : new Date(lock.expiresAt).toLocaleString(locale);
   return (
     <ActionMenu
       label={t("lockFor", { what: assetName })}
@@ -287,9 +293,9 @@ export function LockControl(props: {
             {t("lockTake")}
           </span>
         ) : (
-          <span className={mine ? "lock-badge is-mine" : "lock-badge"} title={t("lockHeldUntil", { who: lock.holder, until })}>
+          <span className={mine ? "lock-badge is-mine" : "lock-badge"} title={t("lockHeldUntil", { who: nameOf(lock.holder), until })}>
             <Icon name="lock" size={12} />
-            {mine ? t("lockMine") : lock.holder}
+            {mine ? t("lockMine") : nameOf(lock.holder)}
           </span>
         )
       }
@@ -307,7 +313,7 @@ export function LockControl(props: {
             ]
           : [
               {
-                label: t("lockHeldUntil", { who: lock.holder, until }),
+                label: t("lockHeldUntil", { who: nameOf(lock.holder), until }),
                 icon: "info" as const,
                 disabledReason: lock.note ?? t("lockHeldHint"),
                 run: () => undefined,
@@ -322,23 +328,16 @@ export function LockControl(props: {
 /* ----------------------------------------------------------- milestones */
 
 /**
- * The milestones with dates and gates, on the project overview. A gate's
- * progress is the share of scenes approved, worked out here from the scenes
- * the page read and the approvals the server keeps.
+ * The project's milestones by date, on its overview.
  */
 export function MilestonePlan(props: {
   connection: TeamConnection;
-  open: boolean;
-  projectId: string;
   milestones: readonly TeamMilestone[];
-  sceneIds: readonly string[] | undefined;
-  approvals: ReadonlyMap<string, TeamApproval>;
   role: TeamProjectRole | undefined;
   me: string;
 }) {
-  const { connection, milestones, sceneIds, approvals, role, me } = props;
+  const { connection, milestones, role, me } = props;
   const [editing, setEditing] = useState<TeamMilestone | undefined>(undefined);
-  const approved = sceneIds === undefined ? undefined : sceneIds.filter((id) => approvals.get(sceneTarget(id))?.status === "approved").length;
   const ordered = [...milestones].sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) || a.createdAt - b.createdAt);
   const now = Date.now();
   if (ordered.length === 0) return null;
@@ -347,8 +346,7 @@ export function MilestonePlan(props: {
       <h2>{t("milestonePlan")}</h2>
       <ul>
         {ordered.map((milestone) => {
-          const late = milestone.dueAt !== undefined && milestone.dueAt < now;
-          const share = milestone.gate === true && approved !== undefined && sceneIds !== undefined && sceneIds.length > 0 ? approved / sceneIds.length : undefined;
+          const late = milestone.revision === "" && milestone.dueAt !== undefined && milestone.dueAt < now;
           const mayEdit = milestone.createdBy === me || role === "owner";
           return (
             <li key={milestone.id} className="milestone-row">
@@ -356,7 +354,6 @@ export function MilestonePlan(props: {
                 <span className="milestone-row-name">
                   <Icon name="flag" size={14} />
                   {milestone.name}
-                  {milestone.gate === true ? <span className="badge">{t("milestoneGate")}</span> : null}
                 </span>
                 {mayEdit ? (
                   <button className="btn btn-invisible btn-sm" onClick={() => setEditing(milestone)}>
@@ -365,17 +362,9 @@ export function MilestonePlan(props: {
                 ) : null}
               </div>
               <div className="muted small">
-                {milestone.dueAt === undefined ? t("milestoneNoDate") : <span className={late && share !== 1 ? "tone-danger" : undefined}>{t("milestoneDue", { when: new Date(milestone.dueAt).toLocaleDateString() })}</span>}
+                {milestone.dueAt === undefined ? t("milestoneNoDate") : <span className={late ? "tone-danger" : undefined}>{t("milestoneDue", { when: new Date(milestone.dueAt).toLocaleDateString(locale) })}</span>}
                 {milestone.note === undefined ? "" : ` · ${milestone.note}`}
               </div>
-              {share === undefined ? null : (
-                <div className="gate-progress" title={t("milestoneGateHint")}>
-                  <span className="gate-bar">
-                    <span style={{ width: `${Math.round(share * 100)}%` }} />
-                  </span>
-                  <span className="small">{t("milestoneGateCount", { done: String(approved), total: String(sceneIds?.length ?? 0) })}</span>
-                </div>
-              )}
             </li>
           );
         })}
@@ -391,22 +380,21 @@ function dateInput(at: number | undefined): string {
   return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
 }
 
-function MilestoneEditor({ connection, milestone, close }: { connection: TeamConnection; milestone: TeamMilestone; close: () => void }) {
+/** A milestone's name and day. What else it carries, a note or a gate set before, stays as it is. */
+export function MilestoneEditor({ connection, milestone, close }: { connection: TeamConnection; milestone: TeamMilestone; close: () => void }) {
   const [name, setName] = useState(milestone.name);
-  const [note, setNote] = useState(milestone.note ?? "");
   const [due, setDue] = useState(dateInput(milestone.dueAt));
-  const [gate, setGate] = useState(milestone.gate === true);
   const save = useCallback(() => {
     // The end of the chosen day, where the person is.
     const dueAt = due === "" ? null : new Date(`${due}T23:59:59`).getTime();
     void connection
-      .call("milestones.update", { milestone: milestone.id, name: name.trim(), note: note.trim() === "" ? null : note.trim(), dueAt, gate })
+      .call("milestones.update", { milestone: milestone.id, name: name.trim(), dueAt })
       .then(() => {
         toast(t("saved"));
         close();
       })
       .catch(toastError);
-  }, [connection, milestone.id, name, note, due, gate, close]);
+  }, [connection, milestone.id, name, due, close]);
   return (
     <Dialog
       title={t("milestoneEdit")}
@@ -431,17 +419,6 @@ function MilestoneEditor({ connection, milestone, close }: { connection: TeamCon
           <span>{t("milestoneDueLabel")}</span>
           <input type="date" value={due} onChange={(event) => setDue(event.target.value)} />
         </label>
-        <label className="field">
-          <span>{t("milestoneNote")}</span>
-          <textarea rows={2} maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} />
-        </label>
-        <div className="field-row">
-          <span>
-            <strong>{t("milestoneGate")}</strong>
-            <span className="muted small"> — {t("milestoneGateHint")}</span>
-          </span>
-          <Switch checked={gate} onChange={setGate} label={t("milestoneGate")} />
-        </div>
       </div>
     </Dialog>
   );

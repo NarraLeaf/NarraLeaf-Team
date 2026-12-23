@@ -34,10 +34,13 @@ import { Icon, type IconName } from "./Icon";
 import { useMilestoneList } from "./Progress";
 import { byPriorityThenDue, DuePicker, dueLabel, dueTone, KIND_PHRASE, KINDS, labelHue, PRIORITIES, PRIORITY_PHRASE, PriorityFlag, TodoComposer } from "./TodoComposer";
 import { studioConnectLink } from "./studioLink";
-import { chooseLanguage, chosenLanguage, t, type Language, type Phrase } from "./i18n";
+import { chooseLanguage, chosenLanguage, type Language, locale, t, type Phrase } from "./i18n";
+import { nameOf } from "./names";
+import { summaryLine } from "./revisions";
+import { PERSONAL_MENU, type PersonalSection } from "./routes";
 import { chooseTheme, chosenTheme, type ThemeChoice } from "./theme";
 import { ago } from "./ui/time";
-import { Blankslate, confirmAction, Flash, SelectPanel, SettingsLayout, Skeleton, Subhead, toast, toastError, UnderlineNav } from "./ui";
+import { Blankslate, confirmAction, Flash, LinkRows, SelectPanel, SettingsLayout, Skeleton, Subhead, toast, toastError, UnderlineNav } from "./ui";
 import type { ConnectionState, TeamConnection } from "./socket";
 
 function errorText(caught: unknown): string {
@@ -226,7 +229,7 @@ export function Timeline({
                   <span className="muted"> · {projectNames.get(row.project)}</span>
                 ) : null}
               </div>
-              {row.summary ? <div className="muted timeline-summary">{row.summary}</div> : null}
+              {row.summary ? <div className="muted timeline-summary">{summaryLine(row.summary)}</div> : null}
             </div>
             <span className="muted small">{ago(row.at)}</span>
           </li>
@@ -390,12 +393,12 @@ export function Todos({
               onChange={(at) => void update(todo, { dueAt: at ?? null })}
               align="start"
               className={`todo-due due-${todo.status === "done" ? "later" : dueTone(todo.dueAt)}`}
-              title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString()}`}
+              title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString(locale)}`}
             >
               <Icon name="calendar" size={12} /> {dueLabel(todo.dueAt)}
             </DuePicker>
           ) : (
-            <span className={`todo-due due-${todo.status === "done" ? "later" : dueTone(todo.dueAt)}`} title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString()}`}>
+            <span className={`todo-due due-${todo.status === "done" ? "later" : dueTone(todo.dueAt)}`} title={`${t("todoDue")}: ${new Date(todo.dueAt).toLocaleDateString(locale)}`}>
               <Icon name="calendar" size={12} /> {dueLabel(todo.dueAt)}
             </span>
           )}
@@ -405,7 +408,7 @@ export function Todos({
             </span>
           )}
           <span>{todo.visibility === "private" ? t("visibilityPrivate") : t("visibilityProject")}</span>
-          {todo.assignee !== undefined ? <span>→ {todo.assignee}</span> : null}
+          {todo.assignee !== undefined ? <span>→ {nameOf(todo.assignee)}</span> : null}
           {todo.milestone === undefined ? null : (
             <span>
               <Icon name="diamond" size={12} /> {milestones?.find((milestone) => milestone.id === todo.milestone)?.name ?? "…"}
@@ -413,7 +416,7 @@ export function Todos({
           )}
           {todo.doneRevision !== undefined && todo.project !== undefined ? (
             <a href={`/console/p/${encodeURIComponent(todo.project)}/history?rev=${encodeURIComponent(todo.doneRevision)}`}>
-              {t("doneIn", { rev: todo.doneRevision.slice(0, 8) })}
+              {t("doneIn")}
             </a>
           ) : null}
         </div>
@@ -473,7 +476,7 @@ export function Todos({
                 value: milestone.id,
                 label: milestone.name,
                 icon: "diamond" as const,
-                description: milestone.dueAt === undefined ? undefined : new Date(milestone.dueAt).toLocaleDateString(),
+                description: milestone.dueAt === undefined ? undefined : new Date(milestone.dueAt).toLocaleDateString(locale),
               })),
             ]}
           />
@@ -875,16 +878,33 @@ export function useNotifications(connection: TeamConnection, state: ConnectionSt
 }
 
 /** Where a notification leads, as the shell routes it. */
-export type NotificationTarget = { readonly project?: string; readonly tab: string; readonly chat?: boolean };
+export type NotificationTarget = {
+  readonly project?: string;
+  readonly tab: string;
+  readonly chat?: boolean;
+  /** The comments it is about, which say what line they are on. */
+  readonly thread?: string;
+  readonly scene?: string;
+};
 
 export function notificationTarget(n: TeamNotification): NotificationTarget {
   if (n.ref?.startsWith("chat:") === true) return { ...(n.project === undefined ? {} : { project: n.project }), tab: "story", chat: true };
   if (n.kind === "assigned") return { ...(n.project === undefined ? {} : { project: n.project }), tab: n.project === undefined ? "me" : "todos" };
+  // A verdict on a scene is read on the scene; what waits for one is on the page of what waits.
+  if (n.kind === "review-answered" && n.ref?.startsWith("scene:") === true) {
+    return { ...(n.project === undefined ? {} : { project: n.project }), tab: "story", scene: n.ref.slice("scene:".length) };
+  }
   if (n.kind === "review-requested" || n.kind === "review-answered") return { ...(n.project === undefined ? {} : { project: n.project }), tab: "reviews" };
   // A request waits in its project's settings, or the back office for leave to make projects; an answer lands on the project or the project list.
   if (n.kind === "access-requested") return n.project === undefined ? { tab: "admin" } : { project: n.project, tab: "settings" };
   if (n.kind === "access-decided") return n.project === undefined ? { tab: "projects" } : { project: n.project, tab: "overview" };
-  return { ...(n.project === undefined ? {} : { project: n.project }), tab: "story" };
+  const scene = n.ref?.startsWith("scene:") === true ? n.ref.slice("scene:".length) : undefined;
+  return {
+    ...(n.project === undefined ? {} : { project: n.project }),
+    tab: "story",
+    ...(scene === undefined ? {} : { scene }),
+    ...((n.kind === "mention" || n.kind === "reply") && n.ref !== undefined ? { thread: n.ref } : {}),
+  };
 }
 
 export function NotificationList({
@@ -908,10 +928,10 @@ export function NotificationList({
               open?.(notificationTarget(n));
             }}
           >
-            <Face name={n.actor ?? "?"} user={n.actor} size={26} />
+            <Face name={nameOf(n.actor ?? "?")} user={n.actor} size={26} />
             <span className="bell-item-text">
-              <span>{t(NOTIFICATION_PHRASE[n.kind], { who: n.actor ?? "?" })}</span>
-              {n.summary ? <span className="muted small bell-summary">{n.summary}</span> : null}
+              <span>{t(NOTIFICATION_PHRASE[n.kind], { who: nameOf(n.actor ?? "?") })}</span>
+              {n.summary ? <span className="muted small bell-summary">{summaryLine(n.summary)}</span> : null}
               <span className="muted small">{ago(n.at)}</span>
             </span>
           </button>
@@ -976,8 +996,6 @@ export function MyTodos({ connection, state, account }: { connection: TeamConnec
 /* --------------------------------------------------------------- settings */
 
 /** The parts of the personal settings, each on a page of its own, the way GitHub's are. */
-export const PERSONAL_SECTIONS = ["profile", "appearance", "notifications", "security", "tokens", "studio"] as const;
-export type PersonalSection = (typeof PERSONAL_SECTIONS)[number];
 const PERSONAL_PHRASE: Record<PersonalSection, Phrase> = {
   profile: "profile",
   appearance: "appearance",
@@ -1209,7 +1227,7 @@ function ProfileSettings({ connection, open, policy }: { connection: TeamConnect
 }
 
 /** Two-step sign-in and the Studio apps signed in to this account. */
-function SecuritySettings({ connection, open }: { connection: TeamConnection; open: boolean }) {
+function SecuritySettings({ connection, open, openTokens }: { connection: TeamConnection; open: boolean; openTokens: () => void }) {
   const [devices, setDevices] = useState<readonly TeamAccountDevice[] | undefined>(undefined);
   const load = useCallback(() => {
     connection
@@ -1261,6 +1279,10 @@ function SecuritySettings({ connection, open }: { connection: TeamConnection; op
             ))}
           </div>
         )}
+      </div>
+      <div>
+        <Subhead title={t("advanced")} />
+        <LinkRows rows={[{ key: "tokens", title: t("tokensTitle"), lead: t("tokensLead"), open: openTokens }]} />
       </div>
     </>
   );
@@ -1315,14 +1337,14 @@ export function Settings({
       </header>
       <SettingsLayout
         label={t("settings")}
-        active={section}
+        active={section === "tokens" ? "security" : section}
         onSelect={go}
-        groups={[(["profile", "appearance", "notifications"] as const).map(item), (["security", "tokens"] as const).map(item), (["studio"] as const).map(item)]}
+        groups={PERSONAL_MENU.map((group) => group.map(item))}
       >
         {section === "profile" ? <ProfileSettings connection={connection} open={open} policy={policy} /> : null}
         {section === "appearance" ? <Appearance /> : null}
         {section === "notifications" ? <NotificationSettings connection={connection} open={open} policy={policy} /> : null}
-        {section === "security" ? <SecuritySettings connection={connection} open={open} /> : null}
+        {section === "security" ? <SecuritySettings connection={connection} open={open} openTokens={() => go("tokens")} /> : null}
         {section === "tokens" ? open ? <ApiTokens connection={connection} policy={policy} /> : <Skeleton /> : null}
         {section === "studio" ? <StudioSettings connection={connection} open={open} /> : null}
       </SettingsLayout>

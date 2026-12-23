@@ -17,7 +17,7 @@ import {
   updateMilestone,
 } from "../../collab/milestones.js";
 import { Pace } from "../../collab/pace.js";
-import { APPROVAL_STATUSES, ApprovalRefusal, approvalHistory, approvalView, listApprovals, setApproval } from "../../collab/approvals.js";
+import { APPROVAL_STATUSES, approvalAudience, ApprovalRefusal, approvalHistory, approvalStatus, approvalView, listApprovals, setApproval } from "../../collab/approvals.js";
 import { listLocks, lockAsset, LockRefusal, lockView, unlockAsset } from "../../collab/locks.js";
 import { deleteFilter, FilterRefusal, listFilters, saveFilter } from "../../collab/filters.js";
 import { BuildRefusal, buildView, deleteAttachment, deleteBuild, listBuilds, updateBuild } from "../../collab/builds.js";
@@ -447,11 +447,15 @@ export function productionMethods(): TeamMethod[] {
         const read = paramsObject(params);
         const projectId = projectRef(context, requiredText(read, "project", ID_LIMIT));
         const note = optionalText(read, "note", NOTE_LIMIT);
+        const target = requiredText(read, "target", ANCHOR_FIELD_LIMIT);
+        // What the caller calls the scene or asset: this server never reads the files that name it.
+        const title = optionalText(read, "title", TITLE_LIMIT)?.trim() || undefined;
+        const before = approvalStatus(context.options.database, projectId, target);
         let approval;
         try {
           approval = setApproval(context.options.database, context.user, {
             projectId,
-            target: requiredText(read, "target", ANCHOR_FIELD_LIMIT),
+            target,
             status: oneOf(read, "status", APPROVAL_STATUSES),
             ...(note === undefined ? {} : { note }),
           });
@@ -461,12 +465,37 @@ export function productionMethods(): TeamMethod[] {
         const view = approvalView(context.options.database, approval);
         context.publish(projectApprovalsTopic(projectId), { kind: "approval-set", approval: view } satisfies TeamApprovalsEvent);
         if (approval.status === "approved" || approval.status === "changes") {
+          const said = [title, approval.note].filter((part) => part !== undefined).join(" · ");
           recordActivity(context.options.database, {
             accountId: context.user.id,
             projectId,
             kind: approval.status === "approved" ? "approved" : "sent-back",
             ref: approval.target,
-            summary: approval.note ?? approval.target,
+            ...(said === "" ? {} : { summary: said }),
+          });
+        }
+        if (approval.status !== "draft" && approval.status !== before) {
+          const asked = approval.status === "pending";
+          const kind = asked ? "review-requested" : "review-answered";
+          tellAccounts(
+            context,
+            notify(context.options.database, approvalAudience(context.options.database, approval), {
+              kind,
+              projectId,
+              ref: approval.target,
+              actorId: context.user.id,
+              ...(title === undefined ? {} : { summary: asked ? title : `${approval.status === "approved" ? "✓" : "✎"} ${title}` }),
+            }),
+          );
+          const what = title ?? (approval.target.startsWith("asset:") ? "an asset" : "a scene");
+          emitWebhookEvent(context.options.database, {
+            type: kind,
+            projectId,
+            actor: context.account.username,
+            ref: approval.target,
+            summary: asked
+              ? `${context.account.username} asked for a review: ${what}`
+              : `${context.account.username} ${approval.status === "approved" ? "approved" : "asked for changes to"}: ${what}`,
           });
         }
         return { approval: view };

@@ -35,7 +35,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { finished, pipeline } from "node:stream/promises";
 
-import { recordActivity } from "../collab/activity.js";
+import { importMessage, recordActivity, recordImport } from "../collab/activity.js";
 import {
   attachmentView,
   attachmentsDir,
@@ -331,7 +331,7 @@ async function uploadPackage(
       seeded = await authorities.seed(
         projectId,
         (place) => copyPackageFiles(partial, read.files, place),
-        `Imported from a project package (${read.projectName})`,
+        importMessage(read.projectName),
         user.username,
       );
     } catch (error) {
@@ -345,6 +345,7 @@ async function uploadPackage(
       }
       throw error;
     }
+    recordImport(service.database, projectId, user.id, seeded.revision, read.projectName);
     service.log?.(`team: ${user.username} imported a project package into ${projectId} (${seeded.changed.length} files)`);
     sendJson(response, 200, {
       ...(seeded.revision === undefined ? {} : { revision: seeded.revision }),

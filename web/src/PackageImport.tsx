@@ -4,15 +4,20 @@ import { formatBytes } from "./Builds";
 import { Icon } from "./Icon";
 import { language, t } from "./i18n";
 import type { TeamConnection } from "./socket";
-import { confirmAction, Flash, FormDialog, toast } from "./ui";
+import { confirmAction, errorSentence, Flash, FormDialog, toast, toastError } from "./ui";
 
 /** What a project may be called on a server: the rule `projects.create` holds. */
 const PROJECT_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 /** The largest package the server takes (src/web/uploads.ts `PACKAGE_MAX_BYTES`). */
 const PACKAGE_MAX_BYTES = 8 * 1024 * 1024 * 1024;
 
+/** What a package is called: its file name, without the ending. */
+export function titleFromFile(fileName: string): string {
+  return fileName.replace(/\.nlspkg$/i, "").trim();
+}
+
 /** A file name turned into a project name the server takes, or nothing. */
-function nameFromFile(fileName: string): string {
+export function nameFromFile(fileName: string): string {
   return fileName
     .replace(/\.nlspkg$/i, "")
     .trim()
@@ -76,8 +81,8 @@ export function sendPackage(name: string, description: string, file: File, progr
         // XHR can expose only the last response after a browser replay.
         // "not-created" describes that request, even if an earlier POST succeeded.
         const detail = state === "cleaned" || state === "retained" ? outcome[state] : outcome.unknown;
-        const reason = conflict && held === undefined ? outcome.taken(name) : body.error;
-        reject(new ImportFailure(typeof reason === "string" && reason ? `${reason} ${detail}` : detail, held));
+        const reason = conflict && held === undefined ? outcome.taken(name) : typeof body.error === "string" && body.error !== "" ? errorSentence(body.error) : undefined;
+        reject(new ImportFailure(reason === undefined ? detail : `${reason} ${detail}`, held));
       } catch { unknown(); }
     };
     request.onerror = request.ontimeout = request.onabort = unknown;
@@ -99,6 +104,7 @@ export function PackageImportDialog({
 }) {
   const [file, setFile] = useState<File | undefined>(undefined);
   const [name, setName] = useState("");
+  const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [sending, setSending] = useState<{ fraction: number; cancel: () => void } | undefined>(undefined);
   /** The name the server said is held by a leftover repository, and that repository. */
@@ -112,7 +118,9 @@ export function PackageImportDialog({
 
   const pick = (picked: File | undefined) => {
     setFile(picked);
-    if (picked !== undefined && trimmed === "") setName(nameFromFile(picked.name));
+    if (picked === undefined) return;
+    if (trimmed === "") setName(nameFromFile(picked.name));
+    if (title.trim() === "") setTitle(titleFromFile(picked.name));
   };
 
   const submit = async () => {
@@ -126,6 +134,9 @@ export function PackageImportDialog({
     setSending({ fraction: 0, cancel: sent.cancel });
     try {
       const projectId = await sent.done;
+      // The name is an address and takes letters and digits alone; what people read is the title.
+      const shown = title.trim();
+      if (shown !== "" && shown !== trimmed) await connection.call("projects.update", { project: projectId, title: shown }).catch(toastError);
       toast(t("packageImported"));
       onImported(projectId);
     } catch (error) {
@@ -216,9 +227,13 @@ export function PackageImportDialog({
         <input ref={input} type="file" accept=".nlspkg" hidden onChange={(event) => pick(event.target.files?.[0])} />
       </label>
       <label className="form-field">
-        <span className="form-label">{t("packageProjectName")}</span>
+        <span className="form-label">{t("projectTitle")}</span>
+        <input value={title} maxLength={120} onChange={(event) => setTitle(event.target.value)} />
+      </label>
+      <label className="form-field">
+        <span className="form-label">{t("projectName")}</span>
         <input value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder="my-game" aria-invalid={nameProblem} />
-        <span className={nameProblem ? "error small" : "muted small"}>{t(nameProblem ? "packageNameInvalid" : "packageNameHint")}</span>
+        <span className={nameProblem ? "error small" : "muted small"}>{t(nameProblem ? "errProjectNameShape" : file !== undefined && trimmed === "" ? "packageNameAsk" : "packageNameHint")}</span>
       </label>
       <label className="form-field">
         <span className="form-label">{t("packageProjectDescription")}</span>

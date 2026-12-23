@@ -39,7 +39,7 @@ Team 保存团队共同处理的项目，签发 Studio 登录所用的身份，�
 
 ## 运行服务器
 
-只需要 Docker：无需检出仓库，无需 Node.js，首次启动时也不下载任何内容。写入以下 `compose.yaml`，并将 `NLTEAM_HOSTNAME` 改为用户访问服务器时使用的名称：
+只需要 Docker：无需检出仓库，无需 Node.js，首次启动时也不下载任何内容。写入以下 `compose.yaml`，并将两处 `team.example.com` 都改为用户访问服务器时使用的名称：
 
 ```yaml
 services:
@@ -48,6 +48,8 @@ services:
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
+    extra_hosts:
+      - "team.example.com:127.0.0.1"
     ports:
       - "54080:54080"
       - "41337:41337/tcp"
@@ -58,15 +60,31 @@ volumes:
   team:
 ```
 
+`extra_hosts` 让容器内的程序能以该名称访问自身；缺少它时，部分路由器后的服务器无法读写项目
+
 ```sh
 docker compose up -d
-docker compose exec -T team nlteam init ada < admin-password
-docker compose exec team nlteam status
+docker compose logs team
 ```
 
-`init` 只运行一次。它创建第一个账号并将其加入 `admin` 组；服务器一旦存在账号，该命令即被拒绝。也可以改在浏览器中创建该账号：服务器没有任何账号时，`up` 会输出一个 `/console/setup` 地址及对应的设置码。`admin-password` 是只包含该密码的文件，长度至少十个字符，使用后请删除。Team 从标准输入读取密码，因为作为参数传入的密码会出现在进程列表和 shell 历史中
+### 首次设置
 
-`status` 输出作者需要的其余信息：登录地址，以及每位作者需要核对一次的证书指纹。指纹请通过其所保护的连接以外的渠道发送。此后的所有操作都在 Studio 中完成
+1. 在日志中找到 `/console/setup` 一行，其中包含地址与 8 位设置码。设置码每次启动都会更换，创建第一个账号后失效
+2. 在浏览器中打开 `https://<主机名>:54080/console/setup`。浏览器会先显示证书警告：Team 默认使用自己签发的证书。请在浏览器的证书详情中选中签发者 `NarraLeaf Team CA`，将其 SHA-256 指纹与 `docker compose exec team nlteam status` 输出的指纹核对，一致后再继续访问
+3. 输入设置码，创建管理员账号，再填写团队名称。密码至少十个字符
+
+也可以不使用浏览器，改用命令创建第一个账号：`docker compose exec -T team nlteam init ada < admin-password`。`admin-password` 是只包含该密码的文件，使用后请删除。Team 从标准输入读取密码，因为作为参数传入的密码会出现在进程列表和 shell 历史中
+
+### 之后在哪里操作
+
+| 事项 | 位置 |
+| --- | --- |
+| 创建账号、重置密码、备份、服务器设置 | 网页控制台的“管理后台” |
+| 把已有项目变成团队项目 | 在 Studio 中导出项目，再在网页控制台中“导入项目” |
+| 批注、审核、进度、下载试玩版 | 网页控制台 |
+| 编辑项目、保存与恢复版本 | Studio |
+
+将登录地址与证书指纹发给每位成员；`docker compose exec team nlteam status` 会输出两者。指纹请通过其所保护的连接以外的渠道发送
 
 本仓库中的 `compose.yaml` 就是同一份文件，其中写明了它支持的全部选项
 

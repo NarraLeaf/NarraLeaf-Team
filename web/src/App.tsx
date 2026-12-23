@@ -6,19 +6,19 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { TOPIC_PROJECTS, type TeamProjectRole } from "@narraleaf/team-protocol";
+import { TOPIC_PROJECTS, type TeamProjectRole, type TeamThread } from "@narraleaf/team-protocol";
 
 import { currentSession, signOut, type ConsoleAccount, type ConsoleSession, type Watermark } from "./api";
 import { EnrollGate, ResetPage } from "./Security";
 import { t, type Phrase } from "./i18n";
 import { TeamConnection, type ConnectionState } from "./socket";
 import { Authorize, Device } from "./OAuth";
-import { ProjectPage, WORKBENCH_TABS, type ProjectSection, type ProjectTab } from "./Project";
-import { Face, MyTodos, Notifications, PERSONAL_SECTIONS, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget, type PersonalSection } from "./Collab";
-import { Admin, ADMIN_PHRASE, ADMIN_SECTIONS, type AdminSection } from "./Admin";
-import { PROJECT_SETTINGS_SECTIONS } from "./Versions";
-import { PROGRESS_SECTIONS } from "./Progress";
-import { JoinProjects } from "./Access";
+import { ProjectPage } from "./Project";
+import { Face, MyTodos, Notifications, Profile, Settings, setFaceSource, useNotifications, type NotificationTarget } from "./Collab";
+import { Admin, ADMIN_PHRASE } from "./Admin";
+import { learnNames } from "./names";
+import { showPlace } from "./places";
+import { ADMIN_MENU, pathOf, placeOfAnchor, PROJECT_TABS, routeOf, WORKBENCH_TABS, type Route, type StoryPlace } from "./routes";
 import { PackageImportDialog } from "./PackageImport";
 import { Icon } from "./Icon";
 import { teamName, teamNameUnset, useLook, type TeamLook } from "./look";
@@ -27,83 +27,8 @@ import { Setup, SignIn, TeamMark } from "./SignIn";
 import { ShareView } from "./Builds";
 import { projectHue, TeamHome } from "./TeamHome";
 import { Palette, type PaletteItem } from "./Palette";
-import { Blankslate, Checkbox, Flash, RelativeTime, UiHost } from "./ui";
+import { Blankslate, Checkbox, Flash, modKey, RelativeTime, UiHost } from "./ui";
 import { UpgradedNotice } from "./updates";
-
-type Route =
-  | { readonly screen: "home" }
-  | { readonly screen: "projects" }
-  | { readonly screen: "me" }
-  | { readonly screen: "todos" }
-  | { readonly screen: "notifications" }
-  | { readonly screen: "admin"; readonly section: AdminSection }
-  | { readonly screen: "settings"; readonly section?: PersonalSection }
-  | { readonly screen: "notFound" }
-  | {
-      readonly screen: "project";
-      readonly id: string;
-      readonly tab: ProjectTab;
-      readonly revision: string;
-      readonly section?: ProjectSection;
-      /** The compare page's `<from>...<to>`. */
-      readonly range?: string;
-    };
-
-const PROJECT_TABS: readonly ProjectTab[] = ["overview", "discussion", "story", "blueprints", "assets", "todos", "reviews", "history", "compare", "checks", "progress", "builds", "settings"];
-const PLAIN_SCREENS = ["projects", "me", "todos", "notifications", "settings"] as const;
-
-/** The screen an address names; one that names nothing is "not found", never quietly the home page. */
-function routeOf(location: Location): Route {
-  const rest = location.pathname.replace(/^\/console\/?/, "").replace(/\/+$/, "");
-  const parts = rest === "" ? [] : rest.split("/");
-  const [first, second, third, ...more] = parts;
-  if (first === undefined) return { screen: "home" };
-  if (first === "p" && second !== undefined) {
-    const tab = third === undefined ? "overview" : PROJECT_TABS.find((key) => key === third);
-    const section = more[0];
-    if (tab === undefined) return { screen: "notFound" };
-    const revision = new URLSearchParams(location.search).get("rev") ?? "head";
-    const base = { screen: "project", id: decodeURIComponent(second), tab, revision } as const;
-    if (section === undefined) return more.length === 0 ? base : { screen: "notFound" };
-    if (tab === "compare") return more.length > 1 ? { screen: "notFound" } : { ...base, range: decodeURIComponent(section) };
-    const known: ProjectSection | undefined =
-      tab === "settings"
-        ? PROJECT_SETTINGS_SECTIONS.find((key) => key === section)
-        : tab === "progress"
-          ? PROGRESS_SECTIONS.find((key) => key === section)
-          : undefined;
-    return known === undefined || more.length > 1 ? { screen: "notFound" } : { ...base, section: known };
-  }
-  if (first === "admin" && third === undefined) {
-    const section = second === undefined ? "accounts" : ADMIN_SECTIONS.find((key) => key === second);
-    return section === undefined ? { screen: "notFound" } : { screen: "admin", section };
-  }
-  const plain = PLAIN_SCREENS.find((key) => key === first);
-  if (plain !== undefined && second === undefined) return { screen: plain };
-  if (first === "settings" && third === undefined) {
-    const section = PERSONAL_SECTIONS.find((key) => key === second);
-    return section === undefined ? { screen: "notFound" } : { screen: "settings", section };
-  }
-  return { screen: "notFound" };
-}
-
-function pathOf(route: Route): string {
-  if (route.screen === "project") {
-    const query = route.revision === "head" ? "" : `?rev=${encodeURIComponent(route.revision)}`;
-    const section =
-      (route.tab === "settings" && route.section !== undefined && route.section !== "general") ||
-      (route.tab === "progress" && route.section !== undefined && route.section !== "stats")
-        ? `/${route.section ?? ""}`
-        : route.tab === "compare" && route.range !== undefined
-          ? `/${encodeURIComponent(route.range).replaceAll("%2E", ".")}`
-          : "";
-    return `/console/p/${encodeURIComponent(route.id)}/${route.tab}${section}${query}`;
-  }
-  if (route.screen === "admin") return route.section === "accounts" ? "/console/admin" : `/console/admin/${route.section}`;
-  if (route.screen === "settings" && route.section !== undefined && route.section !== "profile") return `/console/settings/${route.section}`;
-  if (route.screen === "notFound") return window.location.pathname;
-  return route.screen === "home" ? "/console/" : `/console/${route.screen}`;
-}
 
 /** The team's mark, as the older screens ask for it. */
 export function BrandMark({ logo }: { logo?: string | undefined }) {
@@ -278,6 +203,14 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
     };
   }, [connection, onSignedOut]);
 
+  const [importing, setImporting] = useState(false);
+  const [mayCreate, setMayCreate] = useState(false);
+  const importProject = open && mayCreate ? () => setImporting(true) : undefined;
+  const [, named] = useState(0);
+  useEffect(() => {
+    if (open) void learnNames(connection).then(() => named((n) => n + 1)).catch(() => undefined);
+  }, [open, connection]);
+
   useEffect(() => {
     if (!open) return undefined;
     // A layout picked while setting up waits for the first socket to send it.
@@ -288,8 +221,11 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
     }
     const load = () =>
       connection
-        .call<{ projects: SideProject[] }>("projects.list")
-        .then((answer) => setProjects(answer.projects))
+        .call<{ projects: SideProject[]; mayCreate?: boolean }>("projects.list")
+        .then((answer) => {
+          setProjects(answer.projects);
+          setMayCreate(answer.mayCreate !== false);
+        })
         .catch(() => undefined);
     void load();
     return connection.subscribe(TOPIC_PROJECTS, () => void load());
@@ -312,7 +248,27 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
   const nameUnset = teamNameUnset(rawName) && teamNameUnset(look.name);
   const openProject = (id: string, tab?: string) =>
     go({ screen: "project", id, tab: PROJECT_TABS.find((key) => key === tab) ?? "overview", revision: "head" });
-  const followNotification = (target: NotificationTarget) => {
+  const openPlace = (project: string, place: StoryPlace) => {
+    go({ screen: "project", id: project, tab: "story", revision: "head" });
+    showPlace(place);
+  };
+  const followNotification = async (target: NotificationTarget) => {
+    const project = target.project;
+    // A comment is told of by its thread, and the thread says which line it is on.
+    if (project !== undefined && target.thread !== undefined) {
+      const anchor = await connection
+        .call<{ thread: TeamThread }>("threads.get", { thread: target.thread, limit: 1 })
+        .then((answer) => answer.thread.anchor)
+        .catch(() => undefined);
+      const place = anchor === undefined ? undefined : placeOfAnchor(anchor);
+      if (place !== undefined) openPlace(project, place);
+      else openProject(project, "discussion");
+      return;
+    }
+    if (project !== undefined && target.scene !== undefined) {
+      openPlace(project, { sceneId: target.scene });
+      return;
+    }
     if (target.chat === true) {
       try {
         localStorage.setItem("nlteam.chatOpen", "1");
@@ -341,7 +297,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
     { id: "me", icon: "people", label: t("myProfile"), run: () => go({ screen: "me" }) },
     { id: "settings", icon: "gear", label: t("settings"), run: () => go({ screen: "settings" }) },
     ...(account.operator
-      ? ADMIN_SECTIONS.map((section) => ({
+      ? ADMIN_MENU.flat().filter((section) => section !== "requests").map((section) => ({
           id: `admin:${section}`,
           icon: "shield" as const,
           label: `${t("admin")} · ${t(ADMIN_PHRASE[section])}`,
@@ -353,17 +309,12 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
       { id: `w:${project.id}`, icon: "workbench" as const, label: `${project.title ?? project.name} · ${t("enterWorkbench")}`, run: () => openProject(project.id, "story") },
     ]),
   ];
-  const openLine = (project: string, scene: string) => {
-    go({ screen: "project", id: project, tab: "story", revision: "head" });
-    window.history.replaceState(null, "", `${window.location.pathname}?scene=${encodeURIComponent(scene)}`);
-    window.dispatchEvent(new CustomEvent("nlteam:scene", { detail: scene }));
-  };
   const paletteView = palette ? (
     <Palette
       items={paletteItems}
       projects={projects}
       project={currentProject === undefined ? undefined : { id: currentProject.id, name: currentProject.name }}
-      openLine={openLine}
+      openLine={openPlace}
       close={() => setPalette(false)}
     />
   ) : null;
@@ -376,6 +327,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
           state={state}
           account={account}
           openProject={openProject}
+          importProject={importProject}
           openNotifications={() => go({ screen: "notifications" })}
           openProfile={() => go({ screen: "me" })}
         />
@@ -383,9 +335,9 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
       {route.screen === "me" ? <Profile connection={connection} state={state} account={account} /> : null}
       {route.screen === "todos" ? <MyTodos connection={connection} state={state} account={account} /> : null}
       {route.screen === "notFound" ? <NotFound home={() => go({ screen: "home" })} /> : null}
-      {route.screen === "notifications" ? <Notifications connection={connection} state={state} open={followNotification} /> : null}
+      {route.screen === "notifications" ? <Notifications connection={connection} state={state} open={(target) => void followNotification(target)} /> : null}
       {route.screen === "settings" ? <Settings connection={connection} state={state} section={route.section ?? "profile"} go={(section) => go({ screen: "settings", section })} /> : null}
-      {route.screen === "projects" ? <Projects connection={connection} state={state} operator={account.operator} open={(id) => openProject(id)} /> : null}
+      {route.screen === "projects" ? <Projects connection={connection} state={state} importProject={importProject} open={(id) => openProject(id)} /> : null}
       {route.screen === "project" ? (
         <ProjectPage
           account={account}
@@ -441,7 +393,7 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
         <button className="side-search" onClick={() => setPalette(true)}>
           <Icon name="search" />
           <span className="side-link-text">{t("searchHint")}</span>
-          <kbd>⌘K</kbd>
+          <kbd>{modKey("K")}</kbd>
         </button>
         <div className="side-group">
           <SideLink icon="home" label="home" active={route.screen === "home"} onClick={() => go({ screen: "home" })} />
@@ -449,9 +401,16 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
           <SideLink icon="check" label="myTodos" active={route.screen === "todos"} onClick={() => go({ screen: "todos" })} />
         </div>
         <div className="side-group">
-          <button className="side-heading" onClick={() => go({ screen: "projects" })}>
-            {t("projects")}
-          </button>
+          <div className="side-heading-row">
+            <button className="side-heading" onClick={() => go({ screen: "projects" })}>
+              {t("projects")}
+            </button>
+            {importProject === undefined ? null : (
+              <button className="btn btn-invisible btn-icon btn-sm" onClick={importProject} aria-label={t("packageImportOpen")} title={t("packageImportOpen")}>
+                <Icon name="plus" size={14} />
+              </button>
+            )}
+          </div>
           {projects.map((project) => (
             <button
               key={project.id}
@@ -483,6 +442,17 @@ function Shell({ account, look, onSignedOut }: { account: ConsoleAccount; look: 
         <UpgradedNotice state={state} />
         {content}
       </main>
+      {importing ? (
+        <PackageImportDialog
+          connection={connection}
+          operator={account.operator}
+          onClose={() => setImporting(false)}
+          onImported={(projectId) => {
+            setImporting(false);
+            openProject(projectId);
+          }}
+        />
+      ) : null}
       {paletteView}
       <TabBar route={route} go={go} unread={unread} name={name} user={account.username} />
     </div>
@@ -642,27 +612,25 @@ const ROLE_PHRASE: Record<TeamProjectRole, Phrase> = {
 function Projects({
   connection,
   state,
-  operator,
+  importProject,
   open: openProject,
 }: {
   connection: TeamConnection;
   state: ConnectionState;
-  operator: boolean;
+  /** Opens the import; absent for an account that may not make projects. */
+  importProject: (() => void) | undefined;
   open: (id: string) => void;
 }) {
   const [rows, setRows] = useState<readonly ProjectRow[] | undefined>(undefined);
-  const [mayCreate, setMayCreate] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const [showArchived, setShowArchived] = useState(false);
-  const [importing, setImporting] = useState(false);
   const open = state.kind === "open";
 
   const load = useCallback(() => {
     connection
-      .call<{ projects: ProjectRow[]; mayCreate?: boolean }>("projects.list", showArchived ? { includeArchived: true } : undefined)
+      .call<{ projects: ProjectRow[] }>("projects.list", showArchived ? { includeArchived: true } : undefined)
       .then((answer) => {
         setRows(answer.projects);
-        setMayCreate(answer.mayCreate !== false);
         setError(undefined);
       })
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)));
@@ -683,25 +651,14 @@ function Projects({
         </div>
         <div className="page-head-actions">
           <Checkbox checked={showArchived} onChange={setShowArchived} label={t("showArchived")} />
-          {open && mayCreate ? (
-            <button className="btn btn-sm" onClick={() => setImporting(true)}>
+          {importProject === undefined ? null : (
+            <button className="btn btn-primary btn-sm" onClick={importProject}>
               <Icon name="upload" size={14} />
               {t("packageImportOpen")}
             </button>
-          ) : null}
+          )}
         </div>
       </header>
-      {importing ? (
-        <PackageImportDialog
-          connection={connection}
-          operator={operator}
-          onClose={() => setImporting(false)}
-          onImported={(projectId) => {
-            setImporting(false);
-            openProject(projectId);
-          }}
-        />
-      ) : null}
       {error !== undefined ? <Flash error={error} /> : null}
       {rows === undefined ? (
         <p className="muted">{t("loading")}</p>
@@ -736,7 +693,6 @@ function Projects({
           ))}
         </div>
       )}
-      {open ? <JoinProjects connection={connection} operator={operator} mayCreate={mayCreate} /> : null}
     </section>
   );
 }

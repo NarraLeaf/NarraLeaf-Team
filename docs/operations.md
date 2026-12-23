@@ -22,6 +22,8 @@ services:
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
+    extra_hosts:
+      - "team.example.com:127.0.0.1"
     ports:
       - "54080:54080"
       - "41337:41337/tcp"
@@ -34,6 +36,20 @@ volumes:
 
 ```sh
 docker compose up -d
+docker compose logs team
+```
+
+The first account is made in a browser. While a server has no accounts, `up`
+prints a `/console/setup` address and a setup code; `docker compose logs team`
+shows them. The code is new on every start and stops working once an account
+exists. The browser warns about the certificate until it is trusted. In the
+certificate's details, compare the SHA-256 fingerprint of the issuer,
+`NarraLeaf Team CA`, with the one `nlteam status` prints before continuing, or
+see [trusting the certificate](#trusting-the-certificate).
+
+The account can be made on the command line instead:
+
+```sh
 docker compose exec -T team nlteam init ada < admin-password
 docker compose exec team nlteam status
 ```
@@ -50,11 +66,6 @@ port, `nlteam://team.example.com:54080`; `status` writes it as an `https://` URL
 on its `sign in` line, and Studio does not take that spelling. Accounts, projects
 and administration are managed from NarraLeaf Studio or from the
 [web console](#the-web-console).
-
-The first account can also be made in a browser. While a server has no
-accounts, `up` prints a `/console/setup` address and a setup code beside the
-`init` command; `docker compose logs team` shows it. The code is new on every
-start and stops working once an account exists.
 
 `NLTEAM_HOSTNAME` is the value that has to be correct. It goes into the
 certificate, into the audience of every token, and into the address the discovery
@@ -798,16 +809,16 @@ takes `open` or `closed`; see [Collaboration](#collaboration).
 `project.create_by` takes `everyone` (the default), `creators` or `admins`, and
 says who may make a project: everybody, the operators plus the accounts in the
 `project-creator` group (an operator puts somebody there with
-`admin.users.setCreator`, or the "allow creating projects" button in the web
-console's back office), or the operators alone. `project.delete_by` takes
+`admin.users.setCreator`, or "Allow creating projects" in an account's menu in
+the web console, which is there while this setting is `creators`), or the operators alone. `project.delete_by` takes
 `owners` (the default) or `admins`, and says who may take a project off the
 list or delete it for good: any owner of it, or the operators alone. `project.default_access` takes
 `editor` (the default), `viewer` or `none`, and says what everybody else is
 given in a project they were not put in by hand: when a project is made (its
 maker always owns it), and in every project when an account is made. With
 `none` a project starts with its maker alone, and others join by being added
-or by asking (`access.requests.create`; the web console's "join other
-projects"), which its owners or an operator answer. Changing it moves nobody
+or by asking (`access.requests.create`, which the web console no longer offers),
+which its owners or an operator answer. Changing it moves nobody
 already in a project. `documents.retain_days` (default 30) is how long a team
 project's applied edits are kept once a saved version holds them; a Studio away
 longer starts again from the last version, and its offline edits based on
@@ -1003,8 +1014,11 @@ nothing.
 
 ### Making a project from a Studio project package
 
-Export a `.nlspkg` in Studio (File › Export Project). On the console's Projects
-page, accounts allowed to create projects can choose "Import a project package".
+Export a `.nlspkg` in Studio (File › Export Project). In the console, accounts
+allowed to create projects can choose "Import a project", from the Projects page
+or from the button beside "Projects" in the sidebar. The project name takes
+letters, digits, dots, dashes and underscores; the display name beside it takes
+anything and is what people see.
 
 ```
 POST /api/team/v1/projects/import             create a new project from package bytes
@@ -1093,8 +1107,9 @@ bring the old project back, or (for an operator) delete it for good.
 Deleting a project removes its repository from loreserver's store, with every
 branch and revision in it, then the row and everything Team kept about the
 project, and frees its name. Nothing brings it back but a backup taken before.
-In the console it is "Delete for good" in a project's settings, beside "Remove
-project", and it asks for the project's name to be typed. The same people may do
+In the console it is "Delete for good" in a project's settings, and it asks for
+the project's name to be typed. Archiving, beside it, keeps everything and can
+be undone. The same people may do
 it as may remove the project (`project.delete_by`).
 
 `projects.delete` on a session is what does it. It takes the project's `name`,
@@ -1126,8 +1141,8 @@ half of a push, which is an object nothing points to yet.
 Two server policies, set in the web console's back office, govern the rest:
 `backup.every_hours` (default `0`, off) has the running server take one on that
 interval, and `backup.keep` (default `7`) is how many are kept. Older ones are
-removed after each backup, scheduled or by hand. The console's storage page takes
-and lists backups too; there is no `nlteam` command for the policies. A backup under `<root>/backups/` is on the same disk as
+removed after each backup, scheduled or by hand. The console's backup page takes
+and lists backups too, and says how the last scheduled one went; there is no `nlteam` command for the policies. A backup under `<root>/backups/` is on the same disk as
 what it protects, so copy it somewhere else.
 
 ### Restoring

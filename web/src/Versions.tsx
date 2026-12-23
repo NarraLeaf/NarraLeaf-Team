@@ -9,13 +9,15 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { projectClientsTopic, type TeamClientInstance, type TeamProjectRole, type TeamVersionRole } from "@narraleaf/team-protocol";
 
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
+import { nameOf } from "./names";
 import { Icon, type IconName } from "./Icon";
 import { confirmAction, Flash, RelativeTime, SelectPanel, SettingsLayout, Subhead, toast } from "./ui";
 import { Webhooks } from "./Production";
 import { ProjectMembers } from "./Members";
-import { AccessRequestsToDecide } from "./Access";
+import { AccessRequestsToDecide, useRequestsWaiting } from "./Access";
 import { ShareLinks } from "./Builds";
+import type { ProjectSettingsSection } from "./routes";
 import type { TeamConnection } from "./socket";
 
 function errorText(caught: unknown): string {
@@ -55,9 +57,9 @@ export function OnlineNow({ connection, open, projectId }: { connection: TeamCon
             <li key={client.account}>
               <span className="member-name">
                 <span className="online-dot" aria-hidden="true" />
-                {client.account}
+                {nameOf(client.account)}
               </span>
-              {client.editing !== undefined ? <span className="muted small">{t("onlineEditing", { doc: client.editing })}</span> : null}
+              {client.editing === undefined ? null : <span className="muted small">{t(client.editing.startsWith("story:") ? "onlineEditingStory" : client.editing.startsWith("ui:") ? "onlineEditingUi" : "onlineEditing")}</span>}
             </li>
           ))}
         </ul>
@@ -83,8 +85,6 @@ interface ProjectSettingsView {
 }
 
 /** A project's settings, for its owners: description, who may save and restore versions, webhooks. */
-export type ProjectSettingsSection = "general" | "members" | "requests" | "shares" | "webhooks";
-export const PROJECT_SETTINGS_SECTIONS: readonly ProjectSettingsSection[] = ["general", "members", "requests", "shares", "webhooks"];
 const SETTINGS_PHRASE: Record<ProjectSettingsSection, Phrase> = {
   general: "settingsGeneral",
   members: "membersTitle",
@@ -104,6 +104,7 @@ export function ProjectSettings(props: {
   removed: () => void;
 }) {
   const { connection, project, section, go, changed, removed } = props;
+  const waiting = useRequestsWaiting(connection, true, { project: project.id });
   const item = (key: ProjectSettingsSection) => ({ key, label: t(SETTINGS_PHRASE[key]), icon: SETTINGS_ICON[key] });
   return (
     <SettingsLayout
@@ -112,7 +113,7 @@ export function ProjectSettings(props: {
       onSelect={go}
       groups={[
         (["general", "members"] as const).map(item),
-        (["requests", "shares", "webhooks"] as const).map(item),
+        (["requests", "shares", "webhooks"] as const).filter((key) => key !== "requests" || waiting || section === "requests").map(item),
       ]}
     >
       {section === "general" ? <GeneralSettings connection={connection} project={project} changed={changed} removed={removed} /> : null}
@@ -196,23 +197,6 @@ function GeneralSettings({
       ]}
     />
   );
-  const remove = () =>
-    void confirmAction({
-      title: t("removeProjectTitle"),
-      body: t("removeProjectConfirm", { name: project.name }),
-      confirmLabel: t("removeProject"),
-      danger: true,
-      typeToConfirm: project.name,
-    }).then((yes) => {
-      if (!yes) return;
-      void connection
-        .call("projects.forget", { project: project.id })
-        .then(() => {
-          toast(t("removedProject", { name: project.name }));
-          removed();
-        })
-        .catch((caught: unknown) => setFailure(caught));
-    });
   const deleteForever = () =>
     void confirmAction({
       title: t("deleteForeverTitle"),
@@ -321,17 +305,6 @@ function GeneralSettings({
           {project.mayRemove === true ? (
             <div className="box-row">
               <div className="box-row-text">
-                <strong>{t("removeProjectTitle")}</strong>
-                <span>{t("removeProjectLead")}</span>
-              </div>
-              <button className="btn btn-danger" onClick={remove}>
-                {t("removeProject")}
-              </button>
-            </div>
-          ) : null}
-          {project.mayRemove === true ? (
-            <div className="box-row">
-              <div className="box-row-text">
                 <strong>{t("deleteForeverTitle")}</strong>
                 <span>{t("deleteForeverLead")}</span>
               </div>
@@ -384,7 +357,6 @@ export function DocumentsPanel({ connection }: { connection: TeamConnection }) {
   if (!status.held) return <p className="placeholder-card">{t("docsNotHeld")}</p>;
   return (
     <div className="admin-section">
-      <p className="muted">{t("docsLead")}</p>
       <p className="muted small">{t("docsRetain", { days: String(status.retainDays) })}</p>
       {status.projects.length === 0 ? (
         <p className="placeholder-card">{t("docsNone")}</p>
@@ -393,16 +365,13 @@ export function DocumentsPanel({ connection }: { connection: TeamConnection }) {
           {status.projects.map((row) => (
             <li key={row.project} className="card">
               <div>
-                <strong>{row.name}</strong> <span className="badge">{row.loaded ? t("docsLoaded") : t("docsIdle")}</span>
+                <strong>{row.name}</strong>
               </div>
               <div className="muted small">
                 {[
-                  t("docsSeq", { seq: String(row.seq) }),
-                  t("docsSaved", { seq: String(row.savedSeq) }),
-                  row.savedAt === undefined ? undefined : t("docsSavedAt", { when: new Date(row.savedAt).toLocaleString() }),
-                  t("docsVersions", { count: String(row.versions) }),
-                  t("docsLog", { count: String(row.logRows) }),
-                  row.prunedThrough > 0 ? t("docsPruned", { seq: String(row.prunedThrough) }) : undefined,
+                  row.seq > row.savedSeq ? t("docsUnsaved", { count: String(row.seq - row.savedSeq) }) : t("docsAllSaved"),
+                  row.savedAt === undefined ? undefined : t("docsSavedAt", { when: new Date(row.savedAt).toLocaleString(locale) }),
+                  row.versions > 0 ? t("docsVersions", { count: String(row.versions) }) : undefined,
                   row.owedFiles ? t("docsOwed", { count: String(row.owedFiles) }) : undefined,
                   row.unreadable ? t("docsUnreadable", { count: String(row.unreadable) }) : undefined,
                 ]

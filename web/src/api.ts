@@ -82,6 +82,21 @@ export interface SetupForm {
 }
 
 /** Make the server's first account with the code `up` printed; signs it in. */
+/**
+ * Whether the server knows this setup code: undefined when it does, else why
+ * not. Asked by setting up with no username, which it refuses only after it has
+ * accepted the code, so that a mistyped one is said where it is typed.
+ */
+export async function setupCodeRefusal(code: string): Promise<Error | undefined> {
+  try {
+    await setUp({ code, username: "", password: "" });
+  } catch (caught) {
+    if (caught instanceof SignInError && caught.status === 400) return undefined;
+    return caught instanceof Error ? caught : new Error(String(caught));
+  }
+  return undefined;
+}
+
 export async function setUp(form: SetupForm): Promise<ConsoleAccount> {
   const response = await fetch("/api/console/v1/setup", {
     method: "POST",

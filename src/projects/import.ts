@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { importMessage, recordImport } from "../collab/activity.js";
 import { GrpcCallError } from "../grpc/client.js";
 import { GRPC_INVALID_ARGUMENT, GRPC_PERMISSION_DENIED } from "../grpc/status.js";
 import { inTransaction } from "../identity/database.js";
@@ -93,7 +94,8 @@ export async function importPackage(
         await rename(join(directory, path), target);
       }
       return paths;
-    }, `Imported from a project package (${read.projectName})`, user.username);
+    }, importMessage(read.projectName), user.username);
+    recordImport(database, id, user.id, seeded.revision, read.projectName);
     return { status: 200, projectId: id, files: seeded.changed.length, ...(seeded.revision ? { revision: seeded.revision } : {}) };
   } catch (error) {
     const refusal = phase === "creating" && error instanceof GrpcCallError ? error : undefined;

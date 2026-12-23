@@ -8,6 +8,33 @@ Studio's kernel 5, which Studio has from 2.0.0-Beta.2. A Studio on kernel 4
 kernel 5 does not sync with an earlier server: the two would apply the same edit
 differently. Files and versions are still read.
 
+The web console has fewer pages and says more on the ones it kept. Nothing is
+removed from a server's data, and no method of the protocol is gone.
+
+### _Features_
+
+- **One page for what waits for review.** A project's Reviews page lists the
+  scenes and assets submitted for review and the versions somebody asked about,
+  each with what changed since the last verdict. An asset opens on its own page
+  with where it is used and who holds it, and assets can be searched.
+- **Submitting for review tells people.** Submitting a scene or an asset
+  notifies the project's owners and reviewers, and the verdict notifies whoever
+  submitted it. The webhook events `review-requested` and `review-answered` go
+  out for these as well. Both used to say nothing.
+- **All of a project's comments on one page**, and a link that reaches the line.
+  A search result, a mention, a reply and a watched scene open the story at the
+  line they are about. The shortcut is shown as Ctrl on Windows and Linux.
+- **One switch for pushes, one address for the summary.** The notification
+  settings are two rows. A kind of notification switched off before stays off
+  and is listed, with a button to turn it back on. Giving a Feishu or Slack
+  address starts the daily summary, which used to stay off until it was chosen
+  separately.
+- **A project is imported with a display name**, filled in from the file name,
+  beside the project name, which takes letters and digits only. The import has a
+  button in the sidebar and on an empty home page.
+- **The backup page says how the last scheduled backup went**, and the storage
+  page includes the projects' content and history.
+
 ### _Changes_
 
 - **A path is shared as a file only if every machine reads it as the same
@@ -27,8 +54,40 @@ differently. Files and versions are still read.
 - **A whole file's transfer is its id, its digest and its size.** An edit whose
   transfer carries anything more is refused. One already in a project's log is
   not applied when the project is next opened, and owes no bytes.
+- The checks page is gone: Studio checks a project, and it checks more. The
+  blueprint viewer, asking for access, account policies, single sign-on, API
+  tokens, the audit log and project templates are no longer in the menus. What
+  is set up with them stays in force. Account policies, single sign-on and the
+  audit log are reached from the end of the Server page; API tokens from the end
+  of the personal Security page.
+- Server settings show the five a new team needs, with the others under More
+  settings, at the end of the Server page.
+- A member's part in a project is one choice, instead of a role, a template and
+  a list of areas side by side. Roles and what they allow are unchanged.
+- A project is archived or deleted for good. "Remove project", which kept the
+  name taken, is no longer offered; `projects.forget` stays.
+- A translation made from an older version of a line no longer counts as done.
+  The voice list has a line and whether it has audio, and its CSV has an `audio`
+  column in place of `status`, `take` and `note`. The milestone page has a name,
+  a date and a version.
+- Studio's settings are backed up from Studio. The console downloads or deletes
+  the copy it holds and no longer uploads one.
+- An account is no longer locked by hand; disable it instead. An account locked
+  after wrong passwords can still be unlocked.
 
 ### _Fixes_
+
+- **Projects saved by Studio 2.0 can be read in the console.** Its stories
+  carry a newer format number, which the console refused, so the story, its
+  statistics and the script export were empty for every such project.
+- **People and versions have names.** The history and the activity showed an
+  account's id as the author of a version. They show the person, an imported
+  package is by whoever imported it, and versions are called by their name or
+  time instead of a hash.
+- **A refusal is said in the console's language, with the reason.** First setup
+  checks the setup code, the username and the password on the step where they
+  are typed.
+- **Dates follow the language chosen in the console**, not the browser's.
 
 - **A saved version is in the project's history at once.** The history is read
   out of a copy of the repository that was brought up to date once a minute,

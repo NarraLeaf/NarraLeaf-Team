@@ -3,43 +3,19 @@
  * own settings, for its owners, and the back office, for operators: the same
  * table, the same refusals, because the server decides both the same way.
  *
- * An editor carries a set of areas (story, characters, assets, UI,
- * localization, game config). All of them is the same as no list; the server
- * drops a list that covers everything.
+ * One choice says both what somebody does and what they may change: a template
+ * (writer, artist, translator …) is a role with its areas. A grant that is none
+ * of them, made before there was one choice or through the protocol, is shown
+ * in words and stays as it is until something else is picked.
  */
 import { useCallback, useEffect, useState } from "react";
-import {
-  TEAM_PROJECT_AREAS,
-  teamTemplateOf,
-  type TeamPermissionTemplateId,
-  type TeamProjectArea,
-  type TeamProjectMember,
-  type TeamProjectRole,
-} from "@narraleaf/team-protocol";
-import { TemplateSelect } from "./Access";
+import { teamTemplateOf, type TeamPermissionTemplateId, type TeamProjectMember, type TeamProjectRole } from "@narraleaf/team-protocol";
+import { grantWords, TemplateSelect } from "./Access";
 import { t, type Phrase } from "./i18n";
 import { Face } from "./Collab";
 import { ActionMenu, confirmAction, FormDialog, SelectPanel, toast, toastError } from "./ui";
 import { Icon } from "./Icon";
 import type { TeamConnection } from "./socket";
-
-const ROLES: readonly TeamProjectRole[] = ["owner", "editor", "reviewer", "viewer"];
-
-const AREA_PHRASE: Readonly<Record<TeamProjectArea, Phrase>> = {
-  story: "areaStory",
-  characters: "areaCharacters",
-  assets: "areaAssets",
-  ui: "areaUi",
-  localization: "areaLocalization",
-  config: "areaConfig",
-};
-
-const ROLE_HINT: Readonly<Record<TeamProjectRole, Phrase>> = {
-  owner: "roleOwnerHint",
-  editor: "roleEditorHint",
-  reviewer: "roleReviewerHint",
-  viewer: "roleViewerHint",
-};
 
 export function roleKey(role: TeamProjectRole): Phrase {
   return ({ owner: "roleOwner", editor: "roleEditor", reviewer: "roleReviewer", viewer: "roleViewer" } as const)[role];
@@ -72,14 +48,8 @@ export function ProjectMembers({ connection, projectId }: { connection: TeamConn
       })
       .catch(toastError);
   };
-  const setRole = (username: string, role: TeamProjectRole) =>
-    run(() => connection.call("projects.members.set", { project: projectId, username, role }));
   const setTemplate = (username: string, template: TeamPermissionTemplateId) =>
     run(() => connection.call("projects.members.set", { project: projectId, username, template }));
-  const setAreas = (member: TeamProjectMember, areas: readonly TeamProjectArea[]) =>
-    run(() =>
-      connection.call("projects.members.set", { project: projectId, username: member.username, role: member.role, areas }),
-    );
   const remove = (member: TeamProjectMember) =>
     void confirmAction({
       title: t("removeMemberTitle", { name: member.displayName || member.username }),
@@ -106,8 +76,6 @@ export function ProjectMembers({ connection, projectId }: { connection: TeamConn
           <tr>
             <th>{t("members")}</th>
             <th>{t("tplLabel")}</th>
-            <th>{t("role")}</th>
-            <th>{t("areasLabel")}</th>
             <th />
           </tr>
         </thead>
@@ -126,23 +94,9 @@ export function ProjectMembers({ connection, projectId }: { connection: TeamConn
               <td>
                 <TemplateSelect
                   value={teamTemplateOf(member.role, member.areas)?.id}
-                  change={(template) => {
-                    // The "custom" entry carries no template; picking it changes nothing.
-                    if ((template as string) !== "") setTemplate(member.username, template);
-                  }}
+                  otherwise={grantWords(member.role, member.areas)}
+                  change={(template) => setTemplate(member.username, template)}
                 />
-              </td>
-              <td>
-                <SelectPanel
-                  label={t("role")}
-                  size="small"
-                  value={member.role}
-                  onChange={(role) => setRole(member.username, role)}
-                  options={ROLES.map((role) => ({ value: role, label: t(roleKey(role)), description: t(ROLE_HINT[role]) }))}
-                />
-              </td>
-              <td>
-                <AreaCell member={member} change={(areas) => setAreas(member, areas)} />
               </td>
               <td className="admin-actions">
                 <ActionMenu triggerClassName="btn btn-invisible btn-icon btn-sm" actions={[{ label: t("removeMember"), icon: "trash", danger: true, run: () => remove(member) }]} />
@@ -190,27 +144,3 @@ export function ProjectMembers({ connection, projectId }: { connection: TeamConn
   );
 }
 
-/** Ticks for an editor; a word for everybody else, whose role already says it. */
-function AreaCell({ member, change }: { member: TeamProjectMember; change: (areas: readonly TeamProjectArea[]) => void }) {
-  if (member.role === "owner") {
-    return <span className="muted small">{t("areasAll")}</span>;
-  }
-  if (member.role !== "editor") {
-    return <span className="muted small">—</span>;
-  }
-  const current: readonly TeamProjectArea[] = member.areas ?? TEAM_PROJECT_AREAS;
-  return (
-    <SelectPanel
-      multiple
-      label={t("areasLabel")}
-      size="small"
-      allLabel={t("areasAll")}
-      value={current}
-      // Kept in the protocol's order, whatever order they were ticked in.
-      onChange={(areas) => {
-        if (areas.length > 0) change(TEAM_PROJECT_AREAS.filter((area) => areas.includes(area)));
-      }}
-      options={TEAM_PROJECT_AREAS.map((area) => ({ value: area, label: t(AREA_PHRASE[area]) }))}
-    />
-  );
-}

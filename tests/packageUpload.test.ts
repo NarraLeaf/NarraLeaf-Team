@@ -8,7 +8,7 @@ vi.mock("react", async (original) => ({
 vi.mock("../web/src/Builds", () => ({ formatBytes: String }));
 vi.mock("../web/src/Icon", () => ({ Icon: "i" }));
 const toast = vi.hoisted(() => vi.fn());
-vi.mock("../web/src/ui", () => ({ FormDialog: "form", Flash: "aside", toast }));
+vi.mock("../web/src/ui", () => ({ FormDialog: "form", Flash: "aside", toast, toastError: vi.fn(), errorSentence: (reason: string) => reason }));
 
 class Upload {
   upload = {};
@@ -100,6 +100,22 @@ it("offers recovery only for a confirmed leftover repository", async () => {
   request.responseText = JSON.stringify({ cleanup: "not-created", heldRepositoryId });
   request.onload();
   await expect(done).rejects.toMatchObject({ held: heldRepositoryId });
+});
+
+it("names a project by its file, and keeps a name the server does not take as the title", async () => {
+  const path = "../web/src/PackageImport.tsx";
+  const { nameFromFile, titleFromFile } = await import(path);
+  expect([nameFromFile("Rain Letter.nlspkg"), titleFromFile("Rain Letter.nlspkg")]).toEqual(["rain-letter", "Rain Letter"]);
+  expect([nameFromFile("雨停之前.nlspkg"), titleFromFile("雨停之前.nlspkg")]).toEqual(["", "雨停之前"]);
+  const { request, connection, render } = await dialog();
+  connection.call.mockResolvedValue({});
+  render().children[1].props.children[1].props.onChange({ target: { value: "雨停之前" } });
+  const sent = render().onSubmit();
+  request.status = 200;
+  request.responseText = JSON.stringify({ projectId: "b".repeat(32) });
+  request.onload();
+  await sent;
+  expect(connection.call).toHaveBeenCalledWith("projects.update", { project: "b".repeat(32), title: "雨停之前" });
 });
 
 it("opens only a confirmed new project", async () => {

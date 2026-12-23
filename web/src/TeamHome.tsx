@@ -9,8 +9,9 @@ import { TOPIC_PROJECTS, type TeamActivity, type TeamClientInstance, type TeamMi
 import type { ConsoleAccount } from "./api";
 import { ACTIVITY_PHRASE, ago, Face, useNotifications } from "./Collab";
 import { Icon } from "./Icon";
-import { t, type Phrase } from "./i18n";
-import { Flash, Hash } from "./ui";
+import { around, locale, t, type Phrase } from "./i18n";
+import { summaryLine } from "./revisions";
+import { Flash } from "./ui";
 import { ReleaseNotice } from "./updates";
 import type { ConnectionState, TeamConnection } from "./socket";
 
@@ -63,7 +64,7 @@ function BetaNotice() {
     }
     setHidden(true);
   };
-  const [before, after = ""] = t("betaNotice").split("{link}");
+  const [before, after] = around("betaNotice", "link");
   return (
     <div className="beta-notice">
       <Flash
@@ -193,17 +194,9 @@ interface FeedEntry {
   readonly who: Who;
 }
 
-/** A row's note, with a restore's long revision cut to a short, copyable hash. */
+/** A row's note. */
 function FeedNote({ summary }: { summary: string }) {
-  const restored = /^Restored ([0-9a-f]{7,40})$/i.exec(summary.trim());
-  if (restored !== null) {
-    return (
-      <span className="feed-note">
-        <Icon name="history" size={13} /> {t("restoredTo")} <Hash value={restored[1] ?? ""} />
-      </span>
-    );
-  }
-  return <span className="feed-quote">{summary}</span>;
+  return <span className="feed-quote">{summaryLine(summary)}</span>;
 }
 
 /** A note worth a line: not empty, and not a lone digit or mark someone typed to get past the save box. */
@@ -217,7 +210,7 @@ function dayLabel(at: number): string {
   const yesterday = new Date(Date.now() - 86_400_000);
   if (day.toDateString() === today.toDateString()) return t("today");
   if (day.toDateString() === yesterday.toDateString()) return t("yesterday");
-  return day.toLocaleDateString(undefined, { month: "long", day: "numeric", weekday: "short" });
+  return day.toLocaleDateString(locale, { month: "long", day: "numeric", weekday: "short" });
 }
 
 export function TeamHome(props: {
@@ -225,10 +218,12 @@ export function TeamHome(props: {
   state: ConnectionState;
   account: ConsoleAccount;
   openProject: (id: string, tab?: string) => void;
+  /** Opens the import; absent for an account that may not make projects. */
+  importProject: (() => void) | undefined;
   openNotifications: () => void;
   openProfile: () => void;
 }) {
-  const { connection, state, account, openProject, openNotifications, openProfile } = props;
+  const { connection, state, account, openProject, importProject, openNotifications, openProfile } = props;
   const open = state.kind === "open";
   const [projects, setProjects] = useState<readonly ProjectRow[] | undefined>(undefined);
   const [rows, setRows] = useState<readonly TeamActivity[] | undefined>(undefined);
@@ -300,7 +295,7 @@ export function TeamHome(props: {
           .then((answer) => answer.milestones)
           .catch(() => [] as TeamMilestone[]),
       ),
-    ).then((lists) => setMilestones(lists.flat().sort((a, b) => b.createdAt - a.createdAt).slice(0, 5)));
+    ).then((lists) => setMilestones(lists.flat().filter((milestone) => milestone.revision !== "").sort((a, b) => b.createdAt - a.createdAt).slice(0, 5)));
   }, [open, connection, projectIds]);
 
   const names = useMemo(() => new Map((projects ?? []).map((row) => [row.id, row.name])), [projects]);
@@ -342,7 +337,7 @@ export function TeamHome(props: {
     <section className="team-home">
       <header className="page-head">
         <div>
-          <p className="muted small">{new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</p>
+          <p className="muted small">{new Date().toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</p>
           <h1 className="page-title">{t("welcome", { name })}</h1>
         </div>
         {people.length > 0 ? (
@@ -448,7 +443,7 @@ export function TeamHome(props: {
                             </button>
                           ) : null}
                         </div>
-                        <span className="muted small nowrap" title={new Date(row.at).toLocaleString()}>
+                        <span className="muted small nowrap" title={new Date(row.at).toLocaleString(locale)}>
                           {ago(row.at)}
                         </span>
                       </li>
@@ -501,7 +496,14 @@ export function TeamHome(props: {
             {projects === undefined ? (
               <p className="muted">{t("loading")}</p>
             ) : projects.length === 0 ? (
-              <div className="placeholder-card">{t("noProjects")}</div>
+              <div className="placeholder-card">
+                <p>{t("noProjects")}</p>
+                {importProject === undefined ? null : (
+                  <button className="btn btn-primary btn-sm" onClick={importProject}>
+                    <Icon name="upload" size={14} /> {t("packageImportOpen")}
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="project-cards">
                 {projects.map((row) => (

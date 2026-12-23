@@ -8,10 +8,9 @@
  *
  * The server holds the rules; this page only draws them. A field shown as fixed here is refused there too.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import {
-  STUDIO_CONFIG_MAX_BYTES,
   STUDIO_CONFIG_PATH,
   TEAM_DIGEST_FREQUENCIES,
   TEAM_NOTIFICATION_CATEGORIES,
@@ -535,7 +534,6 @@ export function AccountPolicyDialog({
 /** Studio's preferences kept on this server: what is there, and getting it out or putting a file in. */
 export function StudioConfigCard({ connection, open }: { connection: TeamConnection; open: boolean }) {
   const [status, setStatus] = useState<TeamStudioConfigStatus | undefined>(undefined);
-  const picker = useRef<HTMLInputElement>(null);
   const load = useCallback(() => {
     connection
       .call<TeamStudioConfigStatus>("account.studioConfig")
@@ -546,18 +544,6 @@ export function StudioConfigCard({ connection, open }: { connection: TeamConnect
     if (open) load();
   }, [open, load]);
   if (status === undefined) return null;
-  const upload = async (file: File | undefined) => {
-    if (file === undefined) return;
-    try {
-      if (file.size > STUDIO_CONFIG_MAX_BYTES) throw new Error(t("studioConfigTooBig", { size: formatBytes(STUDIO_CONFIG_MAX_BYTES) }));
-      const response = await fetch(STUDIO_CONFIG_PATH, { method: "PUT", credentials: "same-origin", headers: { "content-type": "application/json" }, body: file });
-      if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as { error?: string }).error ?? response.statusText);
-      setStatus((await response.json()) as TeamStudioConfigStatus);
-      toast(t("saved"));
-    } catch (caught) {
-      toastError(caught);
-    }
-  };
   const remove = () =>
     void confirmAction({ title: t("studioConfigDeleteTitle"), body: t("studioConfigDeleteBody"), confirmLabel: t("remove"), danger: true }).then(
       (yes) =>
@@ -601,33 +587,15 @@ export function StudioConfigCard({ connection, open }: { connection: TeamConnect
                   <Icon name="download" size={14} /> {t("exportDownload")}
                 </a>
               )}
-              {status.access === "on" ? (
-                <>
-                  <button className="btn btn-sm" onClick={() => picker.current?.click()}>
-                    <Icon name="upload" size={14} /> {t("studioConfigUpload")}
-                  </button>
-                  {stored === undefined ? null : (
-                    <button className="btn btn-sm btn-danger" onClick={remove}>
-                      {t("remove")}
-                    </button>
-                  )}
-                  <input
-                    ref={picker}
-                    type="file"
-                    accept="application/json,.json"
-                    hidden
-                    onChange={(event) => {
-                      void upload(event.target.files?.[0]);
-                      event.target.value = "";
-                    }}
-                  />
-                </>
+              {status.access === "on" && stored !== undefined ? (
+                <button className="btn btn-sm btn-danger" onClick={remove}>
+                  {t("remove")}
+                </button>
               ) : null}
             </div>
           )}
         </div>
       </div>
-      {status.access === "on" ? <p className="muted small settings-note">{t("studioConfigHint")}</p> : null}
     </div>
   );
 }

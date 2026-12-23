@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { TODO_LABEL_LENGTH, TODO_LABELS_LIMIT, type TeamMilestone, type TeamTodoKind, type TeamTodoPriority } from "@narraleaf/team-protocol";
 
 import { Icon } from "./Icon";
-import { language, t, type Phrase } from "./i18n";
+import { language, locale, t, type Phrase } from "./i18n";
 import { toastError } from "./ui";
 import { useAnchoredStyle, useDismiss, type Align } from "./ui/overlay";
 
@@ -23,7 +23,6 @@ export const KINDS: readonly TeamTodoKind[] = ["task", "asset", "translation", "
 
 /* ------------------------------------------------------------------ dates */
 
-const LOCALE = { zh: "zh-CN", en: "en", ja: "ja-JP" }[language];
 const DAY = 86_400_000;
 
 function startOfDay(at: Date | number): Date {
@@ -72,9 +71,9 @@ export function dueLabel(at: number): string {
   if (days === 1) return t("todoDueTomorrow");
   if (days === -1) return t("todoDueYesterday");
   const date = new Date(at);
-  if (days > 1 && days < 7) return date.toLocaleDateString(LOCALE, { weekday: "short" });
-  if (date.getFullYear() === new Date().getFullYear()) return date.toLocaleDateString(LOCALE, { month: "short", day: "numeric" });
-  return date.toLocaleDateString(LOCALE, { year: "numeric", month: "short", day: "numeric" });
+  if (days > 1 && days < 7) return date.toLocaleDateString(locale, { weekday: "short" });
+  if (date.getFullYear() === new Date().getFullYear()) return date.toLocaleDateString(locale, { month: "short", day: "numeric" });
+  return date.toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" });
 }
 
 /** How a due day should look: past it, due today, or later. */
@@ -179,9 +178,9 @@ export function DuePicker({
   };
   const today = startOfDay(Date.now());
   const quick: { phrase: Phrase; day: Date; hint: string }[] = [
-    { phrase: "todoDueToday", day: today, hint: today.toLocaleDateString(LOCALE, { weekday: "short" }) },
-    { phrase: "todoDueTomorrow", day: addDays(today, 1), hint: addDays(today, 1).toLocaleDateString(LOCALE, { weekday: "short" }) },
-    { phrase: "todoDueNextWeek", day: nextWeekday(1, true), hint: nextWeekday(1, true).toLocaleDateString(LOCALE, { month: "numeric", day: "numeric" }) },
+    { phrase: "todoDueToday", day: today, hint: today.toLocaleDateString(locale, { weekday: "short" }) },
+    { phrase: "todoDueTomorrow", day: addDays(today, 1), hint: addDays(today, 1).toLocaleDateString(locale, { weekday: "short" }) },
+    { phrase: "todoDueNextWeek", day: nextWeekday(1, true), hint: nextWeekday(1, true).toLocaleDateString(locale, { month: "numeric", day: "numeric" }) },
   ];
   return (
     <>
@@ -237,7 +236,7 @@ function MonthGrid({ month, setMonth, value, pick }: { month: Date; setMonth: (m
   const start = addDays(first, -lead);
   const days = Array.from({ length: 42 }, (_, index) => addDays(start, index));
   const now = Date.now();
-  const names = Array.from({ length: 7 }, (_, index) => addDays(start, index).toLocaleDateString(LOCALE, { weekday: "narrow" }));
+  const names = Array.from({ length: 7 }, (_, index) => addDays(start, index).toLocaleDateString(locale, { weekday: "narrow" }));
   const shift = (by: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + by, 1));
   return (
     <div className="month">
@@ -245,7 +244,7 @@ function MonthGrid({ month, setMonth, value, pick }: { month: Date; setMonth: (m
         <button type="button" className="btn btn-invisible btn-icon btn-sm" aria-label={t("monthPrevious")} onClick={() => shift(-1)}>
           <Icon name="back" size={14} />
         </button>
-        <span>{first.toLocaleDateString(LOCALE, { year: "numeric", month: "long" })}</span>
+        <span>{first.toLocaleDateString(locale, { year: "numeric", month: "long" })}</span>
         <button type="button" className="btn btn-invisible btn-icon btn-sm month-next" aria-label={t("monthNext")} onClick={() => shift(1)}>
           <Icon name="back" size={14} />
         </button>
@@ -266,7 +265,7 @@ function MonthGrid({ month, setMonth, value, pick }: { month: Date; setMonth: (m
             at < startOfDay(now).getTime() ? "past" : "",
           ].filter((one) => one !== "");
           return (
-            <button key={at} type="button" role="gridcell" className={classes.join(" ")} aria-label={day.toLocaleDateString(LOCALE, { dateStyle: "full" })} onClick={() => pick(day)}>
+            <button key={at} type="button" role="gridcell" className={classes.join(" ")} aria-label={day.toLocaleDateString(locale, { dateStyle: "full" })} onClick={() => pick(day)}>
               {day.getDate()}
             </button>
           );

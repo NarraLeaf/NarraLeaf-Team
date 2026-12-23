@@ -11,44 +11,40 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 
 import type {
   TeamAdminKey,
-  TeamAdminSetting,
   TeamAdminStatus,
+  TeamAdminSetting,
   TeamAdminUser,
 } from "@narraleaf/team-protocol";
 
 import { applyAccent } from "./applyAccent";
-import { t, type Phrase } from "./i18n";
+import { locale, t, type Phrase } from "./i18n";
 import { fetchLook } from "./look";
-import { ActionMenu, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, RelativeTime, SettingsLayout, Skeleton, Subhead, toast, type MenuAction } from "./ui";
+import { ActionMenu, Checkbox, confirmAction, CopyText, Dialog, Flash, FormDialog, LinkRows, RelativeTime, SettingsLayout, Skeleton, Subhead, toast, type MenuAction } from "./ui";
 import { Icon, type IconName } from "./Icon";
 import { Face } from "./Collab";
 import { Webhooks } from "./Production";
 import { ProjectMembers } from "./Members";
-import { AccessRequestsToDecide } from "./Access";
+import { AccessRequestsToDecide, useRequestsWaiting } from "./Access";
 import { AuditPanel, BackupsPanel, makeResetLink, StoragePanel } from "./Security";
 import { AccountPolicyDialog, PolicyTemplates } from "./Policy";
+import { AdvancedSettings, BackupSchedule, MainSettings } from "./AdminSettings";
+import { ADMIN_ADVANCED, ADMIN_MENU, type AdminSection } from "./routes";
 import type { ConnectionState, TeamConnection } from "./socket";
 
-export type AdminSection = "accounts" | "policies" | "projects" | "requests" | "documents" | "storage" | "brand" | "security" | "webhooks" | "backups" | "server";
-/** The back office's sections, in groups: people, projects, the team itself. */
-const GROUPS: readonly (readonly AdminSection[])[] = [
-  ["accounts", "policies", "requests"],
-  ["projects", "documents", "storage", "webhooks"],
-  ["brand", "security", "backups", "server"],
-];
-export const ADMIN_SECTIONS: readonly AdminSection[] = GROUPS.flat();
 export const ADMIN_PHRASE: Record<AdminSection, Phrase> = {
   accounts: "adminAccounts",
   policies: "adminPolicies",
   projects: "adminProjects",
   requests: "reqTitle",
   brand: "adminBrand",
-  security: "adminSecurity",
+  security: "adminKeysAndAudit",
   webhooks: "adminWebhooks",
   documents: "docsTitle",
   storage: "adminStorage",
   backups: "adminBackups",
   server: "adminServer",
+  settings: "adminSettings",
+  advanced: "adminAdvanced",
 };
 const SECTION_ICON: Record<AdminSection, IconName> = {
   accounts: "people",
@@ -62,6 +58,8 @@ const SECTION_ICON: Record<AdminSection, IconName> = {
   brand: "palette",
   security: "lock",
   server: "server",
+  settings: "gear",
+  advanced: "gear",
 };
 /** What a section is for, said under its title; the ones without explain themselves in their first line. */
 const SECTION_LEAD: Partial<Record<AdminSection, Phrase>> = {
@@ -74,6 +72,9 @@ const SECTION_LEAD: Partial<Record<AdminSection, Phrase>> = {
   server: "adminServerLead",
   storage: "adminStorageLead",
   backups: "adminBackupsLead",
+  settings: "adminSettingsLead",
+  advanced: "adminAdvancedLead",
+  documents: "docsLead",
 };
 
 /** Run one action: a toast when it worked, a notice in the page saying why when it did not. */
@@ -109,6 +110,7 @@ export function Admin({
 }) {
   const open = state.kind === "open";
   const lead = SECTION_LEAD[section];
+  const waiting = useRequestsWaiting(connection, open, { all: true });
   return (
     <section className="admin">
       <header className="page-head">
@@ -116,11 +118,16 @@ export function Admin({
       </header>
       <SettingsLayout
         label={t("admin")}
-        active={section}
+        active={ADMIN_ADVANCED.includes(section) ? "server" : section}
         onSelect={go}
-        groups={GROUPS.map((group) => group.map((key) => ({ key, label: t(ADMIN_PHRASE[key]), icon: SECTION_ICON[key] })))}
+        groups={ADMIN_MENU.map((group) => group.filter((key) => key !== "requests" || waiting || section === "requests").map((key) => ({ key, label: t(ADMIN_PHRASE[key]), icon: SECTION_ICON[key] })))}
       >
         <div>
+          {ADMIN_ADVANCED.includes(section) ? (
+            <button className="btn btn-invisible btn-sm back-link" onClick={() => go("server")}>
+              <Icon name="back" size={14} /> {t("adminServer")}
+            </button>
+          ) : null}
           <Subhead title={t(ADMIN_PHRASE[section])}>{lead === undefined ? undefined : t(lead)}</Subhead>
           {!open ? <Skeleton /> : null}
           {open && section === "accounts" ? <Accounts connection={connection} me={me} /> : null}
@@ -135,12 +142,25 @@ export function Admin({
           {open && section === "security" ? <Security connection={connection} /> : null}
           {open && section === "webhooks" ? <Webhooks connection={connection} /> : null}
           {open && section === "documents" ? <DocumentsPanel connection={connection} /> : null}
-          {open && section === "server" ? <Server connection={connection} live={open} /> : null}
+          {open && section === "settings" ? <MainSettings connection={connection} /> : null}
+          {open && section === "advanced" ? <AdvancedSettings connection={connection} /> : null}
+          {open && section === "server" ? <Server connection={connection} live={open} go={go} /> : null}
           {open && section === "storage" ? <StoragePanel connection={connection} /> : null}
-          {open && section === "backups" ? <BackupsPanel connection={connection} /> : null}
+          {open && section === "backups" ? <Backups connection={connection} /> : null}
         </div>
       </SettingsLayout>
     </section>
+  );
+}
+
+/** When backups are taken, and the ones there are. */
+function Backups({ connection }: { connection: TeamConnection }) {
+  const [changes, setChanges] = useState(0);
+  return (
+    <div className="admin-section">
+      <BackupSchedule connection={connection} changed={() => setChanges((n) => n + 1)} />
+      <BackupsPanel key={changes} connection={connection} />
+    </div>
   );
 }
 
@@ -156,7 +176,7 @@ function isLockedNow(user: TeamAdminUser): boolean {
 function lockedTitle(user: TeamAdminUser): string {
   return user.lockedUntil === undefined || user.lockedUntil >= FOREVER
     ? t("lockedForever")
-    : t("lockedUntil", { time: new Date(user.lockedUntil).toLocaleString() });
+    : t("lockedUntil", { time: new Date(user.lockedUntil).toLocaleString(locale) });
 }
 
 /** An operator changing somebody's display name and address. */
@@ -211,67 +231,26 @@ function ProfileDialog({
   );
 }
 
-const LOCK_CHOICES: readonly { minutes: number | undefined; label: Phrase }[] = [
-  { minutes: 60, label: "lockHour" },
-  { minutes: 24 * 60, label: "lockDay" },
-  { minutes: 7 * 24 * 60, label: "lockWeek" },
-  { minutes: undefined, label: "lockUntilUnlocked" },
-];
-
-/** How long to keep an account from signing in. */
-function LockDialog({ name, onClose, onLock }: { name: string; onClose: () => void; onLock: (minutes: number | undefined) => Promise<void> }) {
-  const [choice, setChoice] = useState(0);
-  const [busy, setBusy] = useState(false);
-  return (
-    <Dialog
-      title={t("lockTitle", { name })}
-      onClose={onClose}
-      danger
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>
-            {t("cancel")}
-          </button>
-          <button
-            className="btn btn-danger"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void onLock(LOCK_CHOICES[choice]?.minutes).finally(() => setBusy(false));
-            }}
-          >
-            {t("lockAccount")}
-          </button>
-        </>
-      }
-    >
-      <div className="stack">
-        <p className="muted">{t("lockBody")}</p>
-        <fieldset className="policy-modes">
-          {LOCK_CHOICES.map((one, index) => (
-            <label key={one.label} className={choice === index ? "policy-mode active" : "policy-mode"}>
-              <input type="radio" name="lock-length" checked={choice === index} onChange={() => setChoice(index)} />
-              <span>
-                <strong>{t(one.label)}</strong>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-      </div>
-    </Dialog>
-  );
-}
-
 function Accounts({ connection, me }: { connection: TeamConnection; me: string }) {
   const [users, setUsers] = useState<readonly TeamAdminUser[]>([]);
   const [query, setQuery] = useState("");
   const [form, setForm] = useState({ username: "", displayName: "", password: "" });
+  const [templated, setTemplated] = useState(false);
+  /** Whether projects are made only by the accounts let in to. */
+  const [listed, setListed] = useState(false);
   const [policyFor, setPolicyFor] = useState<TeamAdminUser | undefined>(undefined);
   const [editFor, setEditFor] = useState<TeamAdminUser | undefined>(undefined);
-  const [lockFor, setLockFor] = useState<TeamAdminUser | undefined>(undefined);
   const { run, view } = useAction();
   const load = useCallback(() => {
     void connection.call<{ users: TeamAdminUser[] }>("admin.users.list", { limit: 200 }).then((answer) => setUsers(answer.users));
+    void connection
+      .call<{ settings: TeamAdminSetting[] }>("admin.settings.list")
+      .then((answer) => setListed(answer.settings.some((setting) => setting.label === "who makes projects" && setting.value === "creators")))
+      .catch(() => undefined);
+    void connection
+      .call<{ templates: readonly unknown[] }>("admin.policies.list")
+      .then((answer) => setTemplated(answer.templates.length > 0))
+      .catch(() => undefined);
   }, [connection]);
   useEffect(() => load(), [load]);
   const act = (method: string, username: string) => void run(() => connection.call(method, { username }).then(load), t("done"));
@@ -285,7 +264,8 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
     const list: MenuAction[] = [];
     const locked = isLockedNow(user);
     list.push({ label: t("editProfile"), icon: "people", run: () => setEditFor(user) });
-    if (!user.operator) {
+    // Being let in to make projects means something only where not everybody is.
+    if (!user.operator && listed) {
       list.push({
         label: creator ? t("disallowCreate") : t("allowCreate"),
         icon: "plus",
@@ -293,12 +273,15 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           void run(() => connection.call("admin.users.setCreator", { username: user.username, creator: !creator }).then(load), t("done")),
       });
     }
-    list.push({
-      label: t("policyMenu"),
-      icon: "shield",
-      description: user.policy === undefined ? t("policyMenuHint") : (user.policy.templateName ?? t("policyCustom")),
-      run: () => setPolicyFor(user),
-    });
+    // Only on a server that uses policies: they are set up under the server page's "Advanced".
+    if (user.policy !== undefined || templated) {
+      list.push({
+        label: t("policyMenu"),
+        icon: "shield",
+        ...(user.policy === undefined ? {} : { description: user.policy.templateName ?? t("policyCustom") }),
+        run: () => setPolicyFor(user),
+      });
+    }
     list.push(
       user.operator
         ? {
@@ -339,15 +322,9 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
         run: () =>
           askThen({ title: t("revokeTokensTitle", { name }), body: t("revokeTokensBody"), confirmLabel: t("revokeTokens") }, "admin.users.revokeTokens", user.username),
       },
-      locked
-        ? { label: t("unlockAccount"), icon: "lock", description: t("unlockAccountHint"), run: () => act("admin.users.unlock", user.username) }
-        : {
-            label: t("lockAccount"),
-            icon: "lock",
-            description: t("lockAccountHint"),
-            disabledReason: self ? t("notOnYourself") : undefined,
-            run: () => setLockFor(user),
-          },
+      ...(locked
+        ? ([{ label: t("unlockAccount"), icon: "lock", description: t("unlockAccountHint"), run: () => act("admin.users.unlock", user.username) }] satisfies MenuAction[])
+        : []),
       user.disabled
         ? { label: t("enable"), icon: "tick", run: () => act("admin.users.enable", user.username) }
         : {
@@ -406,6 +383,7 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           <label className="form-field">
             <span className="form-label">{t("username")}</span>
             <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required autoComplete="off" autoFocus />
+            <span className="muted small">{t("usernameHint")}</span>
           </label>
           <label className="form-field">
             <span className="form-label">{t("displayName")}</span>
@@ -414,6 +392,7 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           <label className="form-field">
             <span className="form-label">{t("password")}</span>
             <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required autoComplete="new-password" />
+            <span className="muted small">{t("passwordHint")}</span>
           </label>
         </FormDialog>
       ) : null}
@@ -447,8 +426,8 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
                     <span className="muted small">@{user.username}</span>
                   </span>
                   {user.operator ? <span className="tag">{t("operator")}</span> : null}
-                  {user.serviceAccount ? <span className="tag">service</span> : null}
-                  {!user.operator && user.groups.includes("project-creator") ? <span className="tag">{t("mayCreateProjects")}</span> : null}
+                  {user.serviceAccount ? <span className="tag">{t("serviceAccount")}</span> : null}
+                  {listed && !user.operator && user.groups.includes("project-creator") ? <span className="tag">{t("mayCreateProjects")}</span> : null}
                   {user.policy === undefined ? null : (
                     <span className="tag" title={t("policyMenu")}>
                       <Icon name="shield" size={12} /> {user.policy.templateName ?? t("policyCustom")}
@@ -481,22 +460,6 @@ function Accounts({ connection, me }: { connection: TeamConnection; me: string }
           onSave={async (change) => {
             const ok = await run(() => connection.call("admin.users.update", { username: editFor.username, ...change }).then(load), t("done"));
             if (ok) setEditFor(undefined);
-          }}
-        />
-      )}
-      {lockFor === undefined ? null : (
-        <LockDialog
-          name={lockFor.displayName || lockFor.username}
-          onClose={() => setLockFor(undefined)}
-          onLock={async (minutes) => {
-            const ok = await run(
-              () =>
-                connection
-                  .call("admin.users.lock", { username: lockFor.username, ...(minutes === undefined ? {} : { minutes }) })
-                  .then(load),
-              t("done"),
-            );
-            if (ok) setLockFor(undefined);
           }}
         />
       )}
@@ -570,7 +533,6 @@ function Brand({ connection }: { connection: TeamConnection }) {
   const [layout, setLayout] = useState<"center" | "left" | "right">("center");
   const [watermarkOn, setWatermarkOn] = useState(false);
   const [watermarkText, setWatermarkText] = useState("");
-  const [settings, setSettings] = useState<readonly TeamAdminSetting[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const picturePicker = useRef<HTMLInputElement>(null);
   const { run, view } = useAction();
@@ -590,15 +552,13 @@ function Brand({ connection }: { connection: TeamConnection }) {
       setWatermarkOn(answer.watermark.enabled);
       setWatermarkText(answer.watermark.text ?? "");
     });
-    void connection.call<{ settings: TeamAdminSetting[] }>("admin.settings.list").then((answer) => setSettings(answer.settings));
   }, [connection]);
   useEffect(() => load(), [load]);
-  const nameLabel = settings.find((row) => row.group === "server" && row.editable)?.label;
   const save = async (event: FormEvent) => {
     event.preventDefault();
     await run(async () => {
-      if (nameLabel !== undefined && name.trim() !== discovery?.name) {
-        await connection.call("admin.settings.set", { label: nameLabel, value: name.trim() });
+      if (name.trim() !== discovery?.name) {
+        await connection.call("admin.settings.set", { label: "name", value: name.trim() });
       }
       await connection.call("admin.brand.set", {
         accent,
@@ -703,144 +663,6 @@ function Brand({ connection }: { connection: TeamConnection }) {
           </button>
         </div>
       </form>
-      <SettingsTable connection={connection} settings={settings} reload={load} />
-    </div>
-  );
-}
-
-/** Server settings by the label the server gives them, in the reader's language. Unknown ones show as they come. */
-const SETTING_PHRASE: Record<string, Phrase> = {
-  name: "setName",
-  collaboration: "setCollaboration",
-  "repeat publishes": "setRepeatPublishes",
-  "who makes projects": "setWhoMakes",
-  "who removes projects": "setWhoRemoves",
-  "others in a new project": "setOthersInNew",
-  "edit log kept (days)": "setEditLogDays",
-  "sign-in token": "setSignInToken",
-  "repository token": "setRepositoryToken",
-  issuer: "setIssuer",
-  audience: "setAudience",
-  hostnames: "setHostnames",
-  "pinned version": "setPinnedVersion",
-  "data port": "setDataPort",
-  "storage root": "setStorageRoot",
-  fingerprint: "setFingerprint",
-  "notifications kept (days)": "setKeepNotifications",
-  "activity kept (days)": "setKeepActivity",
-  "chat kept (days)": "setKeepChat",
-  "audit kept (days)": "setKeepAudit",
-  "webhook deliveries kept (days)": "setKeepDeliveries",
-  "webhooks to private addresses": "setWebhooksPrivate",
-  "studio access token (hours)": "setStudioAccessHours",
-  "two-factor required": "setRequireTwoFactor",
-  "allowed networks": "setAllowedNetworks",
-  "lock after wrong passwords": "setLockoutAttempts",
-  "lock lasts (minutes)": "setLockoutMinutes",
-  "project storage quota (MB)": "setStorageQuota",
-  "largest play build (MB)": "setBuildLimit",
-  "backup every (hours)": "setBackupEvery",
-  "backups kept": "setBackupKeep",
-  "public address": "setPublicUrl",
-  "smtp host": "setSmtpHost",
-  "smtp port": "setSmtpPort",
-  "smtp implicit tls": "setSmtpTls",
-  "smtp user": "setSmtpUser",
-  "smtp password": "setSmtpPassword",
-  "mail from": "setMailFrom",
-  "oidc issuer": "setOidcIssuer",
-  "oidc client id": "setOidcClientId",
-  "oidc client secret": "setOidcClientSecret",
-  "oidc creates accounts": "setOidcCreate",
-  "oidc button text": "setOidcButton",
-  "ldap url": "setLdapUrl",
-  "ldap bind dn": "setLdapBind",
-  "ldap without encryption": "setLdapPlaintext",
-};
-const GROUP_PHRASE: Record<string, Phrase> = {
-  server: "groupServer",
-  tokens: "groupTokens",
-  identity: "groupIdentity",
-  loreserver: "groupLoreserver",
-  authority: "groupAuthority",
-  retention: "groupRetention",
-  security: "groupSecurity",
-  storage: "groupStorage",
-  backup: "groupBackup",
-  email: "groupEmail",
-  sso: "groupSso",
-};
-const settingName = (label: string) => (SETTING_PHRASE[label] === undefined ? label : t(SETTING_PHRASE[label]!));
-const groupName = (group: string) => (GROUP_PHRASE[group] === undefined ? group : t(GROUP_PHRASE[group]!));
-
-function SettingsTable({ connection, settings: given, reload }: { connection: TeamConnection; settings: readonly TeamAdminSetting[]; reload: () => void }) {
-  // Grouped, each group where it first appears, rows in the server's order within it.
-  const order = [...new Set(given.map((row) => row.group))];
-  const settings = [...given].sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
-  const [editing, setEditing] = useState<{ label: string; value: string } | undefined>(undefined);
-  const [mailTo, setMailTo] = useState("");
-  const { run, view } = useAction();
-  const hasMail = given.some((row) => row.group === "email");
-  return (
-    <div className="card">
-      <strong>{t("serverSettings")}</strong>
-      {view}
-      {hasMail ? (
-        <form
-          className="admin-form-row mail-test"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const to = mailTo.trim();
-            void run(
-              () => connection.call<{ to: string }>("admin.email.test", to === "" ? {} : { to }).then((answer) => toast(t("emailTestSent", { to: answer.to }))),
-              undefined,
-            );
-          }}
-        >
-          <span className="muted small">{t("emailTestLead")}</span>
-          <input type="email" value={mailTo} placeholder={t("emailTestTo")} onChange={(event) => setMailTo(event.target.value)} maxLength={254} />
-          <button className="btn" type="submit">
-            <Icon name="send" size={14} /> {t("emailTest")}
-          </button>
-        </form>
-      ) : null}
-      <table className="admin-table">
-        <tbody>
-          {settings.map((row, index) => (
-            <tr key={row.label} className={index > 0 && settings[index - 1]!.group !== row.group ? "group-start" : undefined}>
-              <td className="muted">{index === 0 || settings[index - 1]!.group !== row.group ? groupName(row.group) : ""}</td>
-              <td title={row.label}>{settingName(row.label)}</td>
-              <td className="setting-value">
-                {editing?.label === row.label ? (
-                  <form
-                    className="admin-form-row"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void run(() => connection.call("admin.settings.set", { label: row.label, value: editing.value }).then(reload), t("saved")).then(
-                        (ok) => ok && setEditing(undefined),
-                      );
-                    }}
-                  >
-                    <input value={editing.value} onChange={(event) => setEditing({ label: row.label, value: event.target.value })} autoFocus />
-                    <button className="primary small" type="submit">
-                      {t("save")}
-                    </button>
-                  </form>
-                ) : (
-                  <code>{row.value}</code>
-                )}
-              </td>
-              <td className="admin-actions">
-                {row.editable && editing?.label !== row.label ? (
-                  <button className="ghost small" onClick={() => setEditing({ label: row.label, value: row.value })}>
-                    {t("edit")}
-                  </button>
-                ) : null}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }
@@ -922,7 +744,7 @@ function Health({ ok, label }: { ok: boolean; label: Phrase }) {
   );
 }
 
-function Server({ connection, live }: { connection: TeamConnection; live: boolean }) {
+function Server({ connection, live, go }: { connection: TeamConnection; live: boolean; go: (section: AdminSection) => void }) {
   const [status, setStatus] = useState<TeamAdminStatus | undefined>(undefined);
   useEffect(() => {
     void connection.call<TeamAdminStatus>("admin.server.status").then(setStatus);
@@ -939,14 +761,6 @@ function Server({ connection, live }: { connection: TeamConnection; live: boolea
         <div className="stat">
           <span className="stat-value">{status.projects}</span>
           <span className="muted">{t("adminProjects")}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-value">{status.signingKeys}</span>
-          <span className="muted">{t("signingKeys")}</span>
-        </div>
-        <div className="stat">
-          <span className="stat-value">{status.decisions}</span>
-          <span className="muted">{t("auditLog")}</span>
         </div>
       </div>
       <div className="status-grid">
@@ -1013,10 +827,15 @@ function Server({ connection, live }: { connection: TeamConnection; live: boolea
           </dl>
         </section>
       </div>
-      <details className="status-raw">
-        <summary>{t("statusRaw")}</summary>
-        <pre className="status-dump">{JSON.stringify(status, null, 2)}</pre>
-      </details>
+      <div>
+        <Subhead title={t("advanced")} />
+        <LinkRows
+          rows={ADMIN_ADVANCED.map((key) => {
+            const lead = SECTION_LEAD[key];
+            return { key, title: t(ADMIN_PHRASE[key]), lead: lead === undefined ? undefined : t(lead), open: () => go(key) };
+          })}
+        />
+      </div>
     </div>
   );
 }

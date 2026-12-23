@@ -15,7 +15,10 @@ import {
   EDIT_STRETCH_MS,
   listActivity,
   recordActivity,
+  importMessage,
   recordCommits,
+  recordImport,
+  revisionAuthor,
   recordEdit,
 } from "../src/collab/activity.js";
 import { ACCESS_ASKS_PER_ACCOUNT_PER_HOUR, ACCESS_ASKS_PER_HOUR, AccessAskLimiter } from "../src/collab/access.js";
@@ -111,6 +114,25 @@ describe("activity", () => {
       { id: "cccccccccccc", by: "ada", message: "Demo 1\n\nTeam snapshot at seq 40", at: 3 },
     ]);
     expect(added).toBe(1);
+  });
+
+  it("says who a revision is by, never by an account's id", async () => {
+    const { database, user, project } = await team();
+    const ada = user("ada");
+    const bob = user("bob");
+    // loreserver writes the id of the account whose token pushed.
+    recordCommits(database, project.id, [{ id: "r1", by: ada.id, message: "tidy chapter 3", at: 1 }]);
+    expect(revisionAuthor(database, project.id, { id: "r1", by: ada.id, message: "tidy chapter 3" })).toBe("ada");
+    // A package is put in under the account the server reads as; it is whoever brought it.
+    const message = importMessage("Demo");
+    recordCommits(database, project.id, [{ id: "r2", by: ada.id, message, at: 2 }]);
+    expect(revisionAuthor(database, project.id, { id: "r2", by: ada.id, message })).toBeUndefined();
+    recordImport(database, project.id, bob.id, "r2", "Demo");
+    expect(revisionAuthor(database, project.id, { id: "r2", by: ada.id, message })).toBe("bob");
+    // An id nobody has any more is left out; a name nobody has is still a name.
+    expect(revisionAuthor(database, project.id, { id: "r3", by: "8b33c51b-2eb9-4541-a021-ec3130b44efa" })).toBeUndefined();
+    expect(revisionAuthor(database, project.id, { id: "r3", by: "A former member" })).toBe("A former member");
+    expect(listActivity(database, ada, { projectId: project.id, limit: 10 }).activity.filter((row) => row.kind === "commit").map((row) => row.account)).toEqual(expect.arrayContaining(["ada", "bob"]));
   });
 
   it("folds edits into one row per stretch of work", async () => {

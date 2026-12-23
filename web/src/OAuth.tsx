@@ -8,6 +8,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import type { ConsoleAccount } from "./api";
 import { t } from "./i18n";
+import { errorSentence } from "./ui";
 import type { TeamLook } from "./look";
 import { TeamMark } from "./SignIn";
 
@@ -46,7 +47,7 @@ export function Authorize({ account, look }: { account: ConsoleAccount; look?: T
     fetch(`/api/console/v1/oauth/authorize?${query}`, { credentials: "same-origin" })
       .then((response) => json<{ clientName: string; deviceName: string }>(response))
       .then(setAsk)
-      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)));
+      .catch((caught: unknown) => setError(errorSentence(caught)));
   }, [query]);
 
   const decide = async (approve: boolean) => {
@@ -64,7 +65,7 @@ export function Authorize({ account, look }: { account: ConsoleAccount; look?: T
       // To Studio's loopback listener, which closes the loop.
       window.location.assign(answer.redirect);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
       setBusy(false);
     }
   };
@@ -137,7 +138,7 @@ export function Device() {
         ),
       );
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 
@@ -154,7 +155,7 @@ export function Device() {
       );
       setDone(true);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 
