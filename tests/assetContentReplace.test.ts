@@ -5,8 +5,8 @@
 // code - Lore's verbs are replaced below, as in workingCopy.test.ts - because the two halves of
 // the fault were in different files: one decided a file already at the path was the same file,
 // the other told it to.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,21 +18,59 @@ import { useTemporaryRoots } from "./temporary.js";
 
 vi.mock("../src/lore/verbs.js", async (actual) => ({
   ...(await actual<typeof import("../src/lore/verbs.js")>()),
-  cloneRepository: vi.fn(async () => undefined),
+  cloneRepository: vi.fn(async (globals: { repositoryPath: string }) => {
+    repository.staged = [];
+    if (repository.at !== undefined) {
+      await cp(repository.at, globals.repositoryPath, { recursive: true });
+    }
+  }),
   commitStaged: vi.fn(async () => ({ revision: `r${(revisions += 1)}` })),
   flushRepository: vi.fn(async () => undefined),
   loginWithToken: vi.fn(async () => undefined),
-  pushBranch: vi.fn(async () => undefined),
+  pushBranch: vi.fn(async (globals: { repositoryPath: string }) => {
+    const staged = repository.staged;
+    repository.staged = [];
+    if (repository.refusals > 0) {
+      repository.refusals -= 1;
+      throw new Error("the push did not get there");
+    }
+    const at = repository.at;
+    if (at === undefined) {
+      return;
+    }
+    // Only what was staged is in the commit, so only that reaches the repository.
+    for (const path of staged) {
+      const there = join(at, relative(globals.repositoryPath, path));
+      const bytes = await readFile(path).catch(() => undefined);
+      if (bytes === undefined) {
+        await rm(there, { force: true });
+      } else {
+        await mkdir(join(there, ".."), { recursive: true });
+        await writeFile(there, bytes);
+      }
+    }
+  }),
   releaseRepository: vi.fn(async () => undefined),
   revisionHistory: vi.fn(async () => []),
-  stagePaths: vi.fn(async () => undefined),
+  stagePaths: vi.fn(async (_globals: unknown, paths: readonly string[]) => {
+    repository.staged.push(...paths);
+  }),
   syncRevision: vi.fn(async () => undefined),
 }));
 
 let revisions = 0;
 
+/**
+ * The repository, in the tests that give it somewhere to be ({@link withRepository}): a clone
+ * copies it into the working copy, and a push writes what was staged over it. So a save that did
+ * not get as far as its push is not in it, and a file that was written but never staged is not
+ * either - which is how a working copy that was trusted when it should not have been shows.
+ */
+const repository: { at: string | undefined; staged: string[]; refusals: number } = { at: undefined, staged: [], refusals: 0 };
+
 const { ProjectAuthorities } = await import("../src/authority/manager.js");
 const { commitSnapshot } = await import("../src/projects/workingCopy.js");
+const { openProjectFiles } = await import("../src/authority/project.js");
 type OwedBytesKeeper = import("../src/authority/manager.js").OwedBytesKeeper;
 
 const temporaryRoot = useTemporaryRoots("nlteam-asset-replace-");
@@ -52,6 +90,9 @@ afterEach(() => {
   while (opened.length > 0) {
     opened.pop()?.close();
   }
+  repository.at = undefined;
+  repository.staged = [];
+  repository.refusals = 0;
 });
 
 interface Arranged {
@@ -61,6 +102,8 @@ interface Arranged {
   readonly arrived: Map<string, Buffer>;
   readonly kept: Map<string, Buffer>;
   readonly clock: { now: number };
+  /** How many saves are still to end where a transfer's bytes are read: after the documents are written. */
+  readonly faults: { bytes: number };
   /** The authorities over this project, as a server that has just started. */
   start(): InstanceType<typeof ProjectAuthorities>;
   /** One file of the working copy, which is what the last saved version holds. */
@@ -91,23 +134,47 @@ async function arrange(): Promise<Arranged> {
     drop: async (_project, transferId) => void kept.delete(transferId),
   };
   const clock = { now: 0 };
-  const documents = async () => ({
-    revision: "r0",
-    files: new Map<string, unknown>([[RECORDS, JSON.parse(await readFile(join(copy, RECORDS), "utf8")) as unknown]]),
-    unreadable: [],
-  });
+  const faults = { bytes: 0 };
+  const documents = async () => {
+    if (repository.at !== undefined) {
+      // As ../src/up.ts opens a project: through its working copy, which is made again from the
+      // repository when it is not whole.
+      const { history: _history, ...loaded } = await openProjectFiles(options);
+      return { ...loaded, revision: "r0" };
+    }
+    return {
+      revision: "r0",
+      files: new Map<string, unknown>([[RECORDS, JSON.parse(await readFile(join(copy, RECORDS), "utf8")) as unknown]]),
+      unreadable: [],
+    };
+  };
   return {
     db,
     copy,
     arrived,
     kept,
     clock,
+    faults,
     start: () => new ProjectAuthorities({
       database: db,
       open: documents,
       openAt: documents,
       // As ../src/up.ts wires it.
-      commit: (_project, files, message, blobs, keep) => commitSnapshot({ ...options, removeMissing: true }, files, message, blobs, keep),
+      commit: (_project, files, message, blobs, keep) => commitSnapshot(
+        { ...options, removeMissing: true },
+        files,
+        message,
+        faults.bytes > 0
+          ? blobs.map((blob) => ({
+            path: blob.path,
+            get bytes(): Buffer {
+              faults.bytes -= 1;
+              throw new Error("the disk gave out");
+            },
+          }))
+          : blobs,
+        keep,
+      ),
       collectBytes: async (_project, transferId) => arrived.get(transferId),
       keepBytes: keeper,
       publish: () => undefined,
@@ -118,6 +185,20 @@ async function arrange(): Promise<Arranged> {
     saved: async (path) => readFile(join(copy, path)).catch(() => undefined),
   };
 }
+
+/**
+ * Give a project a repository, holding what its working copy holds now. The answer reads one file
+ * of it: what somebody who cloned the project would get.
+ */
+async function withRepository(project: Arranged): Promise<(path: string) => Promise<Buffer | undefined>> {
+  const at = `${project.copy}-repository`;
+  await cp(project.copy, at, { recursive: true });
+  repository.at = at;
+  return async (path) => readFile(join(at, path)).catch(() => undefined);
+}
+
+const record = (hash: string) => ({ [IMAGE]: { id: IMAGE, type: "image", name: "classroom", hash } });
+const records = (bytes: Buffer | undefined): unknown => JSON.parse(bytes?.toString("utf8") ?? "null");
 
 let sent = 0;
 
@@ -312,6 +393,97 @@ describe("an asset's content, replaced where it is", () => {
     project.clock.now = 120_000;
     await server.tick();
     expect([...project.kept.keys()]).toEqual([]);
+  });
+});
+
+describe("a save of a replaced image that does not finish", () => {
+  // A version holds an image's record and its bytes, and they are written one after the other.
+  // Whatever stops a save between the two, the repository must not be left with the new record
+  // over the old bytes, nor the other way about - and must have both once a save does finish.
+
+  it("puts nothing of it in the repository when the push does not get there, and all of it on the next pass", async () => {
+    const project = await arrange();
+    const cloned = await withRepository(project);
+    const server = project.start();
+    project.arrived.set("t1", NEW);
+    await server.intent(PROJECT, replace("t1", "new"));
+    await server.bytesArrived(PROJECT, "t1");
+
+    repository.refusals = 1;
+    await expect(server.snapshot(PROJECT)).rejects.toThrow("the push did not get there");
+    expect(await cloned(CONTENT)).toEqual(OLD);
+    expect(records(await cloned(RECORDS))).toMatchObject(record("old"));
+    // Still owed, and still kept: the save that failed held nothing.
+    expect([...project.kept.keys()]).toEqual(["t1"]);
+
+    // And nobody has to ask for it again: the next pass over the projects saves it.
+    project.clock.now = 10 * 60_000;
+    await server.tick();
+    expect(await cloned(CONTENT)).toEqual(NEW);
+    expect(records(await cloned(RECORDS))).toMatchObject(record("new"));
+  });
+
+  it("saves both after a server that stopped once it had written the record", async () => {
+    const project = await arrange();
+    const cloned = await withRepository(project);
+    const first = project.start();
+    project.arrived.set("t1", NEW);
+    await first.intent(PROJECT, replace("t1", "new"));
+    await first.bytesArrived(PROJECT, "t1");
+    // What a process leaves that ends between the record and the bytes: the record in the working
+    // copy, the marker that called the copy whole taken away, and nothing committed.
+    await writeFile(join(project.copy, RECORDS), JSON.stringify(record("new")));
+    await rm(`${project.copy}.ready`);
+
+    // The next process: the same database and the same kept bytes; the blob store starts empty.
+    project.arrived.clear();
+    const second = project.start();
+    expect((await second.snapshot(PROJECT)).revision).toBeDefined();
+    // Had the copy been taken as it was left, the record would have looked saved already, only
+    // the bytes would have been committed, and the repository would hold them under the old record.
+    expect(await cloned(CONTENT)).toEqual(NEW);
+    expect(records(await cloned(RECORDS))).toMatchObject(record("new"));
+  });
+
+  it("saves both after a server that stopped once it had written the record and the bytes", async () => {
+    const project = await arrange();
+    const cloned = await withRepository(project);
+    const first = project.start();
+    project.arrived.set("t1", NEW);
+    await first.intent(PROJECT, replace("t1", "new"));
+    await first.bytesArrived(PROJECT, "t1");
+    await writeFile(join(project.copy, RECORDS), JSON.stringify(record("new")));
+    await writeFile(join(project.copy, CONTENT), NEW);
+    await rm(`${project.copy}.ready`);
+
+    project.arrived.clear();
+    const second = project.start();
+    // Had the copy been taken as it was left, there would have been nothing to write and so no
+    // version: the edit counted as saved, and in no repository.
+    expect((await second.snapshot(PROJECT)).revision).toBeDefined();
+    expect(await cloned(CONTENT)).toEqual(NEW);
+    expect(records(await cloned(RECORDS))).toMatchObject(record("new"));
+  });
+
+  it("puts nothing of it in the repository when its bytes cannot be written, and all of it the next time", async () => {
+    // The bytes are written after the record, so a save that ends on them has the record in its
+    // working copy already.
+    const project = await arrange();
+    const cloned = await withRepository(project);
+    const server = project.start();
+    project.arrived.set("t1", NEW);
+    await server.intent(PROJECT, replace("t1", "new"));
+    await server.bytesArrived(PROJECT, "t1");
+
+    project.faults.bytes = 1;
+    await expect(server.snapshot(PROJECT)).rejects.toThrow("the disk gave out");
+    expect(await cloned(CONTENT)).toEqual(OLD);
+    expect(records(await cloned(RECORDS))).toMatchObject(record("old"));
+
+    // Had the copy been kept after that, the record would have looked saved already.
+    expect((await server.snapshot(PROJECT)).revision).toBeDefined();
+    expect(await cloned(CONTENT)).toEqual(NEW);
+    expect(records(await cloned(RECORDS))).toMatchObject(record("new"));
   });
 });
 

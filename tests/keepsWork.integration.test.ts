@@ -3,7 +3,7 @@
 // Skipped unless NLTEAM_TEST_LORESERVER_ROOT names a directory it may write to,
 // as the other integration tests are.
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -174,6 +174,46 @@ describe.skipIf(configuredRoot === "")("saved work and a real repository", () =>
     await releaseRepository(globals);
 
     expect((await readWorkingBytes(await ensureWorkingCopy(options), "editor/presets/x.json"))?.toString()).toBe("two");
+  }, 120_000);
+
+  it("saves a replaced asset's record and its bytes together, whatever stopped the save before", async () => {
+    // An asset's file is named by its id, so its new bytes go where the old ones are, after the
+    // record that names them is written. A save stopped between the two must leave the repository
+    // with neither, and the next one must put both there: the new record over the old bytes is
+    // what everybody who cloned the project would be given.
+    const options = await project("replaced");
+    const records = "assets/assets.metadata.image.json";
+    const content = "assets/content/ab/12/cd34000040008000000000000001";
+    const record = (hash: string): string => JSON.stringify({ "ab12cd34-0000-4000-8000-000000000001": { type: "image", name: "classroom", hash } });
+    await commitSnapshot(options, new Map([[records, record("old")]]), "First", [{ path: content, bytes: Buffer.from("old bytes") }]);
+    expect(await inRepository(options, content)).toBe("old bytes");
+
+    // A save that ends where the bytes are written.
+    await expect(commitSnapshot(options, new Map([[records, record("new")]]), "Second", [{
+      path: content,
+      get bytes(): Buffer {
+        throw new Error("the disk gave out");
+      },
+    }])).rejects.toThrow("the disk gave out");
+    expect(await inRepository(options, records)).toBe(record("old"));
+    expect(await inRepository(options, content)).toBe("old bytes");
+
+    // And a process that ends there, which tidies nothing: the record is in the working copy,
+    // and the marker that called the copy whole has been taken away.
+    const copy = await ensureWorkingCopy(options);
+    await releaseRepository({ repositoryPath: copy.path, offline: true }).catch(() => undefined);
+    await writeFile(join(copy.path, records), record("new"));
+    await rm(`${authorityWorkingCopyPath(root, options.projectId)}.ready`);
+
+    const saved = await commitSnapshot(options, new Map([[records, record("new")]]), "Second", [{ path: content, bytes: Buffer.from("new bytes") }]);
+    expect(saved.revision).toBeDefined();
+    expect([...saved.changed].sort()).toEqual([records, content].sort());
+    expect(await inRepository(options, records)).toBe(record("new"));
+    expect(await inRepository(options, content)).toBe("new bytes");
+
+    // The same bytes again are no version.
+    expect(await commitSnapshot(options, new Map([[records, record("new")]]), "Third", [{ path: content, bytes: Buffer.from("new bytes") }]))
+      .toEqual({ changed: [] });
   }, 120_000);
 
   it("backs up while loreserver runs, into something a new server reads", async () => {
