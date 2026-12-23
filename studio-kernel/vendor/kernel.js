@@ -2460,6 +2460,7 @@ function defineDocumentSpec(definition) {
     serialize: serialize ? (document) => serialize(document) : (document) => encodeCanonicalJson(document),
     summarize: definition.summarize,
     ...definition.diff ? { diff: definition.diff } : {},
+    ...definition.sameToAuthor ? { sameToAuthor: definition.sameToAuthor } : {},
     ...definition.merge3 ? { merge3: definition.merge3 } : {}
   };
 }
@@ -2835,7 +2836,7 @@ function sceneLeaves(path, base, head) {
       }));
     }
   }
-  if (!sameJsonValue(base.rootBlockIds, head.rootBlockIds)) {
+  if (rowsReordered(base.rootBlockIds, head.rootBlockIds, base, head)) {
     leaves.push(change([...path, "rootBlockIds"], "moved", LABEL.blockOrder));
   }
   leaves.push(...blockLeaves(path, base, head));
@@ -2877,7 +2878,7 @@ function blockLeaves(path, base, head) {
     if (!sameJsonValue(entry.base.parentId, entry.head.parentId)) {
       push(change([...blockPath, "parentId"], "moved", LABEL.blockMoved, { subject }), entry.key);
     }
-    if (!sameJsonValue(entry.base.childrenIds, entry.head.childrenIds)) {
+    if (rowsReordered(entry.base.childrenIds, entry.head.childrenIds, base, head)) {
       push(change([...blockPath, "childrenIds"], "moved", LABEL.blockOrder, { subject }), entry.key);
     }
     if (!sameJsonValue(entry.base.disabled, entry.head.disabled)) {
@@ -2905,6 +2906,14 @@ function blockSubject(block) {
   }
   const text2 = payload.text;
   return authoredName(previewValue(text2?.value)) ?? authoredName(previewValue(payload.source)) ?? authoredName(payload.name);
+}
+function rowsReordered(base, head, baseScene, headScene) {
+  const stayed = (id) => {
+    const before = baseScene.blocks?.[id];
+    const after = headScene.blocks?.[id];
+    return Boolean(before && after) && sameJsonValue(before?.parentId, after?.parentId);
+  };
+  return !sameJsonValue((base ?? []).filter(stayed), (head ?? []).filter(stayed));
 }
 function orderChanged(base, head) {
   const left = Object.keys(byId(base));
@@ -3508,6 +3517,7 @@ var storyIndexSpec = defineDocumentSpec({
     title: "",
     counts: [{ key: "stories", value: Array.isArray(document.stories) ? document.stories.length : 0 }]
   }),
+  sameToAuthor: sameStoryLibrary,
   merge3: merge3StoryIndex
 });
 function requireStoryEntries(record, context) {
@@ -3539,7 +3549,18 @@ var LABEL3 = {
   documentField: "documentDiff.storyIndex.documentField"
 };
 var DOCUMENT_SKIP2 = /* @__PURE__ */ new Set(["stories", "schemaVersion", "meta"]);
-var ENTRY_SKIP = /* @__PURE__ */ new Set(["id", "updatedAt"]);
+var ENTRY_STAMPS = /* @__PURE__ */ new Set(["updatedAt"]);
+var ENTRY_SKIP = /* @__PURE__ */ new Set(["id", ...ENTRY_STAMPS]);
+function sameStoryLibrary(base, head) {
+  return sameJsonValue(withoutStamps(base), withoutStamps(head));
+}
+function withoutStamps(index) {
+  return {
+    ...stripFields(index, /* @__PURE__ */ new Set(["stories", "meta"])),
+    stories: (Array.isArray(index.stories) ? index.stories : []).map((entry) => stripFields(entry, ENTRY_STAMPS)),
+    meta: stripFields(index.meta, RECORD_STAMP_KEYS)
+  };
+}
 function merge3StoryIndex(base, mine, theirs) {
   const decisions = [];
   const fields = mergeKeyed(
