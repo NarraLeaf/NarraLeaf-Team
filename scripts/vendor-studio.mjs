@@ -40,6 +40,10 @@ const outdir = join(root, "studio-kernel", "vendor");
 await mkdir(outdir, { recursive: true });
 
 await esbuild.build({
+  // The bundle names each file it took, and names it from here: from Studio's
+  // root, so the same Studio commit gives the same bundle wherever its checkout
+  // is, and where somebody keeps theirs is not written into this repository.
+  absWorkingDir: studio,
   entryPoints: [entry],
   outfile: join(outdir, "kernel.js"),
   bundle: true,
