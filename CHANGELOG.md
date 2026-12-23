@@ -10,6 +10,12 @@
   there yet, and the list in Studio went on without it until the project next
   changed, as if nothing had been saved. The copy is now brought up to date
   before the first answer after a version is saved.
+- **A file's bytes are the ones sent last.** A file that came as a transfer was
+  written into the next version after everything else, whatever had been said
+  of its path since. A file sent again inside a later edit, or removed, before
+  that version was saved came out as the transfer. An edit that gives a path
+  its bytes, or removes the file, now stands over every transfer named for
+  that path before it.
 
 ## [1.1.7]
 
