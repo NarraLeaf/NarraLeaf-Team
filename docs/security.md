@@ -384,6 +384,14 @@ bytes are written at the path the edit addressed, whatever its transfer says,
 never into the repository's own folder and never through a symbolic link. A
 resent edit is matched by the account that sent it as well as by its id.
 
+From kernel 5 the kernel asks the same of a path itself, so every Studio
+refuses what the server refuses, and it asks more: the short name Windows gives
+a long one (`GIT~1`), and a spelling a disk would resolve to a document or to
+where an asset's bytes are kept. A transfer is an id, a digest and a size and
+nothing else, and an asset is made only with a word about where its bytes come
+from. What is asked here before the kernel stays, and answers with a sentence
+that does not repeat the path.
+
 ## Bounds
 
 Every answer this server composes, every buffer it holds and every read it makes

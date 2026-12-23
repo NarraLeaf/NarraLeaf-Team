@@ -54,8 +54,10 @@
  * rather than written a second time, so that what a username may be and what
  * happens to a disabled account are answered in one place for both.
  */
+import type { DatabaseSync } from "node:sqlite";
+
 import { pageDecisions, recordDecision } from "../../identity/audit.js";
-import { createBackup, listBackups, pruneBackups } from "../../backup.js";
+import { createBackup, lastScheduledBackup, listBackups, pruneBackups, type ScheduledBackup } from "../../backup.js";
 import { buildLimitBytes, storageView } from "../../collab/builds.js";
 import { createPasswordReset } from "../../identity/resets.js";
 import { removeTotp } from "../../identity/totp.js";
@@ -538,6 +540,11 @@ function mintedBefore(note: RecordedWrite): TeamAdminMintedToken | undefined {
 
 /** One backup at a time per process: two would race for the same moment's name. */
 let backupRunning = false;
+
+function scheduled(database: DatabaseSync): { lastScheduled?: ScheduledBackup } {
+  const last = lastScheduledBackup(database);
+  return last === undefined ? {} : { lastScheduled: last };
+}
 
 const POLICY_ID_LIMIT = 64;
 
@@ -1221,6 +1228,7 @@ export function adminMethods(): TeamMethod[] {
       backups: await listBackups(context.options.root),
       everyHours: policyNumber(context.options.database, BACKUP_EVERY_HOURS),
       keep: policyNumber(context.options.database, BACKUP_KEEP),
+      ...scheduled(context.options.database),
     })),
     administered(TEAM_METHODS.adminBackupsCreate, async (_params: unknown, context: MethodContext) => {
       const database = context.options.database;

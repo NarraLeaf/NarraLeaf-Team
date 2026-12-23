@@ -385,6 +385,6 @@ describe("the project authority", () => {
   it("runs a kernel bundled from Studio, with a stamp saying which", () => {
     const stamp = JSON.parse(readFileSync(new URL("../studio-kernel/vendor/stamp.json", import.meta.url), "utf8"));
     expect(typeof stamp.studioCommit).toBe("string");
-    expect(ProjectAuthority.kernelVersion).toBe(4);
+    expect(ProjectAuthority.kernelVersion).toBe(5);
   });
 });

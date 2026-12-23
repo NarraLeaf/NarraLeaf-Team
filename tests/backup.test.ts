@@ -5,7 +5,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { backupJob, createBackup, listBackups, restoreBackup } from "../src/backup.js";
+import { backupJob, createBackup, lastScheduledBackup, listBackups, restoreBackup } from "../src/backup.js";
 import { run } from "../src/cli.js";
 import { openMigratedDatabase } from "../src/identity/database.js";
 import { Housekeeping } from "../src/identity/housekeeping.js";
@@ -142,6 +142,7 @@ describe("backup publication", () => {
     await housekeeping.tick(now);
     expect(log).toHaveBeenCalledWith(expect.stringContaining(archive));
     expect(await readdir(join(root, "backups"))).toEqual([old.name]);
+    expect(lastScheduledBackup(db)).toEqual({ at: now, error: expect.stringContaining(archive) as string });
     const path = join(root, "repos", "HEAD");
     failRead("stat", path, "EIO");
     await housekeeping.tick(now);
@@ -153,6 +154,8 @@ describe("backup publication", () => {
     expect(backups).toHaveLength(1);
     expect(backups[0]?.name).not.toBe(old.name);
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining("removed 1 old"));
+    // The next one that works takes the failure back.
+    expect(lastScheduledBackup(db)).toEqual({ at: now });
   });
 });
 

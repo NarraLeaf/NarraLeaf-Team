@@ -19,6 +19,7 @@
  *
  *     editor/story/index.json                the story library
  *     <documentPath from the library>        one story document
+ *     editor/story/commands.json             the project's own story commands
  *     editor/services/character.json         the characters
  *     assets/assets.metadata.<type>.json     one asset register per type
  *     assets/content/<2>/<2>/<rest of hex>   one asset's bytes
@@ -27,7 +28,9 @@
 /** The newest story library schema this reads. */
 export const STORY_LIBRARY_MAX_SCHEMA = 2;
 /** The newest story document schema this reads. */
-export const STORY_DOCUMENT_MAX_SCHEMA = 31;
+export const STORY_DOCUMENT_MAX_SCHEMA = 32;
+/** Where a project keeps its own story commands. A story calls one by id, so its name is only here. */
+export const STORY_COMMANDS_PATH = "editor/story/commands.json";
 
 export const STORY_INDEX_PATH = "editor/story/index.json";
 export const CHARACTER_STORE_PATH = "editor/services/character.json";
@@ -91,6 +94,18 @@ export function readStoryLibrary(json: Json): StoryLibrary | Unsupported {
   return { supported: true, stories, ...(defaultStoryId === undefined ? {} : { defaultStoryId }) };
 }
 
+/** The names of the project's own story commands, by id. */
+export function readStoryCommands(json: Json): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const entry of list(record(json)?.["commands"])) {
+    const command = record(entry);
+    const id = text(command?.["id"]);
+    const name = text(command?.["name"]);
+    if (id !== undefined && name !== undefined) names.set(id, name);
+  }
+  return names;
+}
+
 /** A repository-relative path as the tree lists it: forward slashes, no leading slash or `./`. */
 export function normalisePath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^\.?\/+/, "");
@@ -100,8 +115,8 @@ export function normalisePath(path: string): string {
 
 /** How a line of the script reads, which is all a viewer needs to draw it. */
 export type StoryRow =
-  | { readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "narration"; readonly text: string; readonly textId?: string }
-  | {
+  | ({ readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "narration"; readonly text: string } & LineUnit)
+  | ({
       readonly id: string;
       readonly depth: number;
       readonly disabled: boolean;
@@ -109,13 +124,11 @@ export type StoryRow =
       /** A Studio character, resolved through {@link readCharacters}, or a bare name. */
       readonly speaker: { readonly characterId: string } | { readonly name: string } | undefined;
       readonly text: string;
-      /** The line's translation unit and voice id: one key for text, translation and voice. */
-      readonly textId?: string;
       /** The clip the line plays, as an asset id. */
       readonly voiceAssetId?: string;
-    }
-  | { readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "choice"; readonly text: string; readonly textId?: string }
-  | { readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "option"; readonly text: string; readonly textId?: string }
+    } & LineUnit)
+  | ({ readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "choice"; readonly text: string } & LineUnit)
+  | ({ readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "option"; readonly text: string } & LineUnit)
   | { readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "note"; readonly text: string }
   | { readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "invalid"; readonly text: string }
   | { readonly id: string; readonly depth: number; readonly disabled: boolean; readonly kind: "empty" }
@@ -171,10 +184,45 @@ function segmentText(segment: Json): string {
   return text(value?.["value"]) ?? "";
 }
 
-/** A text segment's unit id (`{ textId, value }`), as a `textId` field to spread into a row. */
-function segmentId(segment: Json): { textId?: string } {
+/** What identifies a line to its translations and recordings, in the rows that have one. */
+export interface LineUnit {
+  /** The line's translation unit and voice id: one key for text, translation and voice. */
+  readonly textId?: string;
+  /** What a translation of the line is checked against, where that is not its plain text. */
+  readonly source?: string;
+}
+
+/** A text segment's unit (`{ textId, value, rich? }`), as fields to spread into a row. */
+function segmentId(segment: Json): LineUnit {
   const textId = text(record(segment)?.["textId"]);
-  return textId === undefined || textId === "" ? {} : { textId };
+  if (textId === undefined || textId === "") return {};
+  const source = segmentSource(segment);
+  return source === segmentText(segment) ? { textId } : { textId, source };
+}
+
+/** A segment as a translator is given it: values put into the line are numbered, and styling, pauses and events are left out. */
+function segmentSource(segment: Json): string {
+  const runs = list(record(segment)?.["rich"]);
+  if (runs.length === 0) return segmentText(segment);
+  let source = "";
+  let values = 0;
+  for (const entry of runs) {
+    const run = record(entry);
+    if (run === undefined || "pause" in run || "event" in run) continue;
+    if ("interpolation" in run) source += `{${values++}}`;
+    else source += text(run["text"]) ?? "";
+  }
+  return source;
+}
+
+/**
+ * The mark Studio keeps beside a translation of what it was made from. One that
+ * differs from the line's is of an older wording.
+ */
+export function sourceHash(source: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < source.length; index += 1) hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193);
+  return `fnv1a:${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 /** A command's name and the one detail worth showing, from an `action` / `control` / `jump` payload. */

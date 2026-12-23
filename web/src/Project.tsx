@@ -14,9 +14,11 @@ import {
   readAssetRegister,
   readBlueprints,
   readCharacters,
+  readStoryCommands,
   readStoryDocument,
   readStoryLibrary,
   readVariables,
+  STORY_COMMANDS_PATH,
   STORY_INDEX_PATH,
   UI_GRAPHS_PATH,
   VARIABLE_STORE_PATH,
@@ -39,32 +41,38 @@ import { ChatPanel } from "./LiveChat";
 import { NODE_NAMES_EN, NODE_NAMES_JA, NODE_NAMES_ZH } from "./nodeNames";
 import { rememberPlace } from "./TeamHome";
 import { openInStudio } from "./studioLink";
-import { LineComments, ProjectDiscussion, storyLineAnchor, useStoryThreads } from "./Comments";
+import { ReviewsPage } from "./Reviews";
+import { LineComments, ProjectComments, storyLineAnchor, useStoryThreads } from "./Comments";
 import { WatchToggle } from "./Notify";
 import type { ConsoleAccount } from "./api";
-import { language, t, type Phrase } from "./i18n";
-import { isAutoVersion, MilestoneTags, Reviews, revisionTitle, useMilestones, type Revision } from "./Production";
-import { OnlineNow, PROJECT_SETTINGS_SECTIONS, ProjectSettings, type ProjectSettingsSection } from "./Versions";
-import { AskForMore } from "./Access";
+import { language, locale, t, type Phrase } from "./i18n";
+import { nameOf } from "./names";
+import { MilestoneTags, useMilestones } from "./Production";
+import { isAutoVersion, messageTitle, revisionTitle, useRevisionLabels, type Revision } from "./revisions";
+import { OnlineNow, ProjectSettings } from "./Versions";
 import { CallError, type TeamConnection, type ConnectionState } from "./socket";
-import { ActionMenu, Blankslate, Checkbox, Flash, SelectPanel, toast, useOpenInView } from "./ui";
+import { ActionMenu, Blankslate, Checkbox, Dialog, Flash, modKey, SelectPanel, toast, useOpenInView } from "./ui";
 import { BuildsPage } from "./Builds";
-import { PROGRESS_SECTIONS, ProgressPage, type ProgressSection } from "./Progress";
-import { ChecksPage, ComparePage, placeText } from "./Insight";
-import { assetUses, eachScene, useProjectData, type Place } from "./projectData";
+import { ProgressPage } from "./Progress";
+import { PLACE_EVENT, showPlace } from "./places";
+import {
+  placeIn,
+  PROGRESS_SECTIONS,
+  PROJECT_MENU,
+  PROJECT_SETTINGS_SECTIONS,
+  withPlace,
+  WORKBENCH_MENU,
+  WORKBENCH_TABS,
+  type ProjectSection,
+  type ProjectTab,
+  type StoryPlace,
+} from "./routes";
+import { ComparePage, placeText } from "./Insight";
+import { assetUses, useProjectData, type Place } from "./projectData";
 import { ApprovalControl, assetTarget, LockControl, MilestonePlan, sceneTarget, useApprovals, useLocks } from "./Review";
 import type { TeamApproval, TeamAssetLock } from "@narraleaf/team-protocol";
 import { describeCommand, GROUP_COLOR, GROUP_ICON, type CommandLookups } from "./storyCommands";
 
-export type ProjectTab = "overview" | "discussion" | "story" | "blueprints" | "assets" | "todos" | "reviews" | "history" | "compare" | "checks" | "progress" | "builds" | "settings";
-/** A sub-page of the settings or the progress tab, named in the address. */
-export type ProjectSection = ProjectSettingsSection | ProgressSection;
-/** The project's own page: what it is, how it got here, and what is waiting on review. */
-const TABS: readonly ProjectTab[] = ["overview", "discussion", "history", "reviews", "checks", "progress", "builds"];
-/** Shown to the project's owners only. */
-const OWNER_TABS: readonly ProjectTab[] = [...TABS, "settings"];
-/** What opens in the workbench, Studio's layout, read-only. */
-export const WORKBENCH_TABS: readonly ProjectTab[] = ["story", "blueprints", "assets", "todos"];
 const WORKBENCH_ICON: Record<string, IconName> = { story: "book", blueprints: "graph", assets: "image", todos: "todo" };
 const TAB_PHRASE: Record<ProjectTab, Phrase> = {
   overview: "tabOverview",
@@ -76,7 +84,6 @@ const TAB_PHRASE: Record<ProjectTab, Phrase> = {
   reviews: "tabReviews",
   history: "tabHistory",
   compare: "tabCompare",
-  checks: "tabChecks",
   progress: "tabProgress",
   builds: "tabBuilds",
   settings: "tabSettings",
@@ -114,7 +121,7 @@ function errorText(caught: unknown): string {
 }
 
 function when(at: number | undefined): string {
-  return at === undefined ? "" : new Date(at).toLocaleString();
+  return at === undefined ? "" : new Date(at).toLocaleString(locale);
 }
 
 function Notice({ children, tone = "muted" }: { children: React.ReactNode; tone?: "muted" | "error" }) {
@@ -153,6 +160,7 @@ export function ProjectPage(props: {
   const open = state.kind === "open";
   const approvals = useApprovals(connection, open, projectId);
   const locks = useLocks(connection, open, projectId);
+  const versionName = useRevisionLabels(connection, open, projectId, revision !== "head");
 
   useEffect(() => {
     if (!open) return;
@@ -228,16 +236,15 @@ export function ProjectPage(props: {
     [projectId, projectName, tab],
   );
 
-  /** A row of the story, opened in the workbench at a revision: from the checks, or a line of a comparison. */
-  const openAt = (place: Place, at: string) => {
+  /** A row of the story, opened in the workbench at a revision, as from a line of a comparison. */
+  const openAt = (place: StoryPlace, at: string) => {
     go("story", at === "current" ? "head" : at);
-    const query = new URLSearchParams(window.location.search);
-    query.set("story", place.storyId);
-    query.set("scene", place.sceneId);
-    if (place.rowId !== undefined) query.set("row", place.rowId);
-    else query.delete("row");
-    window.history.replaceState(null, "", `${window.location.pathname}?${query.toString()}`);
-    window.dispatchEvent(new CustomEvent("nlteam:scene", { detail: place.sceneId }));
+    showPlace(place);
+  };
+
+  const openAsset = (id: string) => {
+    go("assets", "head");
+    window.history.replaceState(null, "", `${window.location.pathname}?asset=${encodeURIComponent(id)}`);
   };
 
   if (missing) {
@@ -315,6 +322,7 @@ export function ProjectPage(props: {
         projectName={project === undefined ? "…" : (project.title ?? project.name)}
         tab={tab}
         revision={revision}
+        versionName={versionName(revision)}
         live={tree?.revision === "current"}
         go={go}
       >
@@ -344,7 +352,6 @@ export function ProjectPage(props: {
           )}
         </div>
         <div className="project-actions">
-          {project === undefined ? null : <AskForMore connection={connection} project={projectId} role={project.role} />}
           <WatchToggle connection={connection} projectId={projectId} />
           <div className="btn-group">
             <button className="btn btn-primary" onClick={() => go("story", revision)} title={t("enterWorkbenchHint")}>
@@ -373,14 +380,14 @@ export function ProjectPage(props: {
       {project?.description ? <p className="muted project-description">{project.description}</p> : null}
       {revision !== "head" ? (
         <div className="revision-bar">
-          <span>{t("atRevision", { rev: revision.slice(0, 12) })}</span>
+          <span>{t("atRevision", { version: versionName(revision) })}</span>
           <button className="ghost" onClick={() => go(tab, "head")}>
             {t("backToHead")}
           </button>
         </div>
       ) : null}
       <nav className="tabs" role="tablist" ref={tabStrip}>
-        {(project?.role === "owner" ? OWNER_TABS : TABS).map((key) => (
+        {(project?.role === "owner" ? [...PROJECT_MENU, "settings" as const] : PROJECT_MENU).map((key) => (
           <button
             key={key}
             role="tab"
@@ -403,8 +410,6 @@ export function ProjectPage(props: {
         />
       ) : tab === "compare" ? (
         <ComparePage connection={connection} open={open} projectId={projectId} range={range} setRange={compare} openAt={openAt} />
-      ) : tab === "checks" ? (
-        <ChecksPage projectId={projectId} tree={tree} openAt={openAt} />
       ) : tab === "progress" ? (
         <ProgressPage
           connection={connection}
@@ -416,6 +421,7 @@ export function ProjectPage(props: {
           operator={account.operator}
           section={PROGRESS_SECTIONS.find((key) => key === section) ?? "stats"}
           go={(next) => go("progress", revision, next)}
+          viewAt={(id) => go("story", id)}
         />
       ) : tab === "builds" ? (
         <BuildsPage connection={connection} open={open} projectId={projectId} role={project?.role} me={account.username} operator={account.operator} />
@@ -430,17 +436,31 @@ export function ProjectPage(props: {
           role={project?.role}
         />
       ) : tab === "discussion" ? (
-        <ProjectDiscussion
+        <ProjectComments
           connection={connection}
           open={open}
           projectId={projectId}
+          tree={tree}
+          openPlace={(place) => openAt(place, "current")}
           canWrite={project?.role !== undefined && project.role !== "viewer"}
           me={account.username}
         />
       ) : tab === "reviews" ? (
-        <Reviews connection={connection} open={open} projectId={projectId} me={account.username} role={project?.role} viewAt={(id) => go("story", id)} />
+        <ReviewsPage
+          connection={connection}
+          open={open}
+          projectId={projectId}
+          tree={tree}
+          approvals={approvals}
+          me={account.username}
+          role={project?.role}
+          openPlace={(place) => openAt(place, "current")}
+          openAsset={openAsset}
+          viewAt={(id) => go("story", id)}
+          compare={compare}
+        />
       ) : (
-        <Overview connection={connection} open={open} projectId={projectId} project={project} tree={tree} approvals={approvals} me={account.username} />
+        <Overview connection={connection} open={open} projectId={projectId} project={project} tree={tree} me={account.username} />
       )}
     </section>
   );
@@ -459,11 +479,13 @@ function Workbench(props: {
   projectName: string;
   tab: ProjectTab;
   revision: string;
+  /** What the version on screen is called, when it is not the current one. */
+  versionName: string;
   live: boolean;
   go: (tab: ProjectTab, revision: string) => void;
   children: React.ReactNode;
 }) {
-  const { account, connection, state, projectId, projectName, tab, revision, live, go, children } = props;
+  const { account, connection, state, projectId, projectName, tab, revision, versionName, live, go, children } = props;
   const [chat, setChat] = useState(() => {
     // On a phone the panel covers the page, so it opens only when asked for.
     if (window.innerWidth < 768) return false;
@@ -491,7 +513,7 @@ function Workbench(props: {
         </button>
         {revision !== "head" ? (
           <span className="wb-revision">
-            {t("atRevision", { rev: revision.slice(0, 12) })}
+            {t("atRevision", { version: versionName })}
             <button className="ghost small" onClick={() => go(tab, "head")}>
               {t("backToHead")}
             </button>
@@ -500,7 +522,7 @@ function Workbench(props: {
         <button className="wb-search" onClick={() => window.dispatchEvent(new Event("nlteam:palette"))}>
           <Icon name="search" size={13} />
           <span>{t("palettePlaceholderProject", { project: projectName })}</span>
-          <kbd>⌘K</kbd>
+          <kbd>{modKey("K")}</kbd>
         </button>
         <button className="wb-studio" onClick={() => void openInStudio(projectId)}>
           <Icon name="external" size={13} />
@@ -531,7 +553,7 @@ function Workbench(props: {
             <Icon name="grid" size={18} />
             <span className="wb-activity-label">{t("tabOverview")}</span>
           </button>
-          {WORKBENCH_TABS.map((key) => (
+          {WORKBENCH_MENU.map((key) => (
             <button
               key={key}
               className={tab === key ? "wb-activity-item active" : "wb-activity-item"}
@@ -625,13 +647,10 @@ function Overview(props: {
   projectId: string;
   project: ProjectSummary | undefined;
   tree: Tree | undefined;
-  approvals: ReadonlyMap<string, TeamApproval>;
   me: string;
 }) {
-  const { connection, open, projectId, project, tree, approvals, me } = props;
+  const { connection, open, projectId, project, tree, me } = props;
   const milestones = useMilestones(connection, open, projectId);
-  const data = useProjectData(projectId, milestones.some((milestone) => milestone.gate === true) ? tree : undefined);
-  const sceneIds = useMemo(() => (data === undefined || data instanceof Error ? undefined : eachScene(data).map((one) => one.scene.id)), [data]);
   const [members, setMembers] = useState<readonly Member[] | undefined>(undefined);
   useEffect(() => {
     if (!open) return;
@@ -646,9 +665,9 @@ function Overview(props: {
       <section className="hero-card" aria-label={t("lastChange")}>
         <div className="hero-main">
           <span className="muted small">{t("lastChange")}</span>
-          <p className="hero-message">{history?.lastMessage ?? t("noChangesYet")}</p>
+          <p className="hero-message">{history?.lastMessage === undefined ? t("noChangesYet") : messageTitle(history.lastMessage) || t("versionAuto")}</p>
           {history?.lastAt !== undefined ? (
-            <span className="muted small">{t("lastChangeBy", { who: history.lastBy ?? "?", when: when(history.lastAt) })}</span>
+            <span className="muted small">{history.lastBy === undefined ? when(history.lastAt) : t("lastChangeBy", { who: history.lastBy.split(", ").map(nameOf).join(t("listComma")), when: when(history.lastAt) })}</span>
           ) : null}
         </div>
         <dl className="hero-facts">
@@ -673,16 +692,7 @@ function Overview(props: {
         </section>
         <aside className="overview-side">
           <OnlineNow connection={connection} open={open} projectId={projectId} />
-          <MilestonePlan
-            connection={connection}
-            open={open}
-            projectId={projectId}
-            milestones={milestones}
-            sceneIds={sceneIds}
-            approvals={approvals}
-            role={project?.role}
-            me={me}
-          />
+          <MilestonePlan connection={connection} milestones={milestones} role={project?.role} me={me} />
           <section>
             <h2>{t("members")}</h2>
             <ul className="member-list">
@@ -704,6 +714,17 @@ function Overview(props: {
 }
 
 /* ---------------------------------------------------------------- story */
+
+/** Which story a scene is in, read until it is found. */
+async function storyWith(sceneId: string, library: StoryLibrary, read: (path: string) => Promise<unknown>): Promise<string | undefined> {
+  for (const story of library.stories) {
+    const document = await read(story.documentPath)
+      .then(readStoryDocument)
+      .catch(() => undefined);
+    if (document?.supported && document.order.includes(sceneId)) return story.id;
+  }
+  return undefined;
+}
 
 function Story({
   projectId,
@@ -732,8 +753,10 @@ function Story({
   const [document, setDocument] = useState<StoryDocumentView | Unsupported | undefined>(undefined);
   const [characters, setCharacters] = useState<ReadonlyMap<string, CharacterView>>(new Map());
   const [variables, setVariables] = useState<ReadonlyMap<string, VariableView>>(new Map());
+  const [commands, setCommands] = useState<ReadonlyMap<string, string>>(new Map());
   const assetList = useAssetRegister(projectId, tree);
   const [sceneId, setSceneId] = useState<string | undefined>(undefined);
+  const [visit, setVisit] = useState(0);
   const [showCommands, setShowCommands] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const has = useCallback((path: string) => tree.files.some((file) => file.path === path), [tree]);
@@ -770,6 +793,11 @@ function Story({
         .then((json) => setVariables(readVariables(json)))
         .catch(() => undefined);
     }
+    if (has(STORY_COMMANDS_PATH)) {
+      fetchJson(projectId, tree.revision, STORY_COMMANDS_PATH)
+        .then((json) => setCommands(readStoryCommands(json)))
+        .catch(() => undefined);
+    }
   }, [projectId, tree, has]);
 
   const assets = useMemo(() => new Map((assetList ?? []).map((asset) => [asset.id, asset])), [assetList]);
@@ -778,9 +806,10 @@ function Story({
       characters,
       variables,
       assets,
+      commands,
       sceneName: (id) => (document?.supported ? document.scenes[id]?.name : undefined),
     }),
-    [characters, variables, assets, document],
+    [characters, variables, assets, commands, document],
   );
   const present = useMemo(() => new Set(tree.files.map((file) => file.path)), [tree]);
   /** Where a file of this revision can be read, if the revision has it. */
@@ -802,25 +831,37 @@ function Story({
         setDocument(read);
         // A refresh keeps the scene being read, unless it is gone.
         if (read.supported) {
-          const asked = new URLSearchParams(window.location.search).get("scene");
+          const place = placeIn(window.location.search);
+          const asked = place?.sceneId;
+          // A watched scene is told of without its story: look for it in the others.
+          if (asked !== undefined && place?.storyId === undefined && !read.order.includes(asked) && library?.supported) {
+            void storyWith(asked, library, (path) => fetchJson(projectId, tree.revision, path)).then((found) => {
+              if (found !== undefined) setStoryId(found);
+            });
+          }
           setSceneId((current) =>
-            asked !== null && read.order.includes(asked) ? asked : current !== undefined && read.order.includes(current) ? current : read.order[0],
+            asked !== undefined && read.order.includes(asked) ? asked : current !== undefined && read.order.includes(current) ? current : read.order[0],
           );
         }
       })
       .catch((caught: unknown) => setError(errorText(caught)));
-  }, [projectId, tree, documentPath]);
+  }, [projectId, tree, documentPath, library, visit]);
 
-  // The palette, opening a scene of the story already on screen.
+  // A place opened from the palette, a comment or a notification while a story is on screen already.
   useEffect(() => {
-    const go = (event: Event) => {
-      const scene = (event as CustomEvent<string>).detail;
-      setSceneId(scene);
+    const show = () => {
+      const place = placeIn(window.location.search);
+      if (place === undefined) return;
+      if (place.storyId !== undefined) setStoryId(place.storyId);
+      setSceneId(place.sceneId);
       setSelected(undefined);
+      setVisit((n) => n + 1);
     };
-    window.addEventListener("nlteam:scene", go);
-    return () => window.removeEventListener("nlteam:scene", go);
+    window.addEventListener(PLACE_EVENT, show);
+    return () => window.removeEventListener(PLACE_EVENT, show);
   }, []);
+  /** Somebody picked another scene: the address no longer says which one, or the next edit would bring the old one back. */
+  const leavePlace = () => window.history.replaceState(null, "", `${window.location.pathname}${withPlace(window.location.search, undefined)}`);
 
   if (error !== undefined) return <Flash error={error} />;
   if (library === undefined) return <p className="muted">{t("loading")}</p>;
@@ -839,10 +880,15 @@ function Story({
       remember={remember}
       library={library}
       storyId={storyId}
-      setStoryId={setStoryId}
+      setStoryId={(id) => {
+        leavePlace();
+        setStoryId(id);
+      }}
       document={document}
       sceneId={sceneId}
+      visit={visit}
       setSceneId={(id) => {
+        leavePlace();
         setSceneId(id);
         setSelected(undefined);
       }}
@@ -873,6 +919,8 @@ function StoryBody(props: {
   document: StoryDocumentView | Unsupported | undefined;
   sceneId: string | undefined;
   setSceneId: (id: string) => void;
+  /** Counts the places opened from elsewhere, so that the same one opened again is gone to again. */
+  visit: number;
   scene: StoryDocumentView["scenes"][string] | undefined;
   showCommands: boolean;
   setShowCommands: (update: (value: boolean) => boolean) => void;
@@ -897,7 +945,7 @@ function StoryBody(props: {
     if (sceneName !== undefined) remember(sceneName);
   }, [sceneName, remember]);
   const { library, storyId, setStoryId, document, sceneId, setSceneId, scene, showCommands, setShowCommands, characters } = props;
-  const { connection, open, projectId, revision, canWrite, me, selected, setSelected, lookups, fileUrl, role, approvals } = props;
+  const { connection, open, projectId, revision, canWrite, me, selected, setSelected, lookups, fileUrl, role, approvals, visit } = props;
   const faceOf = (character: CharacterView | undefined) => fileUrl(character?.avatarPath);
   /** Who speaks in a scene, in the order they first do, for the outline. */
   const castOf = (id: string): CharacterView[] => {
@@ -929,7 +977,7 @@ function StoryBody(props: {
   const visible = scene === undefined ? [] : scene.rows.filter((row) => showCommands || (row.kind !== "command" && row.kind !== "empty"));
   const emptyScene = scene !== undefined && scene.rows.every((row) => row.kind === "empty");
   const threads = useStoryThreads(connection, open, projectId, storyId);
-  // A row named in the address (from the checks or a comparison): selected, and scrolled to, once.
+  // A row named in the address (from a comparison, a comment or the palette): selected, and scrolled to, once.
   const rows = scene?.rows;
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
@@ -941,7 +989,7 @@ function StoryBody(props: {
     query.delete("row");
     window.history.replaceState(null, "", `${window.location.pathname}${query.size > 0 ? `?${query.toString()}` : ""}`);
     requestAnimationFrame(() => window.document.getElementById(`row-${row.id}`)?.scrollIntoView({ block: "center" }));
-  }, [rows, showCommands, setShowCommands, setSelected]);
+  }, [rows, visit, showCommands, setShowCommands, setSelected]);
   const threadsOn = (blockId: string) => (sceneId === undefined ? [] : (threads.get(storyLineAnchor(sceneId, blockId)) ?? []));
   return (
     <div className="story">
@@ -1222,7 +1270,7 @@ function ScriptRow({
     case "dialogue": {
       const character = row.speaker !== undefined && "characterId" in row.speaker ? characters.get(row.speaker.characterId) : undefined;
       const speaker =
-        row.speaker === undefined ? "？" : "characterId" in row.speaker ? (character?.name ?? row.speaker.characterId.slice(0, 8)) : row.speaker.name;
+        row.speaker === undefined ? "？" : "characterId" in row.speaker ? (character?.name ?? t("someoneGone")) : row.speaker.name;
       // The same voice again, straight after: Studio draws the name once and a line down from the face.
       const continued =
         previous !== undefined && previous.depth === row.depth && speakerKey(previous) !== undefined && speakerKey(previous) === speakerKey(row);
@@ -1818,6 +1866,15 @@ function Assets(props: {
   const { projectId, tree, openAt, connection, approvals, locks, me, role, isOperator } = props;
   const assets = useAssetRegister(projectId, tree);
   const [type, setType] = useState<string>("");
+  const [query, setQuery] = useState("");
+  // An asset opened from elsewhere, like the page of what waits for review, is named in the address.
+  const [opened, setOpened] = useState(() => new URLSearchParams(window.location.search).get("asset") ?? undefined);
+  const close = useCallback(() => {
+    setOpened(undefined);
+    const rest = new URLSearchParams(window.location.search);
+    rest.delete("asset");
+    window.history.replaceState(null, "", `${window.location.pathname}${rest.size === 0 ? "" : `?${rest.toString()}`}`);
+  }, []);
   const present = useMemo(() => new Set(tree.files.map((file) => file.path)), [tree]);
   const data = useProjectData(projectId, tree);
   const uses = useMemo(() => (data === undefined || data instanceof Error ? undefined : assetUses(data)), [data]);
@@ -1830,10 +1887,60 @@ function Assets(props: {
       </Blankslate>
     );
   const types = [...new Set(assets.map((asset) => asset.type))].sort();
-  const unused = uses === undefined ? [] : assets.filter((asset) => (uses.get(asset.id)?.length ?? 0) === 0);
-  const shown = type === "\u0000unused" ? unused : assets.filter((asset) => type === "" || asset.type === type);
+  const wanted = query.trim().toLowerCase();
+  const shown = assets.filter(
+    (asset) =>
+      (type === "" || asset.type === type) &&
+      (wanted === "" || asset.name.toLowerCase().includes(wanted) || asset.tags.some((tag) => tag.toLowerCase().includes(wanted))),
+  );
+  const preview = (asset: AssetView) => {
+    const there = present.has(asset.contentPath);
+    const as = assetAs(asset);
+    const url = there ? rawUrl(projectId, tree.revision, asset.contentPath, as) : undefined;
+    return url !== undefined && as !== undefined && IMAGE_EXT.has(as) ? (
+      <img src={url} alt={asset.name} loading="lazy" />
+    ) : url !== undefined && as !== undefined && AUDIO_EXT.has(as) ? (
+      <MiniPlayer src={url} />
+    ) : (
+      <span className="asset-kind">
+        <Icon name={ASSET_KIND_ICON[asset.type] ?? "file"} size={22} />
+        {there ? null : <span className="small">{t("assetNotSynced")}</span>}
+      </span>
+    );
+  };
+  const current = opened === undefined ? undefined : assets.find((asset) => asset.id === opened);
+  const control = (asset: AssetView) => (
+    <ApprovalControl
+      connection={connection}
+      projectId={projectId}
+      target={assetTarget(asset.id)}
+      approval={approvals.get(assetTarget(asset.id))}
+      role={role}
+      label={asset.name}
+    />
+  );
+  const lockOf = (asset: AssetView) => (
+    <LockControl
+      connection={connection}
+      projectId={projectId}
+      assetId={asset.id}
+      assetName={asset.name}
+      lock={locks.get(asset.id)}
+      me={me}
+      role={role}
+      isOperator={isOperator}
+    />
+  );
   return (
     <div className="assets">
+      <input
+        className="asset-search"
+        type="search"
+        value={query}
+        placeholder={t("assetsSearch")}
+        aria-label={t("assetsSearch")}
+        onChange={(event) => setQuery(event.target.value)}
+      />
       <div className="chips">
         <button className={type === "" ? "chip active" : "chip"} onClick={() => setType("")}>
           {t("allTypes")} <span className="chip-count">{assets.length}</span>
@@ -1843,61 +1950,25 @@ function Assets(props: {
             {assetKindName(kind)} <span className="chip-count">{assets.filter((asset) => asset.type === kind).length}</span>
           </button>
         ))}
-        {unused.length > 0 ? (
-          <button className={type === "\u0000unused" ? "chip active" : "chip"} onClick={() => setType("\u0000unused")} title={t("assetsUnusedHint")}>
-            {t("assetsUnused")} <span className="chip-count">{unused.length}</span>
-          </button>
-        ) : null}
       </div>
+      {shown.length === 0 ? <p className="muted">{t("assetsNoMatch")}</p> : null}
       <ul className="asset-grid">
         {shown.map((asset) => {
-          const there = present.has(asset.contentPath);
-          const as = assetAs(asset);
-          const url = there ? rawUrl(projectId, tree.revision, asset.contentPath, as) : undefined;
           return (
-            <li key={asset.id} className={there ? "asset" : "asset is-missing"}>
-              <div className="asset-preview">
-                {url !== undefined && as !== undefined && IMAGE_EXT.has(as) ? (
-                  <img src={url} alt={asset.name} loading="lazy" />
-                ) : url !== undefined && as !== undefined && AUDIO_EXT.has(as) ? (
-                  <MiniPlayer src={url} />
-                ) : (
-                  <span className="asset-kind">
-                    <Icon name={ASSET_KIND_ICON[asset.type] ?? "file"} size={22} />
-                    {there ? null : <span className="small">{t("assetNotSynced")}</span>}
-                  </span>
-                )}
-              </div>
-              <div className="asset-name" title={asset.name}>
+            <li key={asset.id} className={present.has(asset.contentPath) ? "asset" : "asset is-missing"}>
+              <div className="asset-preview">{preview(asset)}</div>
+              <button className="asset-name" type="button" title={asset.name} onClick={() => setOpened(asset.id)}>
                 {asset.name}
-              </div>
+              </button>
               <div className="muted small">
                 {assetKindName(asset.type)}
                 {asset.tags.length > 0 ? ` · ${asset.tags.join(", ")}` : ""}
               </div>
               <div className="asset-state">
-                <ApprovalControl
-                  connection={connection}
-                  projectId={projectId}
-                  target={assetTarget(asset.id)}
-                  approval={approvals.get(assetTarget(asset.id))}
-                  role={role}
-                  label={asset.name}
-                />
-                <LockControl
-                  connection={connection}
-                  projectId={projectId}
-                  assetId={asset.id}
-                  assetName={asset.name}
-                  lock={locks.get(asset.id)}
-                  me={me}
-                  role={role}
-                  isOperator={isOperator}
-                />
+                {control(asset)}
+                {locks.has(asset.id) ? lockOf(asset) : null}
               </div>
-              {uses === undefined ? null : (uses.get(asset.id)?.length ?? 0) === 0 ? (
-                <div className="asset-uses muted small">{t("assetUnused")}</div>
-              ) : (
+              {uses === undefined ? null : (uses.get(asset.id)?.length ?? 0) === 0 ? null : (
                 <ActionMenu
                   label={t("assetUsedIn", { count: String(uses.get(asset.id)?.length ?? 0) })}
                   trigger={
@@ -1919,6 +1990,33 @@ function Assets(props: {
           );
         })}
       </ul>
+      {current === undefined ? null : (
+        <Dialog title={current.name} onClose={close} width={560}>
+          <div className="asset-open">
+            <div className="asset-preview">{preview(current)}</div>
+            <p className="muted small">
+              {assetKindName(current.type)}
+              {current.tags.length > 0 ? ` · ${current.tags.join(", ")}` : ""}
+            </p>
+            <div className="asset-state">
+              {control(current)}
+              {lockOf(current)}
+            </div>
+            {(uses?.get(current.id)?.length ?? 0) === 0 ? null : (
+              <ul className="asset-places">
+                {(uses?.get(current.id) ?? []).slice(0, 100).map((place) => (
+                  <li key={`${place.sceneId}/${place.rowId ?? ""}`}>
+                    <button className="link" type="button" onClick={() => openAt(place, tree.revision)}>
+                      {placeText(place, stories)}
+                    </button>
+                    {place.rowId === undefined ? <span className="muted small"> {t("assetUsedAsBackground")}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -2032,10 +2130,10 @@ function History(props: {
           // A version's commit is under the account the server reads as: who saved it and whose
           // edits it holds say who did the work.
           const who = version === undefined
-            ? (revision.by ?? "?")
+            ? nameOf(revision.by ?? "—")
             : [
-                version.savedBy !== undefined ? t("versionSavedBy", { who: version.savedBy }) : undefined,
-                version.participants.length > 0 ? t("versionWith", { names: version.participants.join("、") }) : undefined,
+                version.savedBy !== undefined ? t("versionSavedBy", { who: nameOf(version.savedBy) }) : undefined,
+                version.participants.length > 0 ? t("versionWith", { names: version.participants.map(nameOf).join(t("listComma")) }) : undefined,
               ]
                 .filter((part) => part !== undefined)
                 .join(" · ") || "—";
@@ -2047,7 +2145,7 @@ function History(props: {
                   {title || (isAutoVersion(revision) ? null : <span className="muted">—</span>)}
                 </div>
                 <div className="muted small">
-                  {who} · {when(revision.at)} · <code>{revision.id.slice(0, 12)}</code>{" "}
+                  {who} · {when(revision.at)}{" "}
                   <MilestoneTags
                     connection={connection}
                     projectId={projectId}

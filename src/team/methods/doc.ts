@@ -594,10 +594,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * no `bytes` was, once logged, a project that could not be opened. The authority no longer falls
  * over it (src/authority/manager.ts); here it is kept out of the log.
  *
- * What is asked is what the kernel goes on to read: that `bytes` says where it comes `from`, and
- * that a transfer lists parts which each name a transfer, its digest, its size, and the file of
- * the asset it is - null for the asset's own. Another `from` is taken as it is: the kernel reads
- * no more of it, and Studio may have a source this build has not heard of.
+ * What is asked is what the kernel asks before it files an asset (kernel 5 on): that `bytes` says
+ * where it comes `from` in one of the three ways there are - a transfer, another asset, the trash -
+ * and that a transfer lists parts which each name a transfer, its digest, its size, and the file
+ * of the asset it is, null for the asset's own. The kernel leaves an asset that says anything else
+ * unfiled and applies the rest of the edit; here the whole edit is refused with the reason, so the
+ * log holds no edit that makes less than it says. A new source arrives with the kernel that reads it.
  */
 function assetBytesFault(op: Record<string, unknown>): string | undefined {
   if (op["op"] === "replace-asset-content") {
@@ -626,8 +628,14 @@ function bytesFault(bytes: unknown): string | undefined {
   if (!isRecord(bytes) || typeof bytes["from"] !== "string") {
     return "an asset's bytes say where they come from";
   }
-  if (bytes["from"] !== "transfer") {
+  if (bytes["from"] === "trash") {
     return undefined;
+  }
+  if (bytes["from"] === "asset") {
+    return typeof bytes["assetId"] === "string" ? undefined : "bytes that come from another asset name the asset";
+  }
+  if (bytes["from"] !== "transfer") {
+    return "an asset's bytes come from a transfer, from another asset or from the trash";
   }
   const parts = bytes["parts"];
   if (!Array.isArray(parts)) {
@@ -643,7 +651,7 @@ function bytesFault(bytes: unknown): string | undefined {
       || typeof size !== "number"
       || !Number.isInteger(size)
       || size < 0
-      || !(part["path"] === null || part["path"] === undefined || typeof part["path"] === "string")
+      || !(part["path"] === null || typeof part["path"] === "string")
     ) {
       return "each part of a transfer names the transfer, its digest, its size, and the file of the asset it is";
     }

@@ -1,8 +1,8 @@
 /**
  * Everything a revision says about its project, read once and shared by the
- * pages that look across it: comparing two revisions, which scenes use an
- * asset, and the checks. The server only hands over files; reading them is
- * here, with @narraleaf/project-view.
+ * pages that look across it: comparing two revisions, and which scenes use an
+ * asset. The server only hands over files; reading them is here, with
+ * @narraleaf/project-view.
  */
 import { useEffect, useState } from "react";
 import {
@@ -11,9 +11,11 @@ import {
   readAssetRegister,
   readBlueprints,
   readCharacters,
+  readStoryCommands,
   readStoryDocument,
   readStoryLibrary,
   readVariables,
+  STORY_COMMANDS_PATH,
   STORY_INDEX_PATH,
   UI_GRAPHS_PATH,
   VARIABLE_STORE_PATH,
@@ -37,8 +39,12 @@ export interface StoryData {
 export interface ProjectData {
   readonly tree: Tree;
   readonly stories: readonly StoryData[];
+  /** Stories the revision has that this console could not read, by name; everything counted from the script leaves them out. */
+  readonly unread: readonly string[];
   readonly characters: ReadonlyMap<string, CharacterView>;
   readonly variables: ReadonlyMap<string, VariableView>;
+  /** The names of the project's own story commands, by id. */
+  readonly commands: ReadonlyMap<string, string>;
   readonly assets: ReadonlyMap<string, AssetView>;
   readonly blueprints: BlueprintsView | undefined;
   /** Every path the revision holds. */
@@ -60,24 +66,29 @@ export async function loadProjectData(projectId: string, tree: Tree): Promise<Pr
   const stories = await Promise.all(
     (library?.supported ? library.stories : []).map(async (entry) => {
       const document = await readOr(projectId, tree, entry.documentPath, readStoryDocument, undefined);
-      return document?.supported ? { entry, document } : undefined;
+      return document?.supported ? { entry, document } : entry.name;
     }),
   );
+  // A library that is there and cannot be read hides stories whose names nobody can say.
+  const libraryUnread = present.has(STORY_INDEX_PATH) && library?.supported !== true;
   const registers = tree.files.flatMap((file) => {
     const type = assetRegisterType(file.path);
     return type === undefined ? [] : [{ type, path: file.path }];
   });
-  const [characters, variables, lists, blueprints] = await Promise.all([
+  const [characters, variables, commands, lists, blueprints] = await Promise.all([
     readOr(projectId, tree, CHARACTER_STORE_PATH, readCharacters, new Map<string, CharacterView>()),
     readOr(projectId, tree, VARIABLE_STORE_PATH, readVariables, new Map<string, VariableView>()),
+    readOr(projectId, tree, STORY_COMMANDS_PATH, readStoryCommands, new Map<string, string>()),
     Promise.all(registers.map((register) => readOr(projectId, tree, register.path, (json) => readAssetRegister(register.type, json), []))),
     readOr(projectId, tree, UI_GRAPHS_PATH, readBlueprints, undefined),
   ]);
   return {
     tree,
-    stories: stories.filter((story): story is StoryData => story !== undefined),
+    stories: stories.filter((story): story is StoryData => typeof story !== "string"),
+    unread: libraryUnread ? [""] : stories.filter((story): story is string => typeof story === "string"),
     characters,
     variables,
+    commands,
     assets: new Map(lists.flat().map((asset) => [asset.id, asset])),
     blueprints: blueprints?.supported ? blueprints : undefined,
     present,
@@ -138,10 +149,6 @@ export interface RowRefs {
   readonly characters: string[];
   readonly variables: string[];
   readonly scenes: string[];
-  /** A `label` row's name. */
-  readonly label?: string;
-  /** A `goto` row's target. */
-  readonly goto?: string;
 }
 
 function collect(value: unknown, refs: { assets: Set<string>; characters: Set<string>; variables: Set<string>; scenes: Set<string> }, depth = 0): void {
@@ -168,21 +175,13 @@ function collect(value: unknown, refs: { assets: Set<string>; characters: Set<st
 
 export function rowRefs(row: StoryRow): RowRefs {
   const refs = { assets: new Set<string>(), characters: new Set<string>(), variables: new Set<string>(), scenes: new Set<string>() };
-  let label: string | undefined;
-  let goto: string | undefined;
   if (row.kind === "dialogue" && row.speaker !== undefined && "characterId" in row.speaker) refs.characters.add(row.speaker.characterId);
-  if (row.kind === "command") {
-    collect(row.payload, refs);
-    if (row.block === "control" && row.payload["control"] === "label" && typeof row.payload["name"] === "string") label = row.payload["name"];
-    if (row.block === "control" && row.payload["control"] === "goto" && typeof row.payload["targetLabel"] === "string") goto = row.payload["targetLabel"];
-  }
+  if (row.kind === "command") collect(row.payload, refs);
   return {
     assets: [...refs.assets],
     characters: [...refs.characters],
     variables: [...refs.variables],
     scenes: [...refs.scenes],
-    ...(label === undefined ? {} : { label }),
-    ...(goto === undefined ? {} : { goto }),
   };
 }
 
@@ -196,6 +195,20 @@ export function eachScene(data: ProjectData): { story: StoryData; scene: StorySc
         : [{ story, scene, place: { storyId: story.entry.id, storyName: story.entry.name, sceneId, sceneName: scene.name } }];
     }),
   );
+}
+
+/** Reads a place out: the scene's name, and what its line says and who says it. Undefined for one that is gone. */
+export function lineReader(data: ProjectData): (place: { readonly storyId?: string; readonly sceneId: string; readonly rowId?: string }) => { scene: string; text: string } | undefined {
+  return ({ storyId, sceneId, rowId }) => {
+    const scene = data.stories.find((story) => (storyId === undefined || story.entry.id === storyId) && story.document.scenes[sceneId] !== undefined)?.document.scenes[sceneId];
+    if (scene === undefined) return undefined;
+    if (rowId === undefined) return { scene: scene.name, text: "" };
+    const row = scene.rows.find((candidate) => candidate.id === rowId);
+    if (row === undefined) return undefined;
+    if (!("text" in row)) return { scene: scene.name, text: "" };
+    const speaker = row.kind !== "dialogue" || row.speaker === undefined ? undefined : "name" in row.speaker ? row.speaker.name : data.characters.get(row.speaker.characterId)?.name;
+    return { scene: scene.name, text: speaker === undefined ? row.text : `${speaker}：${row.text}` };
+  };
 }
 
 /** Which scenes and rows use each asset; a scene's background counts as its own use. */
@@ -213,112 +226,6 @@ export function assetUses(data: ProjectData): ReadonlyMap<string, readonly Place
     });
   }
   return uses;
-}
-
-/* ---------------------------------------------------------------- checks */
-
-export type CheckKind =
-  | "missingAsset"
-  | "unsyncedAsset"
-  | "missingScene"
-  | "missingLabel"
-  | "duplicateLabel"
-  | "undeclaredVariable"
-  | "missingCharacter"
-  | "noPortrait"
-  | "invalidRow";
-
-export interface Finding {
-  readonly kind: CheckKind;
-  readonly severity: "error" | "warning";
-  /** What it is about, in words: an asset's name, a label, an id. */
-  readonly subject: string;
-  readonly place: Place;
-}
-
-export const CHECK_SEVERITY: Readonly<Record<CheckKind, "error" | "warning">> = {
-  missingAsset: "error",
-  unsyncedAsset: "warning",
-  missingScene: "error",
-  missingLabel: "error",
-  duplicateLabel: "error",
-  undeclaredVariable: "error",
-  missingCharacter: "error",
-  noPortrait: "warning",
-  invalidRow: "warning",
-};
-
-/**
- * What would break or look wrong when the story runs, found from the files
- * alone. Variables follow Studio's rule: a declaration row's id is the
- * variable's id; one scoped to a scene declares it in that scene only, others
- * across the whole story; the project's own variable store counts everywhere.
- */
-export function runChecks(data: ProjectData): Finding[] {
-  const findings: Finding[] = [];
-  const add = (kind: CheckKind, subject: string, place: Place) => findings.push({ kind, severity: CHECK_SEVERITY[kind], subject, place });
-  const portraitless = new Set<string>();
-  for (const story of data.stories) {
-    const documentWide = new Set<string>();
-    const sceneScoped = new Map<string, Set<string>>();
-    for (const sceneId of story.document.order) {
-      const scene = story.document.scenes[sceneId];
-      for (const row of scene?.rows ?? []) {
-        if (row.kind !== "command" || row.block !== "declaration") continue;
-        if (row.payload["scope"] === "scene") {
-          const set = sceneScoped.get(sceneId) ?? new Set<string>();
-          set.add(row.id);
-          sceneScoped.set(sceneId, set);
-        } else documentWide.add(row.id);
-      }
-    }
-    for (const sceneId of story.document.order) {
-      const scene = story.document.scenes[sceneId];
-      if (scene === undefined) continue;
-      const base: Place = { storyId: story.entry.id, storyName: story.entry.name, sceneId, sceneName: scene.name };
-      if (scene.backgroundAssetId !== undefined) {
-        const asset = data.assets.get(scene.backgroundAssetId);
-        if (asset === undefined) add("missingAsset", scene.backgroundAssetId, base);
-        else if (!data.present.has(asset.contentPath)) add("unsyncedAsset", asset.name, base);
-      }
-      const labels = new Map<string, number>();
-      for (const row of scene.rows) {
-        const label = row.kind === "command" ? rowRefs(row).label : undefined;
-        if (label !== undefined) labels.set(label, (labels.get(label) ?? 0) + 1);
-      }
-      const reported = new Set<string>();
-      scene.rows.forEach((row, index) => {
-        const place: Place = { ...base, rowId: row.id, line: index + 1 };
-        if (row.kind === "invalid") add("invalidRow", row.text, place);
-        const refs = rowRefs(row);
-        for (const id of refs.assets) {
-          const asset = data.assets.get(id);
-          if (asset === undefined) add("missingAsset", id, place);
-          else if (!data.present.has(asset.contentPath)) add("unsyncedAsset", asset.name, place);
-        }
-        for (const id of refs.scenes) {
-          if (story.document.scenes[id] === undefined) add("missingScene", id, place);
-        }
-        for (const id of refs.variables) {
-          if (!data.variables.has(id) && !documentWide.has(id) && sceneScoped.get(sceneId)?.has(id) !== true) add("undeclaredVariable", id, place);
-        }
-        for (const id of refs.characters) {
-          const character = data.characters.get(id);
-          if (character === undefined) add("missingCharacter", id, place);
-          else if (character.avatarPath === undefined && row.kind === "dialogue" && !portraitless.has(id)) {
-            portraitless.add(id);
-            add("noPortrait", character.name, place);
-          }
-        }
-        if (refs.goto !== undefined && !labels.has(refs.goto)) add("missingLabel", refs.goto, place);
-        if (refs.label !== undefined && (labels.get(refs.label) ?? 0) > 1 && !reported.has(refs.label)) {
-          reported.add(refs.label);
-          add("duplicateLabel", refs.label, place);
-        }
-      });
-    }
-  }
-  return findings;
 }
 
 /* ------------------------------------------------------------------ diff */

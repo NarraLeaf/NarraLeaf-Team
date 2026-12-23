@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 
 import { Icon } from "../Icon";
 import { t } from "../i18n";
+import { refusalPhrase } from "../refusals";
 import { trapTab } from "./overlay";
 
 /* ----------------------------------------------------------------- store */
@@ -102,20 +103,14 @@ export function errorText(caught: unknown): string {
  */
 export function friendlyError(caught: unknown): { message: string; detail: string } {
   const raw = errorText(caught);
-  const lower = raw.toLowerCase();
-  const message =
-    lower === "not connected" || lower.includes("socket") || lower.includes("network")
-      ? t("errOffline")
-      : lower.includes("no method called")
-        ? t("errOldServer")
-        : lower.includes("forbidden") || lower.includes("not allowed") || lower.includes("permission") || lower.includes("may not")
-          ? t("errForbidden")
-          : lower.includes("not found") || lower.includes("no such") || lower.includes("unknown")
-            ? t("errNotFound")
-            : lower.includes("timed out") || lower.includes("timeout")
-              ? t("errTimeout")
-              : t("errGeneric");
-  return { message, detail: raw };
+  return { message: t(refusalPhrase(raw) ?? "errGeneric"), detail: raw };
+}
+
+/** What went wrong, for a line of text with no "details" to open: a refusal nobody has put into words keeps the server's own. */
+export function errorSentence(caught: unknown): string {
+  const raw = errorText(caught);
+  const phrase = refusalPhrase(raw);
+  return phrase === undefined ? t("errGenericWith", { why: raw }) : t(phrase);
 }
 
 /** Toast what went wrong with a call. */

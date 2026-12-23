@@ -20,6 +20,7 @@
  */
 import { versionRoles } from "../authority/versions.js";
 import type { TeamVersionRole } from "../team/protocol.js";
+import { revisionAuthor } from "../collab/activity.js";
 import { audienceHosts, dataRemoteUrl } from "../identity/config.js";
 import { findUserById, isOperator, type UserRecord } from "../identity/users.js";
 import type { TeamService } from "../team/service.js";
@@ -133,7 +134,17 @@ export function projectBody(
   const maker = findUserById(database, project.createdBy);
   // Whatever the reader has landed, and nothing is asked of it here. A project
   // it has not reached has no history, which is left out rather than filled in.
-  const history = options.readings?.get(project.id)?.history;
+  const read = options.readings?.get(project.id)?.history;
+  const lastBy =
+    read === undefined
+      ? undefined
+      : revisionAuthor(options.database, project.id, {
+          ...(read.head === undefined ? {} : { id: read.head }),
+          ...(read.lastBy === undefined ? {} : { by: read.lastBy }),
+          ...(read.lastMessage === undefined ? {} : { message: read.lastMessage }),
+        });
+  const { lastBy: _written, ...rest } = read ?? {};
+  const history = read === undefined ? undefined : { ...rest, ...(lastBy === undefined ? {} : { lastBy }) };
   const roles = versionRoles(database, project.id);
   return {
     id: project.id,

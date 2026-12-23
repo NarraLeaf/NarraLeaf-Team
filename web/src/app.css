@@ -1471,10 +1471,6 @@ button.danger:hover:not(:disabled) {
   position: relative;
 }
 
-.join-projects {
-  margin-top: 28px;
-}
-
 .section-head {
   display: flex;
   justify-content: space-between;

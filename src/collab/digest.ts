@@ -35,8 +35,8 @@ const PHRASE: Record<TeamNotificationKind, string> = {
   mention: "提到了你",
   reply: "回复了你参与的讨论",
   assigned: "把一项待办交给了你",
-  "review-requested": "请你评审",
-  "review-answered": "回应了你的评审",
+  "review-requested": "请你审核",
+  "review-answered": "审核了你提交的内容",
   "access-requested": "申请了访问权限",
   "access-decided": "处理了你的权限申请",
   watch: "更新了你关注的内容",
@@ -109,7 +109,7 @@ export function composeDigest(database: DatabaseSync, user: UserRecord, since: n
     ...(total > lines.length ? [`……还有 ${total - lines.length} 条`] : []),
     "",
     ...(site === "" ? [] : [`在控制台查看全部：${site}/console/notifications`, ""]),
-    "（可以在控制台的「通知设置」里改摘要的频率或关掉它。）",
+    "（可以在控制台的个人设置“通知”里关掉它。）",
   ];
   return { count: total, subject: `NarraLeaf Team：${total} 条未读通知`, text: body.join("\n") };
 }

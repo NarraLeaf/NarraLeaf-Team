@@ -72,15 +72,17 @@ server or from any machine that has signed in to it.
 
 This takes Docker and nothing else: no checkout, no Node.js, and nothing
 downloaded on first start. Write this `compose.yaml`, changing
-`NLTEAM_HOSTNAME` to the name people will reach the server by:
+`team.example.com`, in both places, to the name people will reach the server by:
 
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.1.7
+    image: ghcr.io/narraleaf/team:1.2.0
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
+    extra_hosts:
+      - "team.example.com:127.0.0.1"
     ports:
       - "54080:54080"
       - "41337:41337/tcp"
@@ -91,24 +93,45 @@ volumes:
   team:
 ```
 
+`extra_hosts` lets the programs in the container reach the server by that name.
+Without it, a server behind some routers can neither read nor write a project.
+
 ```sh
 docker compose up -d
-docker compose exec -T team nlteam init ada < admin-password
-docker compose exec team nlteam status
+docker compose logs team
 ```
 
-`init` runs once. It creates the first account, puts it in the `admin` group, and
-is refused from the moment the server has an account. The same account can be
-made in a browser instead: while a server has no accounts, `up` prints a
-`/console/setup` address and a setup code for it. `admin-password` is a file
-holding that password and nothing else, ten characters or more; delete it
-afterwards. Team reads it from standard input because a password given as an
-argument stands in the process list and in the shell history.
+### First setup
 
-`status` prints the rest of what an author is given: the address they sign in at,
-and the certificate fingerprint each of them compares once. Send that fingerprint
-over something other than the connection it secures. Everything after that is
-done from Studio.
+1. Find the `/console/setup` line in the log. It holds an address and a setup
+   code of eight characters. The code is new on every start and stops working
+   once the first account exists.
+2. Open `https://<hostname>:54080/console/setup` in a browser. The browser shows
+   a certificate warning first, because Team issues its own certificate by
+   default. In the certificate's details, select the issuer, `NarraLeaf Team CA`,
+   compare its SHA-256 fingerprint with the one
+   `docker compose exec team nlteam status` prints, and continue when they match.
+3. Enter the setup code, make the administrator's account, and name the team. A
+   password has ten characters or more.
+
+The first account can also be made without a browser:
+`docker compose exec -T team nlteam init ada < admin-password`. `admin-password`
+is a file holding that password and nothing else; delete it afterwards. Team
+reads it from standard input because a password given as an argument stands in
+the process list and in the shell history.
+
+### Where things are done after that
+
+| Task | Place |
+| --- | --- |
+| Accounts, password resets, backups, server settings | Administration, in the web console |
+| Making a team project of an existing one | Export it in Studio, then "Import a project" in the web console |
+| Comments, reviews, progress, downloading builds | The web console |
+| Editing a project, saving and restoring versions | Studio |
+
+Send every member the address they sign in at and the certificate fingerprint;
+`docker compose exec team nlteam status` prints both. Send the fingerprint over
+something other than the connection it secures.
 
 The same file is `compose.yaml` in this repository, with every option it accepts
 written out beside it.

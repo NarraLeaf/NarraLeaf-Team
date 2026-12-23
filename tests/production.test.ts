@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { setBackgroundLog } from "../src/collab/background.js";
 import { createMilestone, deleteMilestone, listMilestones, MilestoneRefusal, updateMilestone } from "../src/collab/milestones.js";
+import { listNotifications } from "../src/collab/notifications.js";
 import { Pace } from "../src/collab/pace.js";
 import { createReview, listReviews, ReviewRefusal, updateReview } from "../src/collab/reviews.js";
 import { createTodo, TodoRefusal, updateTodo } from "../src/collab/todos.js";
@@ -327,5 +328,41 @@ describe("webhooks", () => {
       throw new Error("ECONNREFUSED");
     };
     expect(await deliverOne(database, everywhere, event, down)).toBe(0);
+  });
+});
+
+describe("an approval, and who hears of it", () => {
+  async function pieces() {
+    const { database, user, project } = await team();
+    await createUser(database, hasher, { username: "rho", password: "a password nobody guesses" });
+    for (const [name, role] of [["bob", "editor"], ["rho", "reviewer"]] as const) setProjectMember(database, { projectId: project.id, userId: user(name).id, role, addedBy: user("ada").id });
+    const set = method(TEAM_METHODS.approvalsSet);
+    const move = (name: string, params: Record<string, unknown>) => set({ project: project.id, target: "scene:s1", ...params }, contextFor(database, name));
+    const heard = (name: string) => listNotifications(database, user(name).id, { unreadOnly: false, limit: 20 }).notifications.map((n) => [n.kind, n.ref, n.summary]);
+    return { move, heard };
+  }
+
+  it("tells the owners and reviewers when a scene is put up, by the name the caller has for it", async () => {
+    const { move, heard } = await pieces();
+    await move("bob", { status: "pending", title: "Chapter 1" });
+    expect(heard("ada")).toEqual([["review-requested", "scene:s1", "Chapter 1"]]);
+    expect(heard("rho")).toEqual([["review-requested", "scene:s1", "Chapter 1"]]);
+    expect(heard("bob")).toEqual([]);
+    expect(heard("vee")).toEqual([]);
+    // Said again, it is no news.
+    await move("bob", { status: "pending", title: "Chapter 1" });
+    expect(heard("rho")).toHaveLength(1);
+  });
+
+  it("tells whoever put it up of the verdict, and nobody of a draft", async () => {
+    const { move, heard } = await pieces();
+    await move("bob", { status: "pending", title: "Chapter 1" });
+    await move("rho", { status: "changes", title: "Chapter 1", note: "line 4" });
+    expect(heard("bob")).toEqual([["review-answered", "scene:s1", "✎ Chapter 1"]]);
+    await move("bob", { status: "draft" });
+    expect(heard("ada")).toHaveLength(1);
+    // A caller that names nothing is told of without an id standing in for the name.
+    await move("rho", { status: "approved" });
+    expect(heard("bob")[0]).toEqual(["review-answered", "scene:s1", undefined]);
   });
 });

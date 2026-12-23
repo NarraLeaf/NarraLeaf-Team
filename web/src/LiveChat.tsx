@@ -27,9 +27,10 @@ import {
 import type { ConsoleAccount } from "./api";
 import { Face } from "./Collab";
 import { Icon } from "./Icon";
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
+import { nameOf } from "./names";
 import { MentionField, PersonHover, ReactionBar, useReactions } from "./Notify";
-import { SelectPanel } from "./ui";
+import { errorSentence, SelectPanel } from "./ui";
 import type { ConnectionState, TeamConnection } from "./socket";
 
 /** Studio's own bound for one line (src/shared/live/presence.ts there). */
@@ -134,7 +135,7 @@ function ProjectChannel({ connection, state, projectId, account }: { connection:
         })
         .catch((caught: unknown) => {
           setMessages((current) => current ?? []);
-          setError(caught instanceof Error ? caught.message : String(caught));
+          setError(errorSentence(caught));
         });
     },
     [connection, projectId],
@@ -168,7 +169,7 @@ function ProjectChannel({ connection, state, projectId, account }: { connection:
       await connection.call("chat.send", { project: projectId, body });
     } catch (caught) {
       setDraft(body);
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 
@@ -187,7 +188,7 @@ function ProjectChannel({ connection, state, projectId, account }: { connection:
         {messages === undefined ? <p className="muted small chat-note">{t("loading")}</p> : null}
         {messages !== undefined && messages.length === 0 ? <p className="muted small chat-note">{t("chatChannelEmpty")}</p> : null}
         {(messages ?? []).map((message) => {
-          const day = new Date(message.at).toLocaleDateString();
+          const day = new Date(message.at).toLocaleDateString(locale);
           const divider = day !== lastDay ? <div className="chat-day">{day}</div> : null;
           lastDay = day;
           const mine = message.author === account.username;
@@ -197,18 +198,18 @@ function ProjectChannel({ connection, state, projectId, account }: { connection:
               <div className={mine ? "chat-line mine" : "chat-line"}>
                 {mine ? null : (
                   <PersonHover connection={connection} username={message.author}>
-                    <Face name={message.author ?? "?"} user={message.author} size={24} />
+                    <Face name={nameOf(message.author ?? "?")} user={message.author} size={24} />
                   </PersonHover>
                 )}
                 <div className="chat-bubble">
-                  {mine ? null : <span className="chat-who">{message.author ?? t("chatGone")}</span>}
+                  {mine ? null : <span className="chat-who">{message.author === undefined ? t("chatGone") : nameOf(message.author)}</span>}
                   {message.deletedAt !== undefined ? (
                     <span className="chat-text muted">{t("chatDeleted")}</span>
                   ) : (
                     <span className="chat-text">{withMentions(message.body, account.username)}</span>
                   )}
                   <span className="chat-at">
-                    {new Date(message.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                    {new Date(message.at).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
                     {mine && message.deletedAt === undefined ? (
                       <button className="chat-undo" onClick={() => void connection.call("chat.delete", { message: message.id }).catch(() => undefined)}>
                         {t("chatTakeBack")}
@@ -276,7 +277,7 @@ export function LiveChat({ connection, state, projectId, account }: { connection
     connection
       .call("clients.announce", { instance, label: t("chatWindowLabel"), agent: "nlteam-console", project: projectId })
       .then(() => alive && setAnnounced(true))
-      .catch((caught: unknown) => alive && setError(caught instanceof Error ? caught.message : String(caught)));
+      .catch((caught: unknown) => alive && setError(errorSentence(caught)));
     return () => {
       alive = false;
       void connection.call("clients.withdraw", { project: projectId }).catch(() => undefined);
@@ -349,7 +350,7 @@ export function LiveChat({ connection, state, projectId, account }: { connection
       loadSessions();
     } catch (caught) {
       setJoined("no");
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 
@@ -364,7 +365,7 @@ export function LiveChat({ connection, state, projectId, account }: { connection
       await connection.call("live.say", { session: session.id, payload: { kind: "chat", id, text } });
     } catch (caught) {
       setDraft(text);
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(errorSentence(caught));
     }
   };
 
@@ -429,7 +430,7 @@ export function LiveChat({ connection, state, projectId, account }: { connection
                     <div className="chat-bubble">
                       {line.mine ? null : <span className="chat-who">{line.account === account.username ? t("you") : line.account}</span>}
                       <span className="chat-text">{line.text}</span>
-                      <span className="chat-at">{new Date(line.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>
+                      <span className="chat-at">{new Date(line.at).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}</span>
                     </div>
                   </div>
                 ))}
