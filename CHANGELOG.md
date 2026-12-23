@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.0]
 
 **Upgrade Studio and the server together.** This server applies edits with
 Studio's kernel 5, which Studio has from 2.0.0-Beta.2. A Studio on kernel 4
 (2.0.0-Beta) does not sync a team project's documents with it, and a Studio on
 kernel 5 does not sync with an earlier server: the two would apply the same edit
-differently. Files and versions are still read.
+differently. Files and versions are still read. 2.0.0-Beta does not say that it
+has to be upgraded: it shows that it is offline, and that changes are kept on
+this machine.
 
 The web console has fewer pages and says more on the ones it kept. Nothing is
 removed from a server's data, and no method of the protocol is gone.
@@ -88,7 +90,6 @@ removed from a server's data, and no method of the protocol is gone.
   checks the setup code, the username and the password on the step where they
   are typed.
 - **Dates follow the language chosen in the console**, not the browser's.
-
 - **A saved version is in the project's history at once.** The history is read
   out of a copy of the repository that was brought up to date once a minute,
   and Studio asks for it as soon as a version is saved. The version was not
