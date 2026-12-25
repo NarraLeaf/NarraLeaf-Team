@@ -18,10 +18,12 @@ unpacked, so nothing is downloaded on first start.
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.1.2
+    image: ghcr.io/narraleaf/team:1.2.0
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
+    extra_hosts:
+      - "team.example.com:127.0.0.1"
     ports:
       - "54080:54080"
       - "41337:41337/tcp"
@@ -34,6 +36,20 @@ volumes:
 
 ```sh
 docker compose up -d
+docker compose logs team
+```
+
+The first account is made in a browser. While a server has no accounts, `up`
+prints a `/console/setup` address and a setup code; `docker compose logs team`
+shows them. The code is new on every start and stops working once an account
+exists. The browser warns about the certificate until it is trusted. In the
+certificate's details, compare the SHA-256 fingerprint of the issuer,
+`NarraLeaf Team CA`, with the one `nlteam status` prints before continuing, or
+see [trusting the certificate](#trusting-the-certificate).
+
+The account can be made on the command line instead:
+
+```sh
 docker compose exec -T team nlteam init ada < admin-password
 docker compose exec team nlteam status
 ```
@@ -50,11 +66,6 @@ port, `nlteam://team.example.com:54080`; `status` writes it as an `https://` URL
 on its `sign in` line, and Studio does not take that spelling. Accounts, projects
 and administration are managed from NarraLeaf Studio or from the
 [web console](#the-web-console).
-
-The first account can also be made in a browser. While a server has no
-accounts, `up` prints a `/console/setup` address and a setup code beside the
-`init` command; `docker compose logs team` shows it. The code is new on every
-start and stops working once an account exists.
 
 `NLTEAM_HOSTNAME` is the value that has to be correct. It goes into the
 certificate, into the audience of every token, and into the address the discovery
@@ -197,7 +208,8 @@ cache.
 binary reports the version Team expects, writes the configuration, starts the
 version-control server, and waits for its health check to answer. It then runs
 until it is interrupted, restarting the version-control server if it exits, and
-stopping it on the way out.
+stopping it on the way out. Stopping takes a few seconds: loreserver writes what it
+was last sent to disk a moment after answering, and is given the time to.
 
 ## Ports
 
@@ -318,7 +330,7 @@ to type at `/console/device` from any device. Each signed-in Studio is a device
 its owner can sign out from the console, and `nlteam user revoke-tokens` signs
 out all of them. The password sign-in stays for Studio builds that predate this.
 
-A link of the form `narraleaf://team/connect?server=https://<host>:54080` opens
+A link of the form `narraleaf://team/connect?server=nlteam%3A%2F%2F<host>%3A54080` opens
 Studio's Add Server dialog with the address filled in.
 
 A browser has to trust the certificate the way Studio does. With Team's own
@@ -465,7 +477,7 @@ GET /.well-known/nlteam
   "data": { "url": "lore://team.example.com:41337" },
   "capabilities": ["session", "comments", "clients", "live", "overlay", "admin"],
   "authority": { "sha256": "3D:38:9F:E6:..." },
-  "version": "1.1.2"
+  "version": "1.2.0"
 }
 ```
 
@@ -606,7 +618,7 @@ nlteam status --server team.example.com:54080
 ```
 
 ```
-nlteam 1.1.2 under /srv/team
+nlteam 1.2.0 under /srv/team
 as of 2026-08-27T09:12:33.001Z, and an answer is kept for 10 seconds
 
 loreserver 0.8.6, answering
@@ -797,16 +809,17 @@ takes `open` or `closed`; see [Collaboration](#collaboration).
 `project.create_by` takes `everyone` (the default), `creators` or `admins`, and
 says who may make a project: everybody, the operators plus the accounts in the
 `project-creator` group (an operator puts somebody there with
-`admin.users.setCreator`, or the "allow creating projects" button in the web
-console's back office), or the operators alone. `project.delete_by` takes
+`admin.users.setCreator`, or "Allow creating projects" in an account's menu in
+the web console, which is there while this setting is `creators`), or the operators alone. `project.delete_by` takes
 `owners` (the default) or `admins`, and says who may take a project off the
-list or delete it for good: any owner of it, or the operators alone. `project.default_access` takes
+list or delete it for good: a project owner or an operator under `owners`, and
+operators alone under `admins`. `project.default_access` takes
 `editor` (the default), `viewer` or `none`, and says what everybody else is
 given in a project they were not put in by hand: when a project is made (its
 maker always owns it), and in every project when an account is made. With
 `none` a project starts with its maker alone, and others join by being added
-or by asking (`access.requests.create`; the web console's "join other
-projects"), which its owners or an operator answer. Changing it moves nobody
+or by asking (`access.requests.create`, which the web console no longer offers),
+which its owners or an operator answer. Changing it moves nobody
 already in a project. `documents.retain_days` (default 30) is how long a team
 project's applied edits are kept once a saved version holds them; a Studio away
 longer starts again from the last version, and its offline edits based on
@@ -816,6 +829,27 @@ anything older come back as conflicts.
 server. Both commands take `--server` in place of `--root`, and a value written
 that way reaches the running server as one written on its own disk does. Every
 setting is read where it is used, so nothing is restarted either way.
+
+`webhooks.allow_private` (default off) permits outbound webhooks, notification
+hooks and browser push to loopback, private and link-local addresses. Every
+resolved address is checked, and redirects are not followed.
+`security.allowed_networks` is a CIDR list that restricts HTTP routes, the
+socket and both token exchanges; the machine itself, the health check and
+published signing keys are exempt.
+
+### Single sign-on
+
+Configure OpenID Connect with `sso.oidc_issuer`, `sso.oidc_client_id`,
+`sso.oidc_client_secret` and the optional `sso.oidc_button`. OIDC sign-in
+matches an existing account by the provider's subject or, on first sign-in, by
+an email the provider marks verified. It never matches by username, and an
+unverified email is neither matched nor recorded. When no account matches, Team
+creates one only if `sso.oidc_create_accounts` is on; the new account starts in
+no project.
+
+LDAP uses `sso.ldap_url` and `sso.ldap_bind_dn`. The DN template must contain
+`{username}` and the server performs a simple bind as that account. `ldaps://`
+or StartTLS is required unless `sso.ldap_plaintext` is explicitly enabled.
 
 ### Removing access
 
@@ -1002,8 +1036,12 @@ nothing.
 
 ### Making a project from a Studio project package
 
-Export a `.nlspkg` in Studio (File › Export Project). On the console's Projects
-page, accounts allowed to create projects can choose "Import a project package".
+Export a `.nlspkg` in Studio (File › Export Project). In the console, accounts
+allowed to create projects can choose "Import a project", from the Projects page
+or from the button beside "Projects" in the sidebar. The project name is 1 to 64 characters of letters, digits, dots, dashes and
+underscores and must start with a letter or digit; it cannot be changed after
+creation. The display name beside it takes anything, can be changed later and is
+what people see.
 
 ```
 POST /api/team/v1/projects/import             create a new project from package bytes
@@ -1045,11 +1083,21 @@ holds no `.nlproj` at its top is refused with 400 and the reason. What a project
 never carries (`.lore/`, `.nlstudio/`, `dist/`, `node_modules/`) is left out
 whatever the package says.
 
+### Archiving a project
+
+A project owner or an operator may archive a project with `projects.archive`,
+and `projects.restore` brings it back. An archived project is read-only and is
+omitted from project lists unless archived projects are requested. Archiving
+keeps the repository, version history and collaboration records. The web
+console offers Archive and Restore in project settings.
+
 ### Removing a project from the list
 
 Removing a project takes the row away and nothing else. The repository stays in
 the store with every revision in it. `projects.forget` on a session is what does
-it; there is no `nlteam project forget`.
+it; there is no `nlteam project forget`. Who may do it follows
+`project.delete_by`: `owners` (the default) allows a project owner or an
+operator, and `admins` restricts it to operators.
 
 What the removal reaches:
 
@@ -1092,9 +1140,10 @@ bring the old project back, or (for an operator) delete it for good.
 Deleting a project removes its repository from loreserver's store, with every
 branch and revision in it, then the row and everything Team kept about the
 project, and frees its name. Nothing brings it back but a backup taken before.
-In the console it is "Delete for good" in a project's settings, beside "Remove
-project", and it asks for the project's name to be typed. The same people may do
-it as may remove the project (`project.delete_by`).
+In the console it is "Delete for good" in a project's settings, and it asks for
+the project's name to be typed. Archiving, beside it, keeps everything and can
+be undone. The same permission rule applies as for removing a project
+(`project.delete_by`).
 
 `projects.delete` on a session is what does it. It takes the project's `name`,
 always, as the confirmation, and a `repositoryId` beside it reaches the
@@ -1119,14 +1168,14 @@ nlteam backup --root /srv/team
 prints its path; the time is UTC. It can be taken while the server runs: the
 database is copied with `VACUUM INTO`, a consistent copy, and everything else
 under the root is copied file by file. `cache/`, `logs/` and `backups/`
-themselves are left out. A repository written during the backup may contribute
+themselves are left out, and so are the lock files loreserver holds on its stores. A repository written during the backup may contribute
 half of a push, which is an object nothing points to yet.
 
 Two server policies, set in the web console's back office, govern the rest:
 `backup.every_hours` (default `0`, off) has the running server take one on that
 interval, and `backup.keep` (default `7`) is how many are kept. Older ones are
-removed after each backup, scheduled or by hand. The console's storage page takes
-and lists backups too; there is no `nlteam` command for the policies. A backup under `<root>/backups/` is on the same disk as
+removed after each backup, scheduled or by hand. The console's backup page takes
+and lists backups too, and says how the last scheduled one went; there is no `nlteam` command for the policies. A backup under `<root>/backups/` is on the same disk as
 what it protects, so copy it somewhere else.
 
 ### Restoring

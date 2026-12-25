@@ -26,11 +26,14 @@ server or from any machine that has signed in to it.
 ## Features
 
 - **Projects.** A project is a repository on this server and a row in its
-  registry. Studio lists them, creates them and opens them; the server records
-  who created each one and answers for it.
-- **Accounts and tokens.** Every account is made by an operator. Studio exchanges
-  a password for a token, and presents that token on every connection. Disabling
-  an account, or revoking its tokens, takes effect on the next call.
+  registry. Project names are 1 to 64 characters of letters, digits, dots,
+  hyphens and underscores and must start with a letter or digit. Studio lists
+  projects, creates them and opens them; the server records who created each
+  one and answers for it.
+- **Accounts and tokens.** Every account is made by an operator. Studio signs in
+  through OAuth with PKCE or the device flow, receives a token, and presents it
+  on every connection. Disabling an account or revoking its tokens takes effect
+  on the next call.
 - **Access decisions.** Every project has members with a role: owner, editor,
   reviewer or viewer. Editors can be limited to story, characters, assets, UI,
   localization or config. Every repository access is checked against the account
@@ -42,10 +45,11 @@ server or from any machine that has signed in to it.
   another version.
 - **Collaboration and production.** Comments beside lines and assets, to-dos,
   reviews, approvals, asset locks, discussions, notifications, builds, share
-  links, localization, glossary, voice, roadmaps, templates and webhooks.
+  links, localization, glossary, voice, roadmaps and webhooks.
 - **A web console.** Projects as the server holds them, files, versions,
   comments, reviews, to-dos and administration in English, Chinese and Japanese,
-  on a desktop or a phone. The console is a beta.
+  on a desktop or a phone. The console provides the primary project, review
+  and administration workflows.
 - **Management.** Accounts, policies, settings, signing keys, storage,
   backups, archive and the audit record are managed over the same authenticated
   connection Studio uses, so a server is administered from anywhere its operator
@@ -58,7 +62,7 @@ server or from any machine that has signed in to it.
 
 ## Documentation
 
-- [Running a Team server](https://www.narraleaf.com/docs/studio/team) on
+- [Running a Team server](https://www.narraleaf.com/docs/team) on
   narraleaf.com.
 - [Deployment](docs/operations.md), the ports, the certificate and every command
   in full.
@@ -72,15 +76,17 @@ server or from any machine that has signed in to it.
 
 This takes Docker and nothing else: no checkout, no Node.js, and nothing
 downloaded on first start. Write this `compose.yaml`, changing
-`NLTEAM_HOSTNAME` to the name people will reach the server by:
+`team.example.com`, in both places, to the name people will reach the server by:
 
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.1.2
+    image: ghcr.io/narraleaf/team:1.2.0
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
+    extra_hosts:
+      - "team.example.com:127.0.0.1"
     ports:
       - "54080:54080"
       - "41337:41337/tcp"
@@ -91,24 +97,45 @@ volumes:
   team:
 ```
 
+`extra_hosts` lets the programs in the container reach the server by that name.
+Without it, a server behind some routers can neither read nor write a project.
+
 ```sh
 docker compose up -d
-docker compose exec -T team nlteam init ada < admin-password
-docker compose exec team nlteam status
+docker compose logs team
 ```
 
-`init` runs once. It creates the first account, puts it in the `admin` group, and
-is refused from the moment the server has an account. The same account can be
-made in a browser instead: while a server has no accounts, `up` prints a
-`/console/setup` address and a setup code for it. `admin-password` is a file
-holding that password and nothing else, ten characters or more; delete it
-afterwards. Team reads it from standard input because a password given as an
-argument stands in the process list and in the shell history.
+### First setup
 
-`status` prints the rest of what an author is given: the address they sign in at,
-and the certificate fingerprint each of them compares once. Send that fingerprint
-over something other than the connection it secures. Everything after that is
-done from Studio.
+1. Find the `/console/setup` line in the log. It holds an address and a setup
+   code of eight characters. The code is new on every start and stops working
+   once the first account exists.
+2. Open `https://<hostname>:54080/console/setup` in a browser. The browser shows
+   a certificate warning first, because Team issues its own certificate by
+   default. In the certificate's details, select the issuer, `NarraLeaf Team CA`,
+   compare its SHA-256 fingerprint with the one
+   `docker compose exec team nlteam status` prints, and continue when they match.
+3. Enter the setup code, make the administrator's account, and name the team. A
+   password has ten characters or more.
+
+The first account can also be made without a browser:
+`docker compose exec -T team nlteam init ada < admin-password`. `admin-password`
+is a file holding that password and nothing else; delete it afterwards. Team
+reads it from standard input because a password given as an argument stands in
+the process list and in the shell history.
+
+### Where things are done after that
+
+| Task | Place |
+| --- | --- |
+| Accounts, password resets, backups, server settings | Administration, in the web console |
+| Making a team project of an existing one | Export it in Studio, then "Import a project" in the web console |
+| Comments, reviews, progress, downloading builds | The web console |
+| Editing a project, saving and restoring versions | Studio |
+
+Send every member the address they sign in at and the certificate fingerprint;
+`docker compose exec team nlteam status` prints both. Send the fingerprint over
+something other than the connection it secures.
 
 The same file is `compose.yaml` in this repository, with every option it accepts
 written out beside it.
@@ -226,15 +253,18 @@ nlteam settings set token.sign_in_lifetime_seconds 7d --server team.example.com:
 `login` exchanges a password for a token over TLS, pins the certificate authority
 the server presented, prints its fingerprint for comparison, and stores both in
 this account's configuration directory. `--fingerprint` names the authority to
-expect instead, for a deployment that trusts nothing it was not told to. Every
-command above then takes `--server` in place of `--root` and prints the same
-output either way.
+expect instead, for a deployment that trusts nothing it was not told to.
 
-`up`, `init`, `trust`, `backup` and `restore` take `--root` only. They are what a server is recovered
-with, and a recovery path that ran over the thing being recovered would be
-unusable at the moment it is needed. `trust` is for a machine administering this
-server from the command line; Studio needs none of it, because a fingerprint
-reaches it with the address and a token carries one of its own.
+Most other commands above also accept `--server` in place of `--root`;
+`login` and `logout` take the server address as their first argument. `up`, `init`,
+`trust`, `backup` and `restore` take `--root` only: they are the recovery path,
+and a recovery path that ran over the thing being recovered would be unusable
+when it is needed. `trust` is for a machine administering this server from the
+command line; Studio needs none of it, because a fingerprint reaches it with the
+address and a token carries one of its own. `token mint` reads a password with
+`--root` and none with `--server`; options that describe the deployment, such as
+`--service-account`, `--as`, non-admin `--role`, `--health-port` and the identity
+options, are refused beside `--server`.
 
 `nlteam --help` prints the options for each command.
 [Deployment](docs/operations.md) covers the same ground in full.
@@ -264,8 +294,8 @@ Team supervises the version-control server, issues identity, holds a team
 project's current documents and keeps every open Studio window in step with
 them, answers the permission question behind every repository access, and
 serves the protocol Studio and the web console use for projects, collaboration
-and administration. The web console is a beta. Upgrading between pinned
-versions of the version-control server is not implemented.
+and administration. Upgrading between pinned versions of the version-control
+server is not implemented.
 
 ## License
 

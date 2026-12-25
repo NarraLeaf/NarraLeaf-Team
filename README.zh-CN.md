@@ -18,12 +18,12 @@ Team 保存团队共同处理的项目，签发 Studio 登录所用的身份，�
 
 ## 功能
 
-- **项目**：项目是该服务器上的一个仓库，也是服务器注册表中的一行。Studio 可以列出、创建和打开项目；服务器记录每个项目的创建者，并以服务器的记录为准
-- **账号与令牌**：每个账号都由运营者创建。Studio 用密码换取令牌，并在每次连接时出示该令牌。停用账号或吊销其令牌后，下一次调用即生效
+- **项目**：项目是该服务器上的一个仓库，也是服务器注册表中的一行。项目名由 1 至 64 个字母、数字、点、连字符或下划线组成，且必须以字母或数字开头。Studio 可以列出、创建和打开项目；服务器记录每个项目的创建者，并以服务器的记录为准
+- **账号与令牌**：每个账号都由运营者创建。Studio 通过 OAuth 与 PKCE 或设备码流程登录，取得令牌，并在每次连接时出示该令牌。停用账号或吊销其令牌后，下一次调用即生效
 - **访问判定**：每个项目的成员都有一个角色：所有者、编辑者、审阅者或查看者。编辑者的权限可限定为剧情、角色、资产、界面、本地化或配置。每一次仓库访问都按发起请求的账号进行检查，并记录结果
 - **团队文档与版本**：服务器是团队项目当前文档的权威来源。Studio 发送修改意图，Team 使用与 Studio 编辑时相同的内核应用修改并为结果编号，离线期间的工作可在重新连接后重放。任意两个修订都可以比较；恢复某个修订会产生一个新版本
-- **协作与制作**：行与资产旁的批注、待办、审阅、批准、资产锁、讨论、通知、构建、分享链接、本地化、词汇表、配音、路线图、模板与 Webhook
-- **网页控制台**：按服务器保存的状态查看项目、文件、版本、批注、审阅、待办与管理事务，支持英文、中文和日文，可在桌面或手机上使用。控制台目前为 beta 版本
+- **协作与制作**：行与资产旁的批注、待办、审阅、批准、资产锁、讨论、通知、构建、分享链接、本地化、词汇表、配音、路线图与 Webhook
+- **Web 控制台**：按服务器保存的状态查看项目、文件、版本、批注、审阅、待办与管理事务，支持英文、中文和日文，可在桌面或手机上使用。Web 控制台提供项目、审阅和管理的主要流程
 - **管理**：账号、策略、设置、签名密钥、存储、备份、归档与审计记录，都通过 Studio 所用的同一条已认证连接管理，因此运营者在任何登录过的机器上都可以管理服务器
 - **单一目录**：服务器拥有的全部内容都位于同一路径下：账号、项目、签名密钥、证书颁发机构与仓库存储。备份该目录即完成服务器备份
 - **容器镜像**：`linux/amd64`，版本控制二进制文件已预先解包，首次启动时不下载任何内容
@@ -32,22 +32,24 @@ Team 保存团队共同处理的项目，签发 Studio 登录所用的身份，�
 
 - narraleaf.com 上的[运行 Team 服务器](https://www.narraleaf.com/zh/docs/team)
 - [部署](docs/operations.md)：端口、证书与全部命令的完整说明
-- [安全](docs/security.md)：服务器保护什么、不保护什么
+- [安全](docs/security.md)：服务器保护范围与边界
 - [架构](docs/architecture.md)与[协议规范](docs/protocol.md)
 - [内部实现](docs/internals.md)与[参与贡献](docs/contributing.md)，供开发 Team 本身时参考
 - [更新日志](CHANGELOG.md)与[安全策略](SECURITY.md)
 
 ## 运行服务器
 
-只需要 Docker：无需检出仓库，无需 Node.js，首次启动时也不下载任何内容。写入以下 `compose.yaml`，并将 `NLTEAM_HOSTNAME` 改为用户访问服务器时使用的名称：
+只需要 Docker：无需检出仓库，无需 Node.js，首次启动时也不下载任何内容。写入以下 `compose.yaml`，并将两处 `team.example.com` 都改为用户访问服务器时使用的名称：
 
 ```yaml
 services:
   team:
-    image: ghcr.io/narraleaf/team:1.1.2
+    image: ghcr.io/narraleaf/team:1.2.0
     restart: unless-stopped
     environment:
       NLTEAM_HOSTNAME: team.example.com
+    extra_hosts:
+      - "team.example.com:127.0.0.1"
     ports:
       - "54080:54080"
       - "41337:41337/tcp"
@@ -58,15 +60,31 @@ volumes:
   team:
 ```
 
+`extra_hosts` 让容器内的程序能以该名称访问自身；缺少它时，所有仓库调用都会失败
+
 ```sh
 docker compose up -d
-docker compose exec -T team nlteam init ada < admin-password
-docker compose exec team nlteam status
+docker compose logs team
 ```
 
-`init` 只运行一次。它创建第一个账号并将其加入 `admin` 组；服务器一旦存在账号，该命令即被拒绝。也可以改在浏览器中创建该账号：服务器没有任何账号时，`up` 会输出一个 `/console/setup` 地址及对应的设置码。`admin-password` 是只包含该密码的文件，长度至少十个字符，使用后请删除。Team 从标准输入读取密码，因为作为参数传入的密码会出现在进程列表和 shell 历史中
+### 首次设置
 
-`status` 输出作者需要的其余信息：登录地址，以及每位作者需要核对一次的证书指纹。指纹请通过其所保护的连接以外的渠道发送。此后的所有操作都在 Studio 中完成
+1. 在日志中找到 `/console/setup` 一行，其中包含地址与 8 位设置码。设置码每次启动都会更换，创建第一个账号后失效
+2. 在浏览器中打开 `https://<主机名>:54080/console/setup`。浏览器会先显示证书警告：Team 默认使用自己签发的证书。请在浏览器的证书详情中选中签发者 `NarraLeaf Team CA`，将其 SHA-256 指纹与 `docker compose exec team nlteam status` 输出的指纹核对，一致后再继续访问
+3. 输入设置码，创建管理员账号，再填写团队名称。密码至少十个字符
+
+也可以不使用浏览器，改用命令创建第一个账号：`docker compose exec -T team nlteam init ada < admin-password`。`admin-password` 是只包含该密码的文件，使用后请删除。Team 从标准输入读取密码，因为作为参数传入的密码会出现在进程列表和 shell 历史中
+
+### 之后在哪里操作
+
+| 事项 | 位置 |
+| --- | --- |
+| 创建账号、重置密码、备份、服务器设置 | 网页控制台的“管理后台” |
+| 把已有项目变成团队项目 | 在 Studio 中导出项目，再在网页控制台中“导入项目” |
+| 批注、审核、进度、下载试玩版 | 网页控制台 |
+| 编辑项目、保存与恢复版本 | Studio |
+
+将登录地址与证书指纹发给每位成员；`docker compose exec team nlteam status` 会输出两者。指纹请通过其所保护的连接以外的渠道发送
 
 本仓库中的 `compose.yaml` 就是同一份文件，其中写明了它支持的全部选项
 
@@ -155,9 +173,9 @@ nlteam user list --server team.example.com:54080
 nlteam settings set token.sign_in_lifetime_seconds 7d --server team.example.com:54080
 ```
 
-`login` 通过 TLS 用密码换取令牌，固定服务器出示的证书颁发机构，输出其指纹供核对，并将两者保存到当前账户的配置目录中。`--fingerprint` 则直接指定预期的证书颁发机构，适用于只信任明确指定内容的部署。此后，上述所有命令都可以用 `--server` 代替 `--root`，两种方式的输出相同
+`login` 通过 TLS 用密码换取令牌，固定服务器出示的证书颁发机构，输出其指纹供核对，并将两者保存到当前账户的配置目录中。`--fingerprint` 直接指定预期的证书颁发机构，适用于只信任明确指定内容的部署
 
-`up`、`init`、`trust`、`backup` 与 `restore` 只接受 `--root`。这些命令用于恢复服务器，而依赖于待恢复对象的恢复途径，在需要时无法使用。`trust` 供通过命令行管理该服务器的机器使用；Studio 不需要它，因为指纹会随地址一同送达，令牌本身也携带一份
+上述多数其余命令还接受 `--server` 代替 `--root`；`login` 与 `logout` 将服务器地址作为第一个参数。`up`、`init`、`trust`、`backup` 与 `restore` 仅接受 `--root`：这些命令用于恢复服务器，依赖待恢复对象的恢复途径在需要时无法使用。`trust` 供通过命令行管理服务器的机器使用；Studio 不需要它，因为指纹随地址送达，令牌本身也携带一份。`token mint` 在 `--root` 下读取密码，在 `--server` 下不读取密码；描述部署的选项（如 `--service-account`、`--as`、非 `admin` 的 `--role`、`--health-port` 与身份相关选项）在 `--server` 下会被拒绝
 
 `nlteam --help` 输出每个命令的选项。[部署](docs/operations.md)完整介绍了同样的内容
 
@@ -179,7 +197,7 @@ nlteam settings set token.sign_in_lifetime_seconds 7d --server team.example.com:
 
 ## 状态
 
-Team 负责监管版本控制服务器、签发身份、保存团队项目的当前文档并使每个打开的 Studio 窗口与之保持同步，对每一次仓库访问做出权限判定，并提供 Studio 与网页控制台在项目、协作与管理方面使用的协议。网页控制台目前为 beta 版本。尚未实现在版本控制服务器的不同固定版本之间升级
+Team 负责监管版本控制服务器、签发身份、保存团队项目的当前文档并使每个打开的 Studio 窗口与之保持同步，对每一次仓库访问做出权限判定，并提供 Studio 与网页控制台在项目、协作与管理方面使用的协议。尚未实现在版本控制服务器的不同固定版本之间升级
 
 ## 许可证
 
