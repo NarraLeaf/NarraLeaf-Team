@@ -63,7 +63,7 @@ export const POLICIES: readonly PolicyDefinition[] = [
   { key: RETAIN_AUDIT, label: "audit kept (days)", group: "retention", kind: "days", fallback: "0", min: 0, max: 3650 },
   { key: RETAIN_DELIVERIES, label: "webhook deliveries kept (days)", group: "retention", kind: "days", fallback: "30", min: 0, max: 3650 },
   { key: WEBHOOKS_ALLOW_PRIVATE, label: "webhooks to private addresses", group: "security", kind: "switch", fallback: "off" },
-  { key: STUDIO_ACCESS_HOURS, label: "studio access token (hours)", group: "tokens", kind: "number", fallback: "24", min: 1, max: 720 },
+  { key: STUDIO_ACCESS_HOURS, label: "studio access token (hours)", group: "tokens", kind: "number", fallback: "720", min: 1, max: 720 },
   { key: REQUIRE_TWO_FACTOR, label: "two-factor required", group: "security", kind: "switch", fallback: "off" },
   { key: ALLOWED_NETWORKS, label: "allowed networks", group: "security", kind: "networks", fallback: "" },
   // Wrong passwords (or second steps) in a row before an account is locked; 0 never locks one.

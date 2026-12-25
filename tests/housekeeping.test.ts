@@ -66,7 +66,7 @@ const DAY = 24 * 60 * 60_000;
 describe("policies", () => {
   it("have defaults, are found by key or label, and refuse what is out of range", async () => {
     const { database } = await team();
-    expect(policyNumber(database, STUDIO_ACCESS_HOURS)).toBe(24);
+    expect(policyNumber(database, STUDIO_ACCESS_HOURS)).toBe(720);
     expect(policyNamed("studio access token (hours)")?.key).toBe(STUDIO_ACCESS_HOURS);
     setPolicy(database, STUDIO_ACCESS_HOURS, "2");
     expect(policyNumber(database, STUDIO_ACCESS_HOURS)).toBe(2);

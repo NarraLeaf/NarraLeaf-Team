@@ -141,7 +141,7 @@ async function readForm(request: IncomingMessage): Promise<URLSearchParams | und
 function issue(service: TeamService, response: ServerResponse, issued: IssuedGrant): void {
   const minted = mintToken(issued.user, service.keys.signingKey, mintingConfig(service), {
     purpose: "sign-in",
-    // Studio refreshes on its own, so its token can be short: a day unless the operator says otherwise.
+    // Thirty days unless the operator says otherwise; Studio still refreshes it on its own before then.
     lifetimeSeconds: policyNumber(service.database, STUDIO_ACCESS_HOURS) * 3600,
     grant: issued.grantId,
     ...(service.fingerprint === undefined ? {} : { authorityFingerprint: service.fingerprint }),
